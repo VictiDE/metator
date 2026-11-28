@@ -1,5 +1,6 @@
 //! Pure tests of the model: inputs in, targets out, no compositor.
 
+mod bindings;
 mod determinism;
 mod focus;
 mod transition;

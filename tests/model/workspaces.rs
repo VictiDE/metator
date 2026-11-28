@@ -1,10 +1,10 @@
 //! Workspaces appear and disappear; outputs come and go.
 
 use metator::geom::IRect;
-use metator::layout::LayoutParams;
+use metator::layout::{Horizontal, LayoutParams};
 use metator::model::{Command, Input, Mode, Model, OutputId, Vertical};
 
-use super::{SCREEN, add, close, command, model, visible, w};
+use super::{SCREEN, add, close, command, model, rect, visible, w};
 
 /// The number of windows on each workspace of the first output, with the
 /// shown one marked.
@@ -176,4 +176,105 @@ fn windows_without_an_output_wait_for_one() {
     assert!(visible(&targets, 1));
     assert_eq!(targets.focus, Some(w(1)));
     assert_eq!(targets.windows[&w(1)].rect, Some(IRect::new(8, 8, 948, 1064)));
+}
+
+#[test]
+fn a_window_moves_to_the_workspace_below_and_the_view_follows() {
+    let mut model = model(Mode::Tiling);
+    add(&mut model, 1);
+    add(&mut model, 2);
+    assert_eq!(shape(&model), (vec![2, 0], 0));
+
+    command(&mut model, Command::MoveWindowToWorkspace(Vertical::Down));
+    assert_eq!(shape(&model), (vec![1, 1, 0], 1));
+    assert_eq!(model.focus(), Some(w(2)));
+    let targets = model.targets();
+    assert!(visible(&targets, 2) && !visible(&targets, 1));
+    // Alone on its workspace it fills the screen.
+    assert_eq!(rect(&targets, 2), IRect::new(8, 8, 948, 1064));
+
+    // Further down is the empty workspace at the end: the window takes it
+    // over, the one it left goes away and a new empty one appears.
+    command(&mut model, Command::MoveWindowToWorkspace(Vertical::Down));
+    assert_eq!(shape(&model), (vec![1, 1, 0], 1));
+    assert_eq!(model.focus(), Some(w(2)));
+}
+
+#[test]
+fn moving_a_window_up_closes_the_workspace_it_leaves() {
+    let mut model = model(Mode::Tiling);
+    add(&mut model, 1);
+    command(&mut model, Command::SwitchWorkspace(Vertical::Down));
+    add(&mut model, 2);
+    assert_eq!(shape(&model), (vec![1, 1, 0], 1));
+
+    command(&mut model, Command::MoveWindowToWorkspace(Vertical::Up));
+    assert_eq!(shape(&model), (vec![2, 0], 0));
+    assert_eq!(model.focus(), Some(w(2)));
+    assert_eq!(model.outputs()[0].workspaces[0].windows, [w(1), w(2)]);
+    // The moved window opened next to the active column of the target.
+    let targets = model.targets();
+    assert_eq!(rect(&targets, 1), IRect::new(8, 8, 948, 1064));
+    assert_eq!(rect(&targets, 2), IRect::new(964, 8, 948, 1064));
+
+    // Nowhere further up, and nothing happens without a window.
+    command(&mut model, Command::MoveWindowToWorkspace(Vertical::Up));
+    assert_eq!(shape(&model), (vec![2, 0], 0));
+    close(&mut model, 1);
+    close(&mut model, 2);
+    command(&mut model, Command::MoveWindowToWorkspace(Vertical::Down));
+    assert_eq!(shape(&model), (vec![0], 0));
+}
+
+#[test]
+fn a_floating_window_moves_to_another_workspace_and_stays_floating() {
+    let mut model = model(Mode::Tiling);
+    add(&mut model, 1);
+    command(&mut model, Command::ToggleFloating);
+    command(&mut model, Command::MoveWindowToWorkspace(Vertical::Down));
+    // It moved to the empty workspace at the end; the one it left is gone.
+    assert_eq!(shape(&model), (vec![1, 0], 0));
+    assert!(model.window(w(1)).unwrap().floating);
+    assert!(!model.outputs()[0].workspaces[0].layout().contains(w(1)));
+    assert_eq!(model.focus(), Some(w(1)));
+}
+
+fn two_outputs() -> Model {
+    let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+    // Added right first, so the order they appeared in is not the order on
+    // the desktop.
+    model.apply(Input::OutputAdded { id: OutputId(2), key: "HDMI-A-1".into(), area: IRect::new(1920, 0, 1280, 1024) });
+    model.apply(Input::OutputAdded { id: OutputId(1), key: "DP-1".into(), area: SCREEN });
+    model
+}
+
+#[test]
+fn focus_output_goes_by_position_and_new_windows_open_there() {
+    let mut model = two_outputs();
+    add(&mut model, 1); // on the first output to appear: HDMI-A-1 (right)
+    assert_eq!(model.focus(), Some(w(1)));
+
+    command(&mut model, Command::FocusOutput(Horizontal::Left));
+    assert_eq!(model.focus(), None, "DP-1 has no windows");
+    add(&mut model, 2);
+    let dp = model.outputs().iter().find(|o| o.key == "DP-1").unwrap();
+    assert_eq!(dp.workspaces[0].windows, [w(2)]);
+    assert_eq!(model.focus(), Some(w(2)));
+
+    // Nothing further left; right goes back to the window it left.
+    command(&mut model, Command::FocusOutput(Horizontal::Left));
+    assert_eq!(model.focus(), Some(w(2)));
+    command(&mut model, Command::FocusOutput(Horizontal::Right));
+    assert_eq!(model.focus(), Some(w(1)));
+    command(&mut model, Command::FocusOutput(Horizontal::Right));
+    assert_eq!(model.focus(), Some(w(1)));
+}
+
+#[test]
+fn focus_output_with_one_output_does_nothing() {
+    let mut model = model(Mode::Tiling);
+    add(&mut model, 1);
+    command(&mut model, Command::FocusOutput(Horizontal::Left));
+    command(&mut model, Command::FocusOutput(Horizontal::Right));
+    assert_eq!(model.focus(), Some(w(1)));
 }

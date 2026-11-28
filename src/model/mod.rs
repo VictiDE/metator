@@ -69,6 +69,12 @@ pub enum Command {
     ToggleMode,
     ToggleFloating,
     SwitchWorkspace(Vertical),
+    /// Move the focused window to the next workspace up or down on its
+    /// output; the view and focus follow it.
+    MoveWindowToWorkspace(Vertical),
+    /// Focus the nearest output to the left or right (by position on the
+    /// desktop).
+    FocusOutput(Horizontal),
     /// Any other layout message.
     Layout(Message),
 }
@@ -451,6 +457,8 @@ impl Model {
             Command::ToggleMode => self.toggle_mode(),
             Command::ToggleFloating => self.toggle_floating(),
             Command::SwitchWorkspace(direction) => self.switch_workspace(direction),
+            Command::MoveWindowToWorkspace(direction) => self.move_window_to_workspace(direction),
+            Command::FocusOutput(side) => self.focus_output(side),
         }
     }
 
@@ -567,6 +575,69 @@ impl Model {
         self.normalize_all();
         self.focus = None;
         self.focus_workspace_of_output(self.focused_output);
+    }
+
+    fn move_window_to_workspace(&mut self, direction: Vertical) {
+        let Some(focus) = self.focus else {
+            return;
+        };
+        let from_id = self.windows[&focus].workspace;
+        let Some(Place::Output(o, from)) = self.locate(from_id) else {
+            return;
+        };
+        let output = &mut self.outputs[o];
+        let to = match direction {
+            Vertical::Up if from > 0 => from - 1,
+            Vertical::Down if from + 1 < output.workspaces.len() => from + 1,
+            _ => return,
+        };
+        let to_id = output.workspaces[to].id;
+
+        let source = &mut output.workspaces[from];
+        source.windows.retain(|&w| w != focus);
+        if source.focus == Some(focus) {
+            source.focus = None;
+        }
+        // Floating windows are not in the tiled layout and stay out of it.
+        let tiled = source.layout.remove(focus);
+        let target = &mut output.workspaces[to];
+        target.windows.push(focus);
+        if tiled {
+            target.layout.insert(focus);
+        }
+        self.windows.get_mut(&focus).expect("focused window exists").workspace = to_id;
+
+        // Show the new workspace; the old one goes away if it is now empty.
+        output.active = to;
+        self.normalize_all();
+        self.set_focus(focus);
+    }
+
+    fn focus_output(&mut self, side: Horizontal) {
+        let Some(current) = self
+            .focused_output
+            .and_then(|f| self.outputs.iter().find(|o| o.id == f))
+        else {
+            return;
+        };
+        let x = current.area.x;
+        let next = match side {
+            Horizontal::Left => self
+                .outputs
+                .iter()
+                .filter(|o| o.area.x < x)
+                .max_by_key(|o| (o.area.x, std::cmp::Reverse(o.id))),
+            Horizontal::Right => self
+                .outputs
+                .iter()
+                .filter(|o| o.area.x > x)
+                .min_by_key(|o| (o.area.x, o.id)),
+        };
+        let Some(next) = next.map(|o| o.id) else {
+            return;
+        };
+        self.focused_output = Some(next);
+        self.focus_workspace_of_output(Some(next));
     }
 
     // Helpers ----------------------------------------------------------------

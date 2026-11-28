@@ -228,3 +228,24 @@ fn a_column_wider_than_the_area_is_shown_from_its_left_edge() {
     assert_eq!(arrangement.scroll, 1000.0);
     assert_eq!(arrangement.tiles[1].rect.round(), IRect::new(0, 0, 1000, 500));
 }
+
+#[test]
+fn consuming_to_the_right_and_resizing_in_steps() {
+    let mut layout = layout_with(3);
+    layout.set_active(w(1));
+    assert!(layout.message(Message::ConsumeIntoColumn(Horizontal::Right)));
+    // w1 joined w2's column; nothing further left to take in.
+    assert_eq!(layout.neighbour(w(1), Direction::Up), Some(w(2)));
+    assert!(!layout.message(Message::ConsumeIntoColumn(Horizontal::Left)));
+
+    // Grow by 0.1 twice from 0.5, then shrink far enough to hit the floor.
+    assert!(layout.message(Message::ResizeColumn(0.1)));
+    assert!(layout.message(Message::ResizeColumn(0.1)));
+    let mut scroll = 0.0;
+    let rects = arrange(&*layout, SCREEN, &mut scroll);
+    assert_eq!(rects[0].1.w, 1330, "0.7 of the 1912 strip, less the gap");
+    for _ in 0..10 {
+        layout.message(Message::ResizeColumn(-0.1));
+    }
+    assert!(!layout.message(Message::ResizeColumn(-0.1)), "at the narrowest already");
+}

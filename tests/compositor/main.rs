@@ -27,6 +27,7 @@ const KEY_SPACE: u32 = 0x20;
 const KEY_Q: u32 = 0x71;
 const KEY_RETURN: u32 = 0xff0d;
 const KEY_T: u32 = 0x74;
+const KEY_BRACKETLEFT: u32 = 0x5b;
 /// tiled_left | tiled_right | tiled_top | tiled_bottom
 const TILED: u32 = 8 | 16 | 32 | 64;
 
@@ -263,8 +264,8 @@ fn metator_lays_out_windows_and_follows_bindings() {
     assert!(log.contains(&Req::Propose(s("w2"), 948, 1024)));
     assert_eq!(count(&log, |r| matches!(r, Req::Focus(_))), 1);
     assert!(log.contains(&Req::Focus(s("w2"))), "the newest window has focus");
-    assert_eq!(count(&log, |r| matches!(r, Req::NewBinding(..))), 12);
-    assert_eq!(count(&log, |r| matches!(r, Req::Enable(..))), 12);
+    assert_eq!(count(&log, |r| matches!(r, Req::NewBinding(..))), 21);
+    assert_eq!(count(&log, |r| matches!(r, Req::Enable(..))), 21);
     assert!(log.contains(&Req::Enable(KEY_SPACE, SUPER)));
     assert!(log.contains(&Req::Enable(KEY_Q, SUPER)));
     // Nothing else: the box follows the content, nodes start shown and in
@@ -329,6 +330,15 @@ fn metator_lays_out_windows_and_follows_bindings() {
     assert_eq!(h.update(), [Req::UpdateFinish]);
     assert_eq!(*h.spawned.lock().unwrap(), [vec![s("foot")]]);
 
+    // Super+[ (consume-into-column-left) puts w3 below w2 in the first
+    // column: both are as wide as a column and share the height.
+    h.press(KEY_BRACKETLEFT, SUPER);
+    let log = h.update();
+    assert_eq!(position(&log, "w2"), None, "w2 stays where it is");
+    assert_eq!(position(&log, "w3"), Some((8, 564)));
+    assert!(log.contains(&Req::Propose(s("w2"), 948, 508)), "{log:#?}");
+    assert!(log.contains(&Req::Propose(s("w3"), 948, 508)), "{log:#?}");
+
     // `finished`: metator destroys what it holds and exits cleanly.
     assert_eq!(h.finish(), Exit::Finished);
     assert_eq!(h.fake.live_bindings(), 0);
@@ -369,7 +379,7 @@ fn configuration_changes_apply_live() {
     assert_eq!(h.fake.dirty_requests, 1);
 
     let log = h.update();
-    assert_eq!(count(&log, |r| matches!(r, Req::BindingDestroyed(..))), 12);
+    assert_eq!(count(&log, |r| matches!(r, Req::BindingDestroyed(..))), 21);
     assert!(log.contains(&Req::Enable(KEY_SPACE, SUPER)));
     assert!(log.contains(&Req::Enable(KEY_T, SUPER)));
     assert_eq!(h.fake.live_bindings(), 2);

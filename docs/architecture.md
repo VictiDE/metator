@@ -117,7 +117,9 @@ The bar needs the list of workspaces, the focused window and the mode. `metator`
 
 Connect, mirror windows and one output, one workspace, the columns layout with one column, focus follows the newest window, one key binding to close a window, one frame scene per window.
 
-Built so far: all of that except the frame scene, plus more than one workspace and output, the whole default binding set, the mode switch and floating windows. The frame will be created where a window's node is created (`create_node` in `conn.rs`).
+Built so far: all of that except the frame scene, plus more than one workspace and output, the whole default binding set (including consume / expel / grow / shrink column, moving a window to the workspace above or below, and focusing the output to the left or right), the mode switch and floating windows.
+
+Bindings: `keys.rs` takes the keysym of a chord from victi-config (`Chord::keysym`, one table shared by everyone) and only turns `Modifiers` into the protocol's mask. `actions.rs` maps each `Action` to a model `Command`; `grow-column` and `shrink-column` change the active column's width by 0.1 of the usable width. Moving a window to another workspace takes it out of the old layout (a floating window stays floating), puts it next to the active column of the new one, shows that workspace and focuses the window; the workspace it leaves goes away if it is now empty. Focusing an output picks the nearest one whose left edge lies left or right of the current one; with no window there, focus is empty and new windows open on that output. The frame will be created where a window's node is created (`create_node` in `conn.rs`).
 
 ## Open
 

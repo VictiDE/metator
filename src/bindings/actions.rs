@@ -4,8 +4,12 @@ use std::process::{Command as Process, Stdio};
 
 use victi_config::Action;
 
-use crate::layout::{Direction, Horizontal};
+use crate::layout::{Direction, Horizontal, Message};
 use crate::model::{Command, Vertical};
+
+/// How much of the usable width `grow-column` and `shrink-column` change a
+/// column's width by.
+pub const COLUMN_STEP: f64 = 0.1;
 
 /// Where an action goes.
 #[derive(Debug, Clone, PartialEq)]
@@ -29,6 +33,15 @@ pub fn dispatch(action: &Action) -> Dispatch {
         Action::ToggleFloating => Command::ToggleFloating,
         Action::SwitchWorkspaceUp => Command::SwitchWorkspace(Vertical::Up),
         Action::SwitchWorkspaceDown => Command::SwitchWorkspace(Vertical::Down),
+        Action::ConsumeIntoColumnLeft => Command::Layout(Message::ConsumeIntoColumn(Horizontal::Left)),
+        Action::ConsumeIntoColumnRight => Command::Layout(Message::ConsumeIntoColumn(Horizontal::Right)),
+        Action::ExpelFromColumn => Command::Layout(Message::ExpelFromColumn),
+        Action::GrowColumn => Command::Layout(Message::ResizeColumn(COLUMN_STEP)),
+        Action::ShrinkColumn => Command::Layout(Message::ResizeColumn(-COLUMN_STEP)),
+        Action::MoveWindowToWorkspaceUp => Command::MoveWindowToWorkspace(Vertical::Up),
+        Action::MoveWindowToWorkspaceDown => Command::MoveWindowToWorkspace(Vertical::Down),
+        Action::FocusOutputLeft => Command::FocusOutput(Horizontal::Left),
+        Action::FocusOutputRight => Command::FocusOutput(Horizontal::Right),
         Action::Spawn { command } => return Dispatch::Spawn(command.clone()),
     };
     Dispatch::Model(command)

@@ -12,7 +12,7 @@ First version for milestone 1, tested against an in-process fake compositor (lim
 - Binds `limen_window_manager_v1`, mirrors windows, outputs, seats and layer surfaces, and runs the update sequence; rebuilds its state from what the compositor announces, so it can be restarted.
 - Scrolling columns (niri-like) with gaps, per-output workspaces (always one empty at the end), focus, a system-wide tiling / stacking switch with free geometry remembered per window, floating single windows.
 - Window nodes get position targets, proposed sizes, tiled states, stacking order and show / hide per workspace, moved by a critically damped spring (`src/motion.rs`).
-- Key bindings from `metator.toml` (through victi-config); configuration changes apply live.
+- Key bindings from `metator.toml` (through victi-config); configuration changes apply live. Every action victi-config defines is implemented: focus, close, move / consume / expel / grow / shrink columns, switch workspace, move the focused window to the workspace above or below (the view follows it), focus the output to the left or right (by position), mode and floating toggles, spawn. Key names and keysyms come from victi-config (`Chord::keysym`); metator only converts modifiers to the protocol's mask.
 
 Not built yet: frames and the overview (`ui/`, scaena), moving and resizing with the pointer, window rules, what the shell learns (`state_out.rs`).
 
