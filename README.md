@@ -5,4 +5,19 @@ The VictiDE window manager: a separate process that tells `limen` where windows 
 - License: GPL-3.0
 - Design: [docs/architecture.md](docs/architecture.md)
 
-Status: planned, no code yet.
+## Status
+
+First version for milestone 1, tested against an in-process fake compositor (limen does not serve `limen_window_management_v1` yet):
+
+- Binds `limen_window_manager_v1`, mirrors windows, outputs, seats and layer surfaces, and runs the update sequence; rebuilds its state from what the compositor announces, so it can be restarted.
+- Scrolling columns (niri-like) with gaps, per-output workspaces (always one empty at the end), focus, a system-wide tiling / stacking switch with free geometry remembered per window, floating single windows.
+- Window nodes get position targets, proposed sizes, tiled states, stacking order and show / hide per workspace, moved by a critically damped spring (`src/motion.rs`).
+- Key bindings from `metator.toml` (through victi-config); configuration changes apply live.
+
+Not built yet: frames and the overview (`ui/`, scaena), moving and resizing with the pointer, window rules, what the shell learns (`state_out.rs`).
+
+```
+metator [--config-dir DIR]      # METATOR_LOG=debug for more logging
+cargo test
+cargo clippy --all-targets -- -D warnings
+```

@@ -12,7 +12,8 @@ It is a Wayland client that binds `limen_window_management_v1`. It can be restar
 metator/
   Cargo.toml
   src/
-    main.rs
+    main.rs            arguments, logging, the config watcher; calls conn::run
+    lib.rs
     conn.rs            the Wayland connection and the update sequence
     mirror/            what the compositor reports
       window.rs  output.rs  seat.rs  layer.rs
@@ -20,27 +21,30 @@ metator/
       mode.rs          tiling or stacking, one value for the system
       workspace.rs     per-output list, created as needed
       window.rs        a window's two states: tiled slot and free geometry
-      focus.rs
+      focus.rs         choosing a free window by direction
     layout/
       mod.rs           the Layout trait: windows + area in, rectangles out
       columns.rs       scrolling columns on an endless strip
-      wrap.rs          wrappers: gaps, reserved areas
+      wrap.rs          wrappers: gaps
     stack/
       place.rs         where a new free window appears
-      interact.rs      move and resize with the pointer, snapping
-    transition.rs      targets for a mode switch and for the overview
-    rules.rs           window rules: float, workspace, size, material
+      interact.rs      (later) move and resize with the pointer, snapping
+    transition.rs      targets for a mode switch (later: for the overview)
+    rules.rs           (later) window rules: float, workspace, size, material
     bindings/
-      keys.rs  pointer.rs  gestures.rs  actions.rs
-    ui/
+      mod.rs  keys.rs  actions.rs     (later: pointer.rs, gestures.rs)
+    ui/                (later)
       frames.rs        one decoration surface per window
       overview.rs  switcher.rs
       host.rs          runs scaena scenes on metator's own connection
-    state_out.rs       what the shell needs to know (workspaces, focus)
-    config.rs
+    state_out.rs       (later) what the shell needs to know (workspaces, focus)
+    config.rs          metator.toml values as the parts take them
+    motion.rs          the spring every window node moves with
+    geom.rs            points, sizes, rectangles
   tests/
     layout/            pure tests: no compositor needed
     model/
+    compositor/        metator against an in-process fake compositor
 ```
 
 ## The model
@@ -53,16 +57,45 @@ metator/
 
 ## Layouts
 
-A layout is a function from the windows of a workspace and the usable area to rectangles, plus a set of messages it understands (grow, shrink, move column). Layouts know nothing about animation: they return where things should be, and the compositor gets them there.
+A layout holds the arrangement of the tiled windows of one workspace and turns it, with the usable area, into rectangles, plus a set of messages it understands (move column, consume into or expel from a column, resize column). Layouts know nothing about animation, focus history or floating windows: they return where things should be, and the compositor gets them there.
 
-Scrolling columns is the first. The strip is wider than the screen; the layout also returns the scroll offset as a target.
+As built (`src/layout/mod.rs`), the trait is stateful, one instance per workspace:
+
+```rust
+pub trait Layout: fmt::Debug + Send {
+    fn insert(&mut self, window: WindowId);          // next to the active one
+    fn remove(&mut self, window: WindowId) -> bool;  // a neighbour becomes active
+    fn contains(&self, window: WindowId) -> bool;
+    fn windows(&self) -> Vec<WindowId>;
+    fn active(&self) -> Option<WindowId>;
+    fn set_active(&mut self, window: WindowId);
+    fn neighbour(&self, window: WindowId, direction: Direction) -> Option<WindowId>;
+    fn message(&mut self, message: Message) -> bool;
+    fn set_params(&mut self, params: &LayoutParams);
+    fn arrange(&self, area: Rect, scroll: f64) -> Arrangement; // tiles + scroll offset
+}
+```
+
+Scrolling columns is the first. The strip is wider than the screen; `arrange` also returns the scroll offset, which the workspace keeps and passes back, so the view moves only as far as needed to show the active column whole. There is no strip node in the protocol, so the scroll reaches the compositor as new position targets for the windows. Columns have a width that follows `default_width` until a column is resized; windows in a column share its height.
+
+Gaps come from the `Gaps` wrapper, which works for any layout that tiles its area edge to edge: the inner layout gets the area grown or shrunk by `outer_gap - gap / 2`, every tile is shrunk by `gap / 2`. A column of width 0.5 is then half the area including its share of the gap, so two fill the screen exactly.
+
+The model stores each tiled window's last rectangle as its slot; that is the "tiled slot" of the window record.
 
 ## Switching between tiling and stacking
 
-- To stacking: each window keeps the size it had in its column and gets a position on screen. Windows that were off-screen on the strip are gathered in a cascade the first time; after that their free geometry is remembered.
+- To stacking: each window keeps the size it had in its column and gets a position on screen. Windows that were off-screen (or only partly on screen) on the strip are gathered in a cascade the first time; after that their free geometry is remembered.
 - To tiling: windows return to their slots in the strip. Free geometry is kept for next time.
 
 Both are one update with new targets for all windows, so the change is one animation.
+
+New windows always get a slot in the layout, also in stacking mode, so they have one when the mode switches; a new free window is placed by a cascade that starts at the centre of the usable area (`stack/place.rs`). While a window is free, the size it commits becomes its free size. Toggling floating in tiling mode takes the window out of the layout and applies the same rule to it alone.
+
+## The update sequence
+
+Between updates, event handlers only record: the mirror keeps what the compositor says, and model inputs and pressed bindings are queued in arrival order. On `update_start`, a pending configuration is applied, outputs that appeared or changed are given to the model, then the queue. Bindings are registered on new seats. The model computes targets, and only what differs from what was last sent goes out: new nodes (with the spring), positions, proposed sizes, tiled states, show / hide, stacking (everything from the first node out of place upwards is put on top), focus, then close requests, then `update_finish`. No update-state request is ever made outside an update. Configuration changes from the watcher are kept and an update is asked for with `update_dirty`.
+
+Window boxes follow the content (`set_size` is never sent): metator proposes sizes, and limen animates the box to the size the window commits.
 
 ## Drawing
 
@@ -76,15 +109,21 @@ The bar needs the list of workspaces, the focused window and the mode. `metator`
 
 ## Tests
 
-- `layout` and `model` are tested as pure code.
+- `layout` and `model` are tested as pure code (`tests/layout`, `tests/model`).
+- `tests/compositor` runs the whole of metator against a fake compositor in the test process, over a socketpair. The fake is strict about the update sequence (`sequence_order` for update state outside an update) and records every request; the tests script outputs, windows and key presses and check what metator sends.
 - End-to-end scenarios run against headless `limen` (they live in `limen/tests` and `victi-session/tests`).
 
 ## First milestone
 
 Connect, mirror windows and one output, one workspace, the columns layout with one column, focus follows the newest window, one key binding to close a window, one frame scene per window.
 
+Built so far: all of that except the frame scene, plus more than one workspace and output, the whole default binding set, the mode switch and floating windows. The frame will be created where a window's node is created (`create_node` in `conn.rs`).
+
 ## Open
 
-- How the shell gets workspace state: a small socket of metator's own, or `ext-workspace-v1` served by `limen` and fed by `metator`.
+- How the shell gets workspace state: a small socket of metator's own, or `ext-workspace-v1` served by `limen` and fed by `metator` (`state_out.rs` is not written).
 - Whether `scaena` runs inside the `metator` process as a library, or as child processes that draw onto surfaces metator hands them.
 - Snapping and edge tiling in stacking mode.
+- A restarted metator cannot learn the previous arrangement (column order, focus, which workspace a window was on): the protocol reports neither current node boxes nor the focused window, so windows are put into columns in the order they are announced.
+- Outputs are keyed by their wl_output global name, which does not survive unplugging; returning workspaces to a monitor that comes back needs the connector name.
+- Free geometry is in global coordinates; workspaces moved to another output keep it unchanged.
