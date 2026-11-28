@@ -5,13 +5,23 @@
 //!
 //! - [`model`], [`layout`], [`stack`] and [`transition`] are plain data and
 //!   functions without Wayland types: the policy, testable on its own.
+//! - [`mirror`] keeps what the compositor reports; [`conn`] runs the update
+//!   sequence on any `wayland_client::Connection` and turns the model's
+//!   targets into requests.
+//! - [`bindings`] maps key bindings from `metator.toml` to actions.
 //!
-//! The Wayland side (the connection, the mirror, bindings) follows.
+//! The binary (`src/main.rs`) only parses arguments, starts logging and the
+//! configuration watcher, and calls [`conn::run`].
 
+pub mod bindings;
 pub mod config;
+pub mod conn;
 pub mod geom;
 pub mod layout;
+pub mod mirror;
 pub mod model;
 pub mod motion;
 pub mod stack;
 pub mod transition;
+
+pub use conn::{Error, Exit, Options, run};

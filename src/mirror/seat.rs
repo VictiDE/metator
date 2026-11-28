@@ -1,0 +1,80 @@
+//! Seats as the compositor reports them.
+
+use limen_protocols::window_management::client::limen_seat_v1::{self, LimenSeatV1};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+
+use crate::conn::{Pending, Wm};
+use crate::model::{Input, WindowId};
+
+use super::{Mirror, SeatId};
+
+/// One seat.
+pub struct MirrorSeat {
+    pub proxy: LimenSeatV1,
+    /// The name of the matching wl_seat global.
+    pub wl_seat: Option<u32>,
+    /// Key bindings are registered on this seat.
+    pub bindings_registered: bool,
+    /// The focus last sent: `None` before anything was sent.
+    pub sent_focus: Option<Option<WindowId>>,
+}
+
+impl Mirror {
+    pub fn add_seat(&mut self, proxy: LimenSeatV1) -> SeatId {
+        let id = SeatId(self.next());
+        self.seat_ids.insert(proxy.id(), id);
+        self.seats.insert(
+            id,
+            MirrorSeat {
+                proxy,
+                wl_seat: None,
+                bindings_registered: false,
+                sent_focus: None,
+            },
+        );
+        id
+    }
+
+    pub fn remove_seat(&mut self, id: SeatId) {
+        if let Some(seat) = self.seats.remove(&id) {
+            self.seat_ids.remove(&seat.proxy.id());
+            seat.proxy.destroy();
+        }
+    }
+}
+
+impl Dispatch<LimenSeatV1, ()> for Wm {
+    fn event(
+        wm: &mut Self,
+        proxy: &LimenSeatV1,
+        event: limen_seat_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use limen_seat_v1::Event;
+
+        let Some(id) = wm.mirror.seat_id(&proxy.id()) else {
+            return;
+        };
+        match event {
+            Event::Removed => {
+                wm.bindings.remove_seat(id);
+                wm.mirror.remove_seat(id);
+            }
+            Event::WlSeat { name } => {
+                if let Some(seat) = wm.mirror.seats.get_mut(&id) {
+                    seat.wl_seat = Some(name);
+                }
+            }
+            Event::WindowInteraction { window } => {
+                if let Some(window) = wm.mirror.window_id(&window.id()) {
+                    wm.pending.push(Pending::Input(Input::WindowClicked { id: window }));
+                }
+            }
+            // Pointer position and pointer operations come with moving and
+            // resizing by pointer, which is not built yet.
+            other => tracing::trace!("seat {}: ignored {other:?}", id.0),
+        }
+    }
+}

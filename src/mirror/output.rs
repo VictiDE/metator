@@ -1,0 +1,130 @@
+//! Outputs as the compositor reports them.
+
+use limen_protocols::window_management::client::limen_output_v1::{self, LimenOutputV1};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+
+use crate::conn::{Pending, Wm};
+use crate::geom::IRect;
+use crate::model::{Input, OutputId};
+
+use super::Mirror;
+
+/// One output.
+pub struct MirrorOutput {
+    pub proxy: LimenOutputV1,
+    /// The name of the matching wl_output global.
+    pub wl_output: Option<u32>,
+    pub geometry: Option<IRect>,
+    pub scale: f64,
+    pub usable_area: Option<IRect>,
+    /// The model knows about this output.
+    announced: bool,
+    /// Geometry or usable area changed since the model last heard.
+    changed: bool,
+}
+
+impl MirrorOutput {
+    /// The area to lay windows out in: the usable area, or the whole output
+    /// until the compositor says otherwise.
+    pub fn area(&self) -> Option<IRect> {
+        self.usable_area.or(self.geometry)
+    }
+
+    /// A name that stays the same across a removal and return of the
+    /// output, as far as the protocol lets metator know one.
+    pub fn key(&self) -> String {
+        match self.wl_output {
+            Some(name) => format!("wl_output-{name}"),
+            None => format!("limen_output-{}", self.proxy.id().protocol_id()),
+        }
+    }
+}
+
+impl Mirror {
+    pub fn add_output(&mut self, proxy: LimenOutputV1) -> OutputId {
+        let id = OutputId(self.next());
+        self.output_ids.insert(proxy.id(), id);
+        self.outputs.insert(
+            id,
+            MirrorOutput {
+                proxy,
+                wl_output: None,
+                geometry: None,
+                scale: 1.0,
+                usable_area: None,
+                announced: false,
+                changed: false,
+            },
+        );
+        id
+    }
+
+    pub fn remove_output(&mut self, id: OutputId) -> bool {
+        let Some(output) = self.outputs.remove(&id) else {
+            return false;
+        };
+        self.output_ids.remove(&output.proxy.id());
+        output.proxy.destroy();
+        output.announced
+    }
+
+    /// Model inputs for outputs that appeared or changed since the last
+    /// update. Outputs that have not reported an area yet wait.
+    pub fn output_inputs(&mut self) -> Vec<Input> {
+        let mut inputs = Vec::new();
+        for (&id, output) in &mut self.outputs {
+            let Some(area) = output.area() else {
+                continue;
+            };
+            if !output.announced {
+                inputs.push(Input::OutputAdded {
+                    id,
+                    key: output.key(),
+                    area,
+                });
+                output.announced = true;
+            } else if output.changed {
+                inputs.push(Input::OutputChanged { id, area });
+            }
+            output.changed = false;
+        }
+        inputs
+    }
+}
+
+impl Dispatch<LimenOutputV1, ()> for Wm {
+    fn event(
+        wm: &mut Self,
+        proxy: &LimenOutputV1,
+        event: limen_output_v1::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        use limen_output_v1::Event;
+
+        let Some(id) = wm.mirror.output_id(&proxy.id()) else {
+            return;
+        };
+        if let Event::Removed = event {
+            if wm.mirror.remove_output(id) {
+                wm.pending.push(Pending::Input(Input::OutputRemoved { id }));
+            }
+            return;
+        }
+        let output = wm.mirror.outputs.get_mut(&id).expect("mirrored output exists");
+        match event {
+            Event::WlOutput { name } => output.wl_output = Some(name),
+            Event::Geometry { x, y, width, height } => {
+                output.geometry = Some(IRect::new(x, y, width, height));
+                output.changed = true;
+            }
+            Event::Scale { scale } => output.scale = scale,
+            Event::UsableArea { x, y, width, height } => {
+                output.usable_area = Some(IRect::new(x, y, width, height));
+                output.changed = true;
+            }
+            other => tracing::debug!("output {}: ignored {other:?}", id.0),
+        }
+    }
+}

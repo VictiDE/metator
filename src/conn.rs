@@ -1,0 +1,532 @@
+//! The Wayland connection and the update sequence.
+//!
+//! [`run`] binds `limen_window_manager_v1` on any `wayland_client`
+//! connection and serves it until the compositor sends `finished` or the
+//! connection closes. The binary connects to `$WAYLAND_DISPLAY` and calls it;
+//! tests call it on one end of a socketpair.
+//!
+//! The update sequence:
+//!
+//! 1. Between updates, event handlers only record: the [`Mirror`] keeps what
+//!    the compositor says, and model inputs and triggered actions are queued
+//!    in arrival order.
+//! 2. On `update_start` the queue is applied to the [`Model`] (outputs that
+//!    appeared or changed first, then everything else in order), bindings
+//!    are registered on new seats and a pending configuration is applied.
+//! 3. The model computes its [`Targets`]; only what differs from what was
+//!    last sent goes out: new nodes, positions, proposed sizes, states,
+//!    show / hide, stacking, focus. Then close requests.
+//! 4. `update_finish`. Every "update state" request is made between
+//!    `update_start` and `update_finish`, never outside.
+//!
+//! Requests that may be made at any time (object creation, destructors,
+//! `update_dirty`) are made where they are needed.
+
+use std::fmt;
+use std::io::{self, Read, Write};
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{self, Receiver};
+use std::thread;
+
+use limen_protocols::window_management::client::limen_decoration_v1::LimenDecorationV1;
+use limen_protocols::window_management::client::limen_layer_v1::LimenLayerV1;
+use limen_protocols::window_management::client::limen_node_v1::{LimenNodeV1, Property};
+use limen_protocols::window_management::client::limen_output_v1::LimenOutputV1;
+use limen_protocols::window_management::client::limen_pointer_binding_v1::LimenPointerBindingV1;
+use limen_protocols::window_management::client::limen_seat_v1::LimenSeatV1;
+use limen_protocols::window_management::client::limen_shell_surface_v1::LimenShellSurfaceV1;
+use limen_protocols::window_management::client::limen_window_manager_v1::{self, LimenWindowManagerV1};
+use limen_protocols::window_management::client::limen_window_v1::{LimenWindowV1, States};
+use rustix::event::{PollFd, PollFlags, poll};
+use victi_config::{Action, ConfigEvent, MetatorConfig};
+use wayland_client::globals::{BindError, GlobalError, GlobalListContents, registry_queue_init};
+use wayland_client::protocol::wl_registry;
+use wayland_client::backend::WaylandError;
+use wayland_client::{Connection, DispatchError, QueueHandle};
+
+use crate::bindings::{KeyBindings, actions};
+use crate::config;
+use crate::mirror::{Mirror, MirrorWindow};
+use crate::model::{Effect, Input, Model, Targets};
+use crate::motion;
+
+/// Starts a program for the `spawn` action: the program, then its arguments.
+pub type Spawner = Box<dyn FnMut(&[String]) + Send>;
+
+/// How metator is set up for one run.
+pub struct Options {
+    /// The configuration to start with.
+    pub config: MetatorConfig,
+    /// Later configurations, from `victi_config::watch_channel`.
+    pub config_events: Option<Receiver<ConfigEvent<MetatorConfig>>>,
+    /// Starts a program for the `spawn` action.
+    pub spawn: Spawner,
+}
+
+impl Options {
+    /// The given configuration, no live changes, programs started for real.
+    pub fn new(config: MetatorConfig) -> Options {
+        Options {
+            config,
+            config_events: None,
+            spawn: Box::new(actions::spawn),
+        }
+    }
+}
+
+/// Why [`run`] returned without an error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Exit {
+    /// The compositor sent `finished`.
+    Finished,
+    /// The connection closed.
+    Disconnected,
+}
+
+/// Why [`run`] failed.
+#[derive(Debug)]
+pub enum Error {
+    /// The compositor does not offer the window-management global.
+    NoWindowManagement(BindError),
+    Registry(GlobalError),
+    /// A protocol error or a failure of the connection other than closing.
+    Wayland(WaylandError),
+    Io(io::Error),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::NoWindowManagement(e) => {
+                write!(f, "the compositor does not offer limen_window_manager_v1: {e}")
+            }
+            Error::Registry(e) => write!(f, "reading the registry: {e}"),
+            Error::Wayland(e) => write!(f, "wayland: {e}"),
+            Error::Io(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {}
+
+/// Something recorded between updates, applied at the next `update_start`.
+#[derive(Debug, Clone)]
+pub enum Pending {
+    Input(Input),
+    Action(Action),
+}
+
+/// The window manager's state on one connection.
+pub struct Wm {
+    pub(crate) manager: LimenWindowManagerV1,
+    pub(crate) mirror: Mirror,
+    pub(crate) model: Model,
+    pub(crate) bindings: KeyBindings,
+    pub(crate) pending: Vec<Pending>,
+    config: MetatorConfig,
+    pending_config: Option<MetatorConfig>,
+    spawn: Spawner,
+    in_update: bool,
+    exit: Option<Exit>,
+}
+
+impl Wm {
+    fn new(manager: LimenWindowManagerV1, config: MetatorConfig, spawn: Spawner) -> Wm {
+        let model = Model::new(config::start_mode(&config), config::layout_params(&config.columns));
+        Wm {
+            manager,
+            mirror: Mirror::default(),
+            model,
+            bindings: KeyBindings::new(config.bindings.clone()),
+            pending: Vec::new(),
+            config,
+            pending_config: None,
+            spawn,
+            in_update: false,
+            exit: None,
+        }
+    }
+
+    /// A new configuration from the watcher: kept until the next update,
+    /// which is asked for.
+    fn config_event(&mut self, event: ConfigEvent<MetatorConfig>) {
+        match event {
+            ConfigEvent::Updated(config) => {
+                let current = self.pending_config.as_ref().unwrap_or(&self.config);
+                if &config != current {
+                    tracing::info!("configuration changed");
+                    self.pending_config = Some(config);
+                    self.manager.update_dirty();
+                }
+            }
+            ConfigEvent::Failed(e) => {
+                tracing::warn!("configuration not applied, keeping the last good one: {e}");
+            }
+        }
+    }
+
+    /// One update: everything between `update_start` and `update_finish`.
+    fn update(&mut self, qh: &QueueHandle<Wm>) {
+        self.in_update = true;
+
+        if let Some(config) = self.pending_config.take() {
+            self.apply_config(config, qh);
+        }
+
+        for input in self.mirror.output_inputs() {
+            self.model.apply(input);
+        }
+        for pending in std::mem::take(&mut self.pending) {
+            match pending {
+                Pending::Input(input) => self.model.apply(input),
+                Pending::Action(action) => match actions::dispatch(&action) {
+                    actions::Dispatch::Model(command) => self.model.apply(Input::Command(command)),
+                    actions::Dispatch::Spawn(command) => (self.spawn)(&command),
+                },
+            }
+        }
+
+        for (&id, seat) in &mut self.mirror.seats {
+            if !seat.bindings_registered {
+                self.bindings.register_seat(id, &seat.proxy, qh);
+                seat.bindings_registered = true;
+            }
+        }
+
+        let targets = self.model.targets();
+        self.sync_windows(&targets, qh);
+        self.sync_stack(&targets);
+        self.sync_focus(&targets);
+        for effect in self.model.take_effects() {
+            match effect {
+                Effect::Close(id) => {
+                    if let Some(window) = self.mirror.windows.get(&id) {
+                        window.proxy.close();
+                    }
+                }
+            }
+        }
+
+        self.manager.update_finish();
+        self.in_update = false;
+    }
+
+    fn apply_config(&mut self, config: MetatorConfig, qh: &QueueHandle<Wm>) {
+        if config.columns != self.config.columns {
+            self.model.apply(Input::Params(config::layout_params(&config.columns)));
+        }
+        if config.bindings != self.config.bindings {
+            let seats = self.mirror.seats.iter().map(|(&id, seat)| (id, &seat.proxy));
+            self.bindings.replace(config.bindings.clone(), seats, qh);
+        }
+        // `mode` is the mode at start; a running session keeps its own.
+        self.config = config;
+    }
+
+    fn sync_windows(&mut self, targets: &Targets, qh: &QueueHandle<Wm>) {
+        for (id, window) in &mut self.mirror.windows {
+            let Some(target) = targets.windows.get(id) else {
+                continue;
+            };
+            if window.node.is_none() {
+                window.node = Some(create_node(window, qh));
+                self.mirror.stack.push(*id);
+            }
+            let node = window.node.as_ref().expect("node was just created");
+            if let Some(rect) = target.rect {
+                if window.sent.position != Some(rect.origin()) {
+                    node.set_position(rect.x, rect.y);
+                    window.sent.position = Some(rect.origin());
+                }
+                if window.sent.proposed != Some(rect.size()) {
+                    window.proxy.propose_size(rect.w.max(0), rect.h.max(0));
+                    window.sent.proposed = Some(rect.size());
+                }
+            }
+            let states = if target.tiled {
+                States::TiledLeft | States::TiledRight | States::TiledTop | States::TiledBottom
+            } else {
+                States::None
+            };
+            if window.sent.states != Some(states.bits()) {
+                window.proxy.set_states(states);
+                window.sent.states = Some(states.bits());
+            }
+            if window.sent.visible != target.visible {
+                if target.visible {
+                    node.show();
+                } else {
+                    node.hide();
+                }
+                window.sent.visible = target.visible;
+            }
+        }
+    }
+
+    /// Brings the compositor's stacking order to the target order: every
+    /// node from the first one out of place upwards is put on top, in order.
+    fn sync_stack(&mut self, targets: &Targets) {
+        let wanted: Vec<_> = targets
+            .stack
+            .iter()
+            .copied()
+            .filter(|id| self.mirror.stack.contains(id))
+            .collect();
+        let first_wrong = wanted
+            .iter()
+            .zip(&self.mirror.stack)
+            .position(|(a, b)| a != b)
+            .unwrap_or(wanted.len().min(self.mirror.stack.len()));
+        for id in &wanted[first_wrong..] {
+            if let Some(node) = self.mirror.windows.get(id).and_then(|w| w.node.as_ref()) {
+                node.place_top();
+            }
+        }
+        if first_wrong < wanted.len() {
+            self.mirror.stack = wanted;
+        }
+    }
+
+    fn sync_focus(&mut self, targets: &Targets) {
+        let focus = targets.focus.filter(|id| self.mirror.windows.contains_key(id));
+        for seat in self.mirror.seats.values_mut() {
+            if seat.sent_focus == Some(focus) {
+                continue;
+            }
+            match focus.and_then(|id| self.mirror.windows.get(&id)) {
+                Some(window) => seat.proxy.focus_window(&window.proxy),
+                None => seat.proxy.clear_focus(),
+            }
+            seat.sent_focus = Some(focus);
+        }
+    }
+
+    /// Destroys every object, after `finished`.
+    fn teardown(&mut self) {
+        self.bindings.destroy_all();
+        let windows: Vec<_> = self.mirror.windows.keys().copied().collect();
+        for id in windows {
+            self.mirror.remove_window(id);
+        }
+        let outputs: Vec<_> = self.mirror.outputs.keys().copied().collect();
+        for id in outputs {
+            self.mirror.remove_output(id);
+        }
+        let seats: Vec<_> = self.mirror.seats.keys().copied().collect();
+        for id in seats {
+            self.mirror.remove_seat(id);
+        }
+        let layers: Vec<_> = self.mirror.layers.keys().copied().collect();
+        for id in layers {
+            self.mirror.remove_layer(id);
+        }
+        self.manager.destroy();
+    }
+}
+
+/// Creates a window's node and gives it the window spring.
+fn create_node(window: &MirrorWindow, qh: &QueueHandle<Wm>) -> LimenNodeV1 {
+    let node = window.proxy.get_node(qh, ());
+    let spring = motion::WINDOW;
+    node.set_motion_spring(Property::Position | Property::Size, spring.stiffness, spring.damping_ratio);
+    // Decorations: this is where the window's frame will be created once
+    // `ui/frames.rs` exists, as a scaena surface attached with
+    // `window.proxy.get_decoration(surface, Placement::Below)` (and
+    // `set_decoration_mode(Server)` for windows that allow it). Not built in
+    // this step: windows draw their own decorations.
+    node
+}
+
+impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
+    fn event(
+        wm: &mut Self,
+        _: &LimenWindowManagerV1,
+        event: limen_window_manager_v1::Event,
+        _: &(),
+        _: &Connection,
+        qh: &QueueHandle<Self>,
+    ) {
+        use limen_window_manager_v1::Event;
+
+        match event {
+            Event::Window { id } => {
+                let id = wm.mirror.add_window(id);
+                wm.pending.push(Pending::Input(Input::WindowAdded { id }));
+            }
+            Event::Output { id } => {
+                wm.mirror.add_output(id);
+            }
+            Event::Seat { id } => {
+                wm.mirror.add_seat(id);
+            }
+            Event::Layer { id } => {
+                wm.mirror.add_layer(id);
+            }
+            Event::UpdateStart => {
+                if wm.in_update {
+                    tracing::warn!("update_start during an update; ignored");
+                    return;
+                }
+                wm.update(qh);
+            }
+            Event::Finished => {
+                tracing::info!("the compositor has finished with this window manager");
+                wm.exit = Some(Exit::Finished);
+            }
+            Event::SessionLocked => tracing::info!("session locked"),
+            Event::SessionUnlocked => tracing::info!("session unlocked"),
+            other => tracing::debug!("manager: ignored {other:?}"),
+        }
+    }
+
+    wayland_client::event_created_child!(Wm, LimenWindowManagerV1, [
+        limen_window_manager_v1::EVT_WINDOW_OPCODE => (LimenWindowV1, ()),
+        limen_window_manager_v1::EVT_OUTPUT_OPCODE => (LimenOutputV1, ()),
+        limen_window_manager_v1::EVT_SEAT_OPCODE => (LimenSeatV1, ()),
+        limen_window_manager_v1::EVT_LAYER_OPCODE => (LimenLayerV1, ()),
+    ]);
+}
+
+impl wayland_client::Dispatch<wl_registry::WlRegistry, GlobalListContents> for Wm {
+    fn event(
+        _: &mut Self,
+        _: &wl_registry::WlRegistry,
+        _: wl_registry::Event,
+        _: &GlobalListContents,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+    }
+}
+
+wayland_client::delegate_noop!(Wm: ignore LimenNodeV1);
+wayland_client::delegate_noop!(Wm: ignore LimenPointerBindingV1);
+wayland_client::delegate_noop!(Wm: LimenDecorationV1);
+wayland_client::delegate_noop!(Wm: LimenShellSurfaceV1);
+
+/// Forwards configuration events to the main loop and wakes it through a
+/// socket.
+struct ConfigFeed {
+    events: Receiver<ConfigEvent<MetatorConfig>>,
+    wake: UnixStream,
+}
+
+fn feed(source: Receiver<ConfigEvent<MetatorConfig>>) -> io::Result<ConfigFeed> {
+    let (wake, mut waker) = UnixStream::pair()?;
+    wake.set_nonblocking(true)?;
+    let (tx, events) = mpsc::channel();
+    thread::Builder::new().name("metator-config".into()).spawn(move || {
+        for event in source {
+            if tx.send(event).is_err() || waker.write_all(&[1]).is_err() {
+                return;
+            }
+        }
+    })?;
+    Ok(ConfigFeed { events, wake })
+}
+
+/// An I/O error on the Wayland socket means the compositor is gone; a
+/// protocol error is an error.
+fn closed_or_error(e: WaylandError) -> Result<Exit, Error> {
+    match e {
+        WaylandError::Io(e) => {
+            tracing::info!("connection closed: {e}");
+            Ok(Exit::Disconnected)
+        }
+        e => Err(Error::Wayland(e)),
+    }
+}
+
+fn dispatch_error(e: DispatchError) -> Result<Exit, Error> {
+    match e {
+        DispatchError::Backend(e) => closed_or_error(e),
+        DispatchError::BadMessage { .. } => Err(Error::Io(io::Error::new(io::ErrorKind::InvalidData, e.to_string()))),
+    }
+}
+
+/// Runs the window manager on a connection until the compositor is done
+/// with it.
+pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
+    let (globals, mut queue) = registry_queue_init::<Wm>(&conn).map_err(Error::Registry)?;
+    let qh = queue.handle();
+    let manager: LimenWindowManagerV1 = globals.bind(&qh, 1..=1, ()).map_err(Error::NoWindowManagement)?;
+    tracing::info!("bound limen_window_manager_v1");
+
+    let mut wm = Wm::new(manager, options.config, options.spawn);
+    let mut feed = options.config_events.map(feed).transpose().map_err(Error::Io)?;
+
+    loop {
+        if let Err(e) = queue.dispatch_pending(&mut wm) {
+            return dispatch_error(e);
+        }
+        if let Some(exit) = wm.exit {
+            wm.teardown();
+            let _ = conn.flush();
+            return Ok(exit);
+        }
+
+        let mut want_write = false;
+        match conn.flush() {
+            Ok(()) => {}
+            Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => want_write = true,
+            Err(e) => return closed_or_error(e),
+        }
+
+        let Some(guard) = queue.prepare_read() else {
+            continue;
+        };
+        let (wayland_ready, wake_ready) = {
+            let mut flags = PollFlags::IN;
+            if want_write {
+                flags |= PollFlags::OUT;
+            }
+            let mut fds = vec![PollFd::from_borrowed_fd(guard.connection_fd(), flags)];
+            if let Some(feed) = &feed {
+                fds.push(PollFd::from_borrowed_fd(feed.wake.as_fd(), PollFlags::IN));
+            }
+            match poll(&mut fds, None) {
+                Ok(_) => {}
+                Err(rustix::io::Errno::INTR) => continue,
+                Err(e) => return Err(Error::Io(e.into())),
+            }
+            let wayland = fds[0].revents();
+            let wake = fds.get(1).is_some_and(|fd| !fd.revents().is_empty());
+            (
+                wayland.intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP),
+                wake,
+            )
+        };
+
+        if wayland_ready {
+            match guard.read() {
+                Ok(_) => {}
+                Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
+                Err(e) => return closed_or_error(e),
+            }
+        } else {
+            drop(guard);
+        }
+
+        if wake_ready && let Some(current) = &feed {
+            let mut buf = [0u8; 64];
+            let closed = loop {
+                match (&current.wake).read(&mut buf) {
+                    Ok(0) => break true,
+                    Ok(_) => continue,
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break false,
+                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                    Err(_) => break true,
+                }
+            };
+            for event in current.events.try_iter() {
+                wm.config_event(event);
+            }
+            if closed {
+                // The watcher is gone; live changes stop, the session goes on.
+                tracing::info!("configuration watcher stopped");
+                feed = None;
+            }
+        }
+    }
+}
