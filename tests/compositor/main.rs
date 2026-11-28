@@ -1,0 +1,553 @@
+//! metator against a fake compositor, over a socketpair, in one process.
+//!
+//! The fake (`fake.rs`) is a strict `limen_window_manager_v1` server. Each
+//! test scripts it: announce objects, start an update, and look at what
+//! metator asked for before `update_finish`.
+
+mod fake;
+
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+
+use limen_protocols::window_management::server::{
+    limen_output_v1::LimenOutputV1, limen_seat_v1::LimenSeatV1, limen_window_manager_v1::LimenWindowManagerV1,
+    limen_window_v1::LimenWindowV1,
+};
+use metator::{Exit, Options};
+use victi_config::{Binding, ConfigEvent, MetatorConfig};
+use wayland_server::{Client, Display, DisplayHandle, Resource};
+
+use fake::{Fake, Req, WindowData, WindowState};
+
+const SUPER: u32 = 64;
+const KEY_SPACE: u32 = 0x20;
+const KEY_Q: u32 = 0x71;
+const KEY_RETURN: u32 = 0xff0d;
+const KEY_T: u32 = 0x74;
+/// tiled_left | tiled_right | tiled_top | tiled_bottom
+const TILED: u32 = 8 | 16 | 32 | 64;
+
+/// The fake compositor and a metator running against it in a thread.
+struct Harness {
+    display: Display<Fake>,
+    handle: DisplayHandle,
+    fake: Fake,
+    client: Option<Client>,
+    wm: Option<JoinHandle<Result<Exit, metator::Error>>>,
+    spawned: Arc<Mutex<Vec<Vec<String>>>>,
+}
+
+impl Harness {
+    fn new() -> Harness {
+        let display = Display::<Fake>::new().expect("cannot create a display");
+        let handle = display.handle();
+        handle.create_global::<Fake, LimenWindowManagerV1, ()>(1, ());
+        Harness {
+            display,
+            handle,
+            fake: Fake::default(),
+            client: None,
+            wm: None,
+            spawned: Arc::default(),
+        }
+    }
+
+    /// Starts metator on a new connection and waits until it has bound the
+    /// global.
+    fn connect(&mut self, config: MetatorConfig, config_events: Option<mpsc::Receiver<ConfigEvent<MetatorConfig>>>) {
+        let (client_socket, server_socket) = UnixStream::pair().unwrap();
+        self.client = Some(
+            self.handle
+                .insert_client(server_socket, fake::client_data())
+                .expect("cannot insert the client"),
+        );
+        let spawned = self.spawned.clone();
+        self.wm = Some(thread::spawn(move || {
+            let conn = wayland_client::Connection::from_socket(client_socket).expect("cannot use the socket");
+            let mut options = Options::new(config);
+            options.config_events = config_events;
+            options.spawn = Box::new(move |command| spawned.lock().unwrap().push(command.to_vec()));
+            metator::run(conn, options)
+        }));
+        self.pump_until("metator to bind the global", |f| {
+            f.manager.as_ref().is_some_and(|m| m.is_alive())
+        });
+    }
+
+    fn pump(&mut self) {
+        self.display.dispatch_clients(&mut self.fake).expect("dispatch failed");
+        self.display.flush_clients().expect("flush failed");
+    }
+
+    fn pump_until(&mut self, what: &str, done: impl Fn(&Fake) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            self.pump();
+            assert!(self.fake.errors.is_empty(), "protocol errors: {:?}", self.fake.errors);
+            if done(&self.fake) {
+                return;
+            }
+            if self.wm.as_ref().is_some_and(|wm| wm.is_finished()) {
+                let result = self.wm.take().unwrap().join();
+                panic!("metator exited while waiting for {what}: {result:?}");
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for {what}");
+            thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn manager(&self) -> LimenWindowManagerV1 {
+        self.fake.manager.clone().expect("metator has bound the global")
+    }
+
+    fn client(&self) -> &Client {
+        self.client.as_ref().expect("metator is connected")
+    }
+
+    /// State events may only be sent outside an update.
+    fn between_updates(&self) {
+        assert!(!self.fake.in_update, "the script sent state during an update");
+    }
+
+    fn add_output(&mut self, name: u32, geometry: (i32, i32, i32, i32), usable: (i32, i32, i32, i32)) -> LimenOutputV1 {
+        self.between_updates();
+        let output = self
+            .client()
+            .create_resource::<LimenOutputV1, (), Fake>(&self.handle, 1, ())
+            .unwrap();
+        self.manager().output(&output);
+        output.wl_output(name);
+        output.geometry(geometry.0, geometry.1, geometry.2, geometry.3);
+        output.scale(1.0);
+        output.usable_area(usable.0, usable.1, usable.2, usable.3);
+        output
+    }
+
+    fn add_seat(&mut self) -> LimenSeatV1 {
+        self.between_updates();
+        let seat = self
+            .client()
+            .create_resource::<LimenSeatV1, (), Fake>(&self.handle, 1, ())
+            .unwrap();
+        self.manager().seat(&seat);
+        seat.wl_seat(7);
+        seat
+    }
+
+    fn add_window(&mut self, name: &str) -> LimenWindowV1 {
+        self.between_updates();
+        let window = self
+            .client()
+            .create_resource::<LimenWindowV1, WindowData, Fake>(&self.handle, 1, WindowData { name: name.into() })
+            .unwrap();
+        self.manager().window(&window);
+        window.identifier(name.into());
+        window.app_id(Some("foot".into()));
+        window.title(Some(format!("{name} - foot")));
+        window.decoration_hint(limen_protocols::window_management::server::limen_window_v1::DecorationHint::PrefersServer);
+        self.fake.windows.insert(
+            name.into(),
+            WindowState {
+                resource: window.clone(),
+                closed: false,
+                has_node: false,
+            },
+        );
+        window
+    }
+
+    fn resize(&mut self, name: &str, width: i32, height: i32) {
+        self.between_updates();
+        self.fake.windows[name].resource.dimensions(width, height);
+    }
+
+    fn close(&mut self, name: &str) {
+        self.between_updates();
+        let window = self.fake.windows.get_mut(name).unwrap();
+        window.resource.closed();
+        window.closed = true;
+    }
+
+    fn press(&mut self, keysym: u32, modifiers: u32) {
+        self.between_updates();
+        let binding = self
+            .fake
+            .binding(keysym, modifiers)
+            .unwrap_or_else(|| panic!("no enabled binding for {keysym:#x} + {modifiers}"));
+        binding.resource.pressed();
+        binding.resource.released();
+    }
+
+    /// Runs one update: everything metator sent from the end of the last one
+    /// up to and including `update_finish`.
+    fn update(&mut self) -> Vec<Req> {
+        self.between_updates();
+        let start = self.fake.log.len();
+        let finished = self.fake.updates_finished;
+        self.fake.in_update = true;
+        self.fake.updates_started += 1;
+        self.manager().update_start();
+        self.pump_until("update_finish", |f| f.updates_finished > finished);
+        let log = self.fake.log[start..].to_vec();
+        assert_eq!(log.last(), Some(&Req::UpdateFinish));
+        assert!(self.fake.violations.is_empty(), "violations: {:?}", self.fake.violations);
+        log
+    }
+
+    /// Sends `finished` and waits for metator to exit.
+    fn finish(&mut self) -> Exit {
+        self.between_updates();
+        self.manager().finished();
+        self.pump_until("metator to destroy the manager", |f| f.log.contains(&Req::ManagerDestroyed));
+        let wm = self.wm.take().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !wm.is_finished() {
+            self.pump();
+            assert!(Instant::now() < deadline, "metator did not exit");
+            thread::sleep(Duration::from_millis(1));
+        }
+        wm.join().expect("metator panicked").expect("metator failed")
+    }
+}
+
+fn s(name: &str) -> String {
+    name.to_owned()
+}
+
+fn position(log: &[Req], name: &str) -> Option<(i32, i32)> {
+    log.iter().rev().find_map(|r| match r {
+        Req::Position(n, x, y) if n == name => Some((*x, *y)),
+        _ => None,
+    })
+}
+
+fn count(log: &[Req], matches: impl Fn(&Req) -> bool) -> usize {
+    log.iter().filter(|r| matches(r)).count()
+}
+
+fn index(log: &[Req], req: &Req) -> usize {
+    log.iter()
+        .position(|r| r == req)
+        .unwrap_or_else(|| panic!("{req:?} not in {log:#?}"))
+}
+
+/// One output of 1920 × 1080 with a 40 pixel bar at the top, one seat.
+/// With the default layout (columns of half the width, gaps 8), a column's
+/// window is 948 × 1024 at y = 48; the first column at x = 8, the second at
+/// x = 964.
+fn desktop(h: &mut Harness) {
+    h.add_output(30, (0, 0, 1920, 1080), (0, 40, 1920, 1040));
+    h.add_seat();
+}
+
+#[test]
+fn metator_lays_out_windows_and_follows_bindings() {
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), None);
+    desktop(&mut h);
+    h.add_window("w1");
+    h.add_window("w2");
+
+    // First update: nodes, targets, springs, focus, bindings.
+    let log = h.update();
+    for name in ["w1", "w2"] {
+        assert!(index(&log, &Req::GetNode(s(name))) < index(&log, &Req::Spring(s(name), 3, 800.0, 1.0)));
+        assert!(log.contains(&Req::States(s(name), TILED)), "{name} is told it is tiled");
+    }
+    assert_eq!(position(&log, "w1"), Some((8, 48)));
+    assert_eq!(position(&log, "w2"), Some((964, 48)));
+    assert!(log.contains(&Req::Propose(s("w1"), 948, 1024)));
+    assert!(log.contains(&Req::Propose(s("w2"), 948, 1024)));
+    assert_eq!(count(&log, |r| matches!(r, Req::Focus(_))), 1);
+    assert!(log.contains(&Req::Focus(s("w2"))), "the newest window has focus");
+    assert_eq!(count(&log, |r| matches!(r, Req::NewBinding(..))), 12);
+    assert_eq!(count(&log, |r| matches!(r, Req::Enable(..))), 12);
+    assert!(log.contains(&Req::Enable(KEY_SPACE, SUPER)));
+    assert!(log.contains(&Req::Enable(KEY_Q, SUPER)));
+    // Nothing else: the box follows the content, nodes start shown and in
+    // creation order.
+    assert_eq!(count(&log, |r| matches!(r, Req::Size(..) | Req::Hide(_) | Req::PlaceTop(_))), 0);
+
+    // The windows answer with the size they were given: nothing to change.
+    h.resize("w1", 948, 1024);
+    h.resize("w2", 948, 1024);
+    assert_eq!(h.update(), [Req::UpdateFinish]);
+
+    // Closing the first window moves the second into the first column.
+    h.close("w1");
+    let log = h.update();
+    assert!(log.contains(&Req::NodeDestroyed(s("w1"))));
+    assert!(log.contains(&Req::WindowDestroyed(s("w1"))));
+    assert_eq!(position(&log, "w2"), Some((8, 48)));
+    assert_eq!(count(&log, |r| matches!(r, Req::Propose(..) | Req::Focus(_))), 0, "{log:#?}");
+
+    // Two more windows open to the right; the strip scrolls so the newest
+    // is fully visible, which pushes w2 off the left edge.
+    h.add_window("w3");
+    h.add_window("w4");
+    let log = h.update();
+    assert_eq!(position(&log, "w2"), Some((-948, 48)));
+    assert_eq!(position(&log, "w3"), Some((8, 48)));
+    assert_eq!(position(&log, "w4"), Some((964, 48)));
+    assert!(log.contains(&Req::Focus(s("w4"))));
+
+    // Super+Space: stacking. Visible windows stay where they are; w2 comes
+    // back on screen, centred, at the size it had in its column.
+    h.press(KEY_SPACE, SUPER);
+    let log = h.update();
+    assert_eq!(position(&log, "w2"), Some((486, 48)));
+    assert_eq!(position(&log, "w3"), None);
+    assert_eq!(position(&log, "w4"), None);
+    for name in ["w2", "w3", "w4"] {
+        assert!(log.contains(&Req::States(s(name), 0)), "{name} is no longer tiled");
+    }
+    assert_eq!(count(&log, |r| matches!(r, Req::Propose(..) | Req::PlaceTop(_))), 0, "{log:#?}");
+
+    // Super+Space again: back to the slots.
+    h.press(KEY_SPACE, SUPER);
+    let log = h.update();
+    assert_eq!(position(&log, "w2"), Some((-948, 48)));
+    for name in ["w2", "w3", "w4"] {
+        assert!(log.contains(&Req::States(s(name), TILED)));
+    }
+
+    // Super+Q asks the focused window to close; it goes when it says so.
+    h.press(KEY_Q, SUPER);
+    let log = h.update();
+    assert!(log.contains(&Req::Close(s("w4"))));
+    h.close("w4");
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("w3"))));
+    assert_eq!(position(&log, "w2"), Some((8, 48)));
+    assert_eq!(position(&log, "w3"), Some((964, 48)));
+
+    // Super+Return spawns the terminal, and changes nothing else.
+    h.press(KEY_RETURN, SUPER);
+    assert_eq!(h.update(), [Req::UpdateFinish]);
+    assert_eq!(*h.spawned.lock().unwrap(), [vec![s("foot")]]);
+
+    // `finished`: metator destroys what it holds and exits cleanly.
+    assert_eq!(h.finish(), Exit::Finished);
+    assert_eq!(h.fake.live_bindings(), 0);
+    assert!(h.fake.log.contains(&Req::NodeDestroyed(s("w2"))));
+    assert!(h.fake.log.contains(&Req::WindowDestroyed(s("w3"))));
+}
+
+#[test]
+fn configuration_changes_apply_live() {
+    let (tx, rx): (Sender<ConfigEvent<MetatorConfig>>, _) = mpsc::channel();
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), Some(rx));
+    desktop(&mut h);
+    h.add_window("w1");
+    h.add_window("w2");
+    h.update();
+
+    // The watcher's first event repeats the configuration in force: no
+    // update is needed for it. A changed one asks for an update.
+    tx.send(ConfigEvent::Updated(MetatorConfig::default())).unwrap();
+    let mut config = MetatorConfig::default();
+    config.columns.gap = 16.0;
+    config.columns.outer_gap = 16.0;
+    config.bindings = vec![
+        Binding {
+            chord: "Super+Space".parse().unwrap(),
+            action: victi_config::Action::ToggleMode,
+        },
+        Binding {
+            chord: "Super+T".parse().unwrap(),
+            action: victi_config::Action::Spawn {
+                command: vec![s("foot"), s("-e"), s("top")],
+            },
+        },
+    ];
+    tx.send(ConfigEvent::Updated(config)).unwrap();
+    h.pump_until("update_dirty", |f| f.dirty_requests > 0);
+    assert_eq!(h.fake.dirty_requests, 1);
+
+    let log = h.update();
+    assert_eq!(count(&log, |r| matches!(r, Req::BindingDestroyed(..))), 12);
+    assert!(log.contains(&Req::Enable(KEY_SPACE, SUPER)));
+    assert!(log.contains(&Req::Enable(KEY_T, SUPER)));
+    assert_eq!(h.fake.live_bindings(), 2);
+    // Gaps of 16: columns of 952, windows 936 × 1008.
+    assert_eq!(position(&log, "w1"), Some((16, 56)));
+    assert_eq!(position(&log, "w2"), Some((968, 56)));
+    assert!(log.contains(&Req::Propose(s("w1"), 936, 1008)));
+    assert!(log.contains(&Req::Propose(s("w2"), 936, 1008)));
+
+    h.press(KEY_T, SUPER);
+    h.update();
+    assert_eq!(*h.spawned.lock().unwrap(), [vec![s("foot"), s("-e"), s("top")]]);
+
+    // Closing the channel (the watcher went away) does not stop metator.
+    drop(tx);
+    h.add_window("w3");
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("w3"))));
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+#[test]
+fn a_restarted_metator_rebuilds_its_state_from_what_is_announced() {
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), None);
+    desktop(&mut h);
+    h.add_window("w1");
+    h.add_window("w2");
+    let first = h.update();
+    assert_eq!(h.finish(), Exit::Finished);
+
+    // A new metator gets every existing object in its first update.
+    h.connect(MetatorConfig::default(), None);
+    desktop(&mut h);
+    h.add_window("w1");
+    h.add_window("w2");
+    let second = h.update();
+    assert_eq!(position(&second, "w1"), position(&first, "w1"));
+    assert_eq!(position(&second, "w2"), position(&first, "w2"));
+    assert!(second.contains(&Req::Focus(s("w2"))));
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+#[test]
+fn metator_exits_cleanly_when_the_connection_closes() {
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), None);
+    desktop(&mut h);
+    h.add_window("w1");
+    h.update();
+    // The compositor goes away: dropping the display closes every socket.
+    let wm = h.wm.take().unwrap();
+    drop(h);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !wm.is_finished() {
+        assert!(Instant::now() < deadline, "metator did not notice the closed connection");
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(wm.join().unwrap().unwrap(), Exit::Disconnected);
+}
+
+/// The fake compositor itself: a client that breaks the update sequence
+/// gets `sequence_order`.
+mod strictness {
+    use super::*;
+
+    use limen_protocols::window_management::client::limen_node_v1::LimenNodeV1 as CNode;
+    use limen_protocols::window_management::client::limen_window_manager_v1::{
+        self as c_manager, LimenWindowManagerV1 as CManager,
+    };
+    use limen_protocols::window_management::client::limen_window_v1::LimenWindowV1 as CWindow;
+    use wayland_client::globals::GlobalListContents;
+    use wayland_client::protocol::wl_registry;
+    use wayland_client::{Connection, Dispatch, QueueHandle};
+
+    #[derive(Default)]
+    struct Raw {
+        windows: Vec<CWindow>,
+    }
+
+    impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Raw {
+        fn event(
+            _: &mut Self,
+            _: &wl_registry::WlRegistry,
+            _: wl_registry::Event,
+            _: &GlobalListContents,
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+        }
+    }
+
+    impl Dispatch<CManager, ()> for Raw {
+        fn event(
+            state: &mut Self,
+            _: &CManager,
+            event: c_manager::Event,
+            _: &(),
+            _: &Connection,
+            _: &QueueHandle<Self>,
+        ) {
+            if let c_manager::Event::Window { id } = event {
+                state.windows.push(id);
+            }
+        }
+
+        wayland_client::event_created_child!(Raw, CManager, [
+            c_manager::EVT_WINDOW_OPCODE => (CWindow, ()),
+        ]);
+    }
+
+    wayland_client::delegate_noop!(Raw: ignore CWindow);
+    wayland_client::delegate_noop!(Raw: ignore CNode);
+
+    /// Connects a raw client, runs `misbehave` on it in a thread, and
+    /// returns the protocol error code it got.
+    fn raw_client(
+        h: &mut Harness,
+        announce: impl FnOnce(&mut Harness),
+        misbehave: impl FnOnce(&CManager, &mut Raw, &QueueHandle<Raw>) + Send + 'static,
+    ) -> u32 {
+        let (client_socket, server_socket) = UnixStream::pair().unwrap();
+        h.client = Some(h.handle.insert_client(server_socket, fake::client_data()).unwrap());
+        let (bound_tx, bound_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel::<()>();
+        let thread = thread::spawn(move || {
+            let conn = Connection::from_socket(client_socket).unwrap();
+            let (globals, mut queue) = wayland_client::globals::registry_queue_init::<Raw>(&conn).unwrap();
+            let qh = queue.handle();
+            let manager: CManager = globals.bind(&qh, 1..=1, ()).unwrap();
+            let mut raw = Raw::default();
+            queue.roundtrip(&mut raw).unwrap();
+            bound_tx.send(()).unwrap();
+            go_rx.recv().unwrap();
+            queue.roundtrip(&mut raw).unwrap();
+            misbehave(&manager, &mut raw, &qh);
+            let _ = queue.roundtrip(&mut raw);
+            conn.protocol_error().map(|e| e.code)
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while bound_rx.try_recv().is_err() {
+            h.pump();
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        }
+        announce(h);
+        go_tx.send(()).unwrap();
+        while !thread.is_finished() {
+            h.pump();
+            assert!(Instant::now() < deadline);
+            thread::sleep(Duration::from_millis(1));
+        }
+        thread.join().unwrap().expect("the raw client got no protocol error")
+    }
+
+    #[test]
+    fn update_finish_without_an_update_is_a_sequence_error() {
+        let mut h = Harness::new();
+        let code = raw_client(&mut h, |_| {}, |manager, _, _| manager.update_finish());
+        assert_eq!(code, 1, "sequence_order");
+        assert_eq!(h.fake.errors.len(), 1);
+    }
+
+    #[test]
+    fn a_target_outside_an_update_is_a_sequence_error() {
+        let mut h = Harness::new();
+        let code = raw_client(
+            &mut h,
+            |h| {
+                h.add_window("w1");
+            },
+            |_, raw, qh| {
+                let node = raw.windows[0].get_node(qh, ());
+                node.set_position(0, 0);
+            },
+        );
+        assert_eq!(code, 1, "sequence_order");
+        assert!(h.fake.log.contains(&Req::GetNode(s("w1"))), "get_node is allowed at any time");
+        assert!(h.fake.errors[0].contains("SetPosition"), "{:?}", h.fake.errors);
+    }
+}
