@@ -1,0 +1,230 @@
+//! Scrolling columns, through the default layout (columns with gaps 8 and
+//! outer gaps 8, columns half the width).
+//!
+//! With those parameters on a 1920 × 1080 area the inner layout sees the area
+//! grown in by 4 on each side (1912 × 1072 at 4, 4), so a column is 956 wide
+//! on the strip and its window 948 × 1064 after the gap.
+
+use metator::geom::{IRect, Rect};
+use metator::layout::{Columns, Direction, Horizontal, Layout, LayoutParams, Message, default_layout};
+
+use super::{SCREEN, arrange, w};
+
+fn layout_with(n: u64) -> Box<dyn Layout> {
+    let mut layout = default_layout(&LayoutParams::default());
+    for i in 1..=n {
+        layout.insert(w(i));
+    }
+    layout
+}
+
+#[test]
+fn one_window_fills_the_first_column() {
+    let layout = layout_with(1);
+    let mut scroll = 0.0;
+    assert_eq!(arrange(&*layout, SCREEN, &mut scroll), [(w(1), IRect::new(8, 8, 948, 1064))]);
+    assert_eq!(scroll, 0.0);
+}
+
+#[test]
+fn two_windows_fill_the_screen_with_gaps() {
+    let layout = layout_with(2);
+    let mut scroll = 0.0;
+    assert_eq!(
+        arrange(&*layout, SCREEN, &mut scroll),
+        [(w(1), IRect::new(8, 8, 948, 1064)), (w(2), IRect::new(964, 8, 948, 1064))]
+    );
+    // 8 between the columns and 8 to the right edge.
+    assert_eq!(964 - (8 + 948), 8);
+    assert_eq!(1920 - (964 + 948), 8);
+    assert_eq!(scroll, 0.0);
+}
+
+#[test]
+fn a_third_window_scrolls_the_strip_to_show_it() {
+    let layout = layout_with(3);
+    assert_eq!(layout.active(), Some(w(3)));
+    let mut scroll = 0.0;
+    assert_eq!(
+        arrange(&*layout, SCREEN, &mut scroll),
+        [
+            (w(1), IRect::new(-948, 8, 948, 1064)),
+            (w(2), IRect::new(8, 8, 948, 1064)),
+            (w(3), IRect::new(964, 8, 948, 1064)),
+        ]
+    );
+    assert_eq!(scroll, 956.0);
+}
+
+#[test]
+fn focus_moves_between_columns_and_the_view_follows_only_when_needed() {
+    let mut layout = layout_with(3);
+    let mut scroll = 0.0;
+    arrange(&*layout, SCREEN, &mut scroll);
+
+    assert_eq!(layout.neighbour(w(3), Direction::Left), Some(w(2)));
+    assert_eq!(layout.neighbour(w(3), Direction::Right), None);
+    assert_eq!(layout.neighbour(w(1), Direction::Left), None);
+    assert_eq!(layout.neighbour(w(2), Direction::Up), None);
+
+    // The second column is already fully visible: no scrolling.
+    layout.set_active(w(2));
+    let rects = arrange(&*layout, SCREEN, &mut scroll);
+    assert_eq!(scroll, 956.0);
+    assert_eq!(rects[1], (w(2), IRect::new(8, 8, 948, 1064)));
+
+    // The first one is not: the strip moves just enough to show it.
+    layout.set_active(w(1));
+    let rects = arrange(&*layout, SCREEN, &mut scroll);
+    assert_eq!(scroll, 0.0);
+    assert_eq!(
+        rects,
+        [
+            (w(1), IRect::new(8, 8, 948, 1064)),
+            (w(2), IRect::new(964, 8, 948, 1064)),
+            (w(3), IRect::new(1920, 8, 948, 1064)),
+        ]
+    );
+
+    // Back to the right end: the third column ends at the right edge.
+    layout.set_active(w(3));
+    arrange(&*layout, SCREEN, &mut scroll);
+    assert_eq!(scroll, 956.0);
+}
+
+#[test]
+fn the_active_column_is_always_fully_visible() {
+    let mut layout = layout_with(6);
+    let mut scroll = 0.0;
+    for active in [6, 1, 4, 2, 5, 3, 6] {
+        layout.set_active(w(active));
+        let rects = arrange(&*layout, SCREEN, &mut scroll);
+        let (_, rect) = rects.iter().find(|(id, _)| *id == w(active)).unwrap();
+        assert!(
+            rect.x >= 0 && rect.right() <= 1920,
+            "column of {active} at {rect:?} is not on screen"
+        );
+    }
+}
+
+#[test]
+fn a_new_window_opens_right_of_the_active_column() {
+    let mut layout = layout_with(3);
+    layout.set_active(w(1));
+    layout.insert(w(4));
+    assert_eq!(layout.windows(), [w(1), w(4), w(2), w(3)]);
+    assert_eq!(layout.active(), Some(w(4)));
+}
+
+#[test]
+fn windows_share_a_column_vertically() {
+    let mut layout = layout_with(2);
+    assert!(layout.message(Message::ConsumeIntoColumn(Horizontal::Left)));
+    let mut scroll = 0.0;
+    assert_eq!(
+        arrange(&*layout, SCREEN, &mut scroll),
+        [(w(1), IRect::new(8, 8, 948, 528)), (w(2), IRect::new(8, 544, 948, 528))]
+    );
+    assert_eq!(layout.neighbour(w(2), Direction::Up), Some(w(1)));
+    assert_eq!(layout.neighbour(w(1), Direction::Down), Some(w(2)));
+
+    // And leave it again, into a column of its own to the right.
+    assert!(layout.message(Message::ExpelFromColumn));
+    assert_eq!(
+        arrange(&*layout, SCREEN, &mut scroll),
+        [(w(1), IRect::new(8, 8, 948, 1064)), (w(2), IRect::new(964, 8, 948, 1064))]
+    );
+}
+
+#[test]
+fn removing_a_window_closes_its_column_and_focus_goes_left() {
+    let mut layout = layout_with(3);
+    let mut scroll = 0.0;
+    arrange(&*layout, SCREEN, &mut scroll);
+    assert!(layout.remove(w(3)));
+    assert!(!layout.remove(w(3)));
+    assert_eq!(layout.active(), Some(w(2)));
+    // The strip no longer needs to scroll: two columns fit.
+    assert_eq!(
+        arrange(&*layout, SCREEN, &mut scroll),
+        [(w(1), IRect::new(8, 8, 948, 1064)), (w(2), IRect::new(964, 8, 948, 1064))]
+    );
+    assert_eq!(scroll, 0.0);
+
+    assert!(layout.remove(w(1)));
+    assert_eq!(layout.active(), Some(w(2)));
+    assert_eq!(arrange(&*layout, SCREEN, &mut scroll), [(w(2), IRect::new(8, 8, 948, 1064))]);
+
+    assert!(layout.remove(w(2)));
+    assert_eq!(layout.active(), None);
+    assert!(arrange(&*layout, SCREEN, &mut scroll).is_empty());
+}
+
+#[test]
+fn removing_from_a_shared_column_keeps_the_column() {
+    let mut layout = layout_with(3);
+    layout.message(Message::ConsumeIntoColumn(Horizontal::Left));
+    // Columns: [1], [2, 3]; 3 active.
+    layout.remove(w(3));
+    assert_eq!(layout.active(), Some(w(2)));
+    let mut scroll = 0.0;
+    assert_eq!(
+        arrange(&*layout, SCREEN, &mut scroll),
+        [(w(1), IRect::new(8, 8, 948, 1064)), (w(2), IRect::new(964, 8, 948, 1064))]
+    );
+}
+
+#[test]
+fn moving_a_column_swaps_it_with_its_neighbour() {
+    let mut layout = layout_with(3);
+    assert!(layout.message(Message::MoveColumn(Horizontal::Left)));
+    assert_eq!(layout.windows(), [w(1), w(3), w(2)]);
+    assert!(layout.message(Message::MoveColumn(Horizontal::Left)));
+    assert_eq!(layout.windows(), [w(3), w(1), w(2)]);
+    assert!(!layout.message(Message::MoveColumn(Horizontal::Left)));
+    assert_eq!(layout.active(), Some(w(3)));
+}
+
+#[test]
+fn resized_columns_keep_their_width_and_others_follow_the_default() {
+    let mut layout = layout_with(2);
+    assert!(layout.message(Message::ResizeColumn(0.25)));
+    layout.set_params(&LayoutParams {
+        default_width: 0.25,
+        ..LayoutParams::default()
+    });
+    let mut scroll = 0.0;
+    let rects = arrange(&*layout, SCREEN, &mut scroll);
+    // Column 1 follows the new default (478 on the strip), column 2 keeps
+    // 0.75 (1434).
+    assert_eq!(rects[0], (w(1), IRect::new(8, 8, 470, 1064)));
+    assert_eq!(rects[1], (w(2), IRect::new(486, 8, 1426, 1064)));
+}
+
+#[test]
+fn columns_without_gaps_fill_the_area() {
+    let mut columns = Columns::new();
+    columns.insert(w(1));
+    columns.insert(w(2));
+    let area = Rect::new(100.0, 50.0, 1000.0, 800.0);
+    let arrangement = columns.arrange(area, 0.0);
+    let rects: Vec<_> = arrangement.tiles.iter().map(|t| t.rect.round()).collect();
+    assert_eq!(rects, [IRect::new(100, 50, 500, 800), IRect::new(600, 50, 500, 800)]);
+    assert_eq!(columns.column_windows(), [vec![w(1)], vec![w(2)]]);
+}
+
+#[test]
+fn a_column_wider_than_the_area_is_shown_from_its_left_edge() {
+    let mut columns = Columns::new();
+    columns.set_params(&LayoutParams {
+        default_width: 1.0,
+        ..LayoutParams::default()
+    });
+    columns.insert(w(1));
+    columns.insert(w(2));
+    columns.message(Message::ResizeColumn(0.5)); // clamped to 1.0: no change
+    let area = Rect::new(0.0, 0.0, 1000.0, 500.0);
+    let arrangement = columns.arrange(area, 0.0);
+    assert_eq!(arrangement.scroll, 1000.0);
+    assert_eq!(arrangement.tiles[1].rect.round(), IRect::new(0, 0, 1000, 500));
+}

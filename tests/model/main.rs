@@ -1,0 +1,49 @@
+//! Pure tests of the model: inputs in, targets out, no compositor.
+
+mod determinism;
+mod focus;
+mod transition;
+mod workspaces;
+
+use metator::geom::IRect;
+use metator::layout::LayoutParams;
+use metator::model::{Command, Input, Mode, Model, OutputId, Targets, WindowId};
+
+pub const SCREEN: IRect = IRect::new(0, 0, 1920, 1080);
+
+pub fn w(n: u64) -> WindowId {
+    WindowId(n)
+}
+
+/// A model in the given mode with one 1920 × 1080 output and default
+/// parameters (columns of half the width, gaps 8).
+pub fn model(mode: Mode) -> Model {
+    let mut model = Model::new(mode, LayoutParams::default());
+    model.apply(Input::OutputAdded {
+        id: OutputId(1),
+        key: "DP-1".into(),
+        area: SCREEN,
+    });
+    model
+}
+
+pub fn add(model: &mut Model, n: u64) {
+    model.apply(Input::WindowAdded { id: w(n) });
+}
+
+pub fn close(model: &mut Model, n: u64) {
+    model.apply(Input::WindowClosed { id: w(n) });
+}
+
+pub fn command(model: &mut Model, command: Command) {
+    model.apply(Input::Command(command));
+}
+
+/// The target rectangle of a window.
+pub fn rect(targets: &Targets, n: u64) -> IRect {
+    targets.windows[&w(n)].rect.expect("window has a target")
+}
+
+pub fn visible(targets: &Targets, n: u64) -> bool {
+    targets.windows[&w(n)].visible
+}

@@ -1,0 +1,114 @@
+//! Outputs and their workspaces.
+//!
+//! Every output has its own list of workspaces, created as needed: there is
+//! always exactly one empty workspace at the end, and empty ones elsewhere go
+//! away once they are left. When an output goes away its workspaces move to
+//! another one and remember where they came from, so they can go back.
+
+use crate::geom::IRect;
+use crate::layout::Layout;
+
+use super::{OutputId, WindowId, WorkspaceId};
+
+/// One workspace.
+#[derive(Debug)]
+pub struct Workspace {
+    pub id: WorkspaceId,
+    /// Every window on the workspace, tiled or floating, in the order they
+    /// arrived.
+    pub windows: Vec<WindowId>,
+    /// The scroll offset of the tiled layout's strip.
+    pub scroll: f64,
+    /// The window that had focus here last, to give it back when the
+    /// workspace is shown again.
+    pub focus: Option<WindowId>,
+    /// The key of the output this workspace was moved away from, if it was.
+    pub origin: Option<String>,
+    pub(crate) layout: Box<dyn Layout>,
+}
+
+impl Workspace {
+    pub fn new(id: WorkspaceId, layout: Box<dyn Layout>) -> Workspace {
+        Workspace {
+            id,
+            windows: Vec::new(),
+            scroll: 0.0,
+            focus: None,
+            origin: None,
+            layout,
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.windows.is_empty()
+    }
+
+    /// The tiled layout of this workspace.
+    pub fn layout(&self) -> &dyn Layout {
+        self.layout.as_ref()
+    }
+}
+
+/// An output as the model sees it.
+#[derive(Debug)]
+pub struct Output {
+    pub id: OutputId,
+    /// A name that stays the same when the output goes away and comes back.
+    pub key: String,
+    /// The usable area: where windows are laid out.
+    pub area: IRect,
+    pub workspaces: Vec<Workspace>,
+    /// Index of the shown workspace.
+    pub active: usize,
+}
+
+impl Output {
+    pub fn new(id: OutputId, key: String, area: IRect) -> Output {
+        Output {
+            id,
+            key,
+            area,
+            workspaces: Vec::new(),
+            active: 0,
+        }
+    }
+
+    pub fn active_workspace(&self) -> Option<&Workspace> {
+        self.workspaces.get(self.active)
+    }
+
+    /// Restores the rules: no empty workspace except the shown one and one at
+    /// the end, and exactly one empty workspace at the end.
+    pub fn normalize(&mut self, mut make: impl FnMut() -> Workspace) {
+        let active = self.workspaces.get(self.active).map(|w| w.id);
+        let last = self.workspaces.len().saturating_sub(1);
+        let mut index = 0;
+        self.workspaces.retain(|w| {
+            let keep = !w.is_empty() || Some(w.id) == active || index == last;
+            index += 1;
+            keep
+        });
+        let n = self.workspaces.len();
+        if n >= 2 && self.workspaces[n - 1].is_empty() && self.workspaces[n - 2].is_empty() {
+            // The shown workspace is empty and second to last: it serves as
+            // the empty one at the end.
+            self.workspaces.pop();
+        }
+        if self.workspaces.last().is_none_or(|w| !w.is_empty()) {
+            self.workspaces.push(make());
+        }
+        self.active = active
+            .and_then(|id| self.workspaces.iter().position(|w| w.id == id))
+            .unwrap_or(0);
+    }
+
+    /// Puts moved-in workspaces before the empty one at the end.
+    pub fn adopt(&mut self, workspaces: Vec<Workspace>) {
+        let at = self.workspaces.len().saturating_sub(1);
+        let active = self.workspaces.get(self.active).map(|w| w.id);
+        self.workspaces.splice(at..at, workspaces);
+        self.active = active
+            .and_then(|id| self.workspaces.iter().position(|w| w.id == id))
+            .unwrap_or(0);
+    }
+}

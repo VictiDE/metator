@@ -1,0 +1,31 @@
+[package]
+name = "metator"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+description = "The VictiDE window manager: tells limen where windows go"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+path = "src/lib.rs"
+
+[dependencies]
+limen-protocols = { path = "../limen-protocols", features = ["client"] }
+victi-config = { path = "../victi-config" }
+wayland-client = "0.31.10"
+rustix = { version = "1", features = ["event"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+
+[dev-dependencies]
+limen-protocols = { path = "../limen-protocols", features = ["client", "server"] }
+wayland-server = "0.31.9"
+
+[[test]]
+name = "layout"
+path = "tests/layout/main.rs"
+
+[[test]]
+name = "model"
+path = "tests/model/main.rs"
