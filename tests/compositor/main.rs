@@ -112,12 +112,17 @@ impl Harness {
     fn pump_until(&mut self, what: &str, done: impl Fn(&Fake) -> bool) {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
+            // Whether metator had exited before this pump, which then read
+            // everything it sent: metator may send what is waited for and
+            // exit (as after `finished`) between a pump and the check, and
+            // that is no reason to give up.
+            let exited = self.wm.as_ref().is_some_and(|wm| wm.is_finished());
             self.pump();
             assert!(self.fake.errors.is_empty(), "protocol errors: {:?}", self.fake.errors);
             if done(&self.fake) {
                 return;
             }
-            if self.wm.as_ref().is_some_and(|wm| wm.is_finished()) {
+            if exited {
                 let result = self.wm.take().unwrap().join();
                 panic!("metator exited while waiting for {what}: {result:?}");
             }
