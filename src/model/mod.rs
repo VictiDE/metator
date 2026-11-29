@@ -1,4 +1,3 @@
-            // slot.
 //! metator's own state: plain data and functions, no Wayland types.
 //!
 //! The connection turns compositor events into [`Input`]s and feeds them to
@@ -1304,6 +1303,8 @@ impl Model {
 
     fn window_resized(&mut self, id: WindowId, size: Size) {
         let free = self.windows.get(&id).is_some_and(|w| self.uses_free(w));
+        let area = self.windows.get(&id).and_then(|w| self.area_of(w.workspace));
+        let resizing = self.grab.as_ref().is_some_and(|g| g.window == id && g.is_resize());
         let restored = self.restored_unsized.remove(&id);
         let Some(window) = self.windows.get_mut(&id) else {
             return;
@@ -1321,7 +1322,15 @@ impl Model {
             && let Some(rect) = &mut window.free
         {
             // Free windows take the size they chose; tiled ones keep their
-            // slot.
+            // slot. Not without end: a client that grows every size it is
+            // told keeps the one it was told (`Growth`). A drag asks for
+            // its own sizes.
+            let size = if resizing {
+                window.growth = window::Growth::default();
+                size
+            } else {
+                window.growth.follow(id, rect.size(), size, area)
+            };
             rect.w = size.w;
             rect.h = size.h;
         }

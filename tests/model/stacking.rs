@@ -416,3 +416,42 @@ fn the_scratchpad_hides_a_window_and_brings_it_where_one_is() {
     command(&mut model, Command::ToggleScratchpad);
     assert!(visible(&model.targets(), 2), "nothing in the scratchpad to hide");
 }
+
+/// Found in a soak run: a client that commits every size it is proposed
+/// times 1.25 (an X11 window on outputs of mixed scales) is followed a
+/// few rounds, then kept at the size it was proposed; what it proposes
+/// never runs away.
+#[test]
+fn a_window_that_grows_every_size_it_is_told_is_stopped() {
+    let mut model = one_free_window();
+    let mut proposed = rect(&model.targets(), 1).size();
+    let mut sizes = Vec::new();
+    for _ in 0..12 {
+        let grown = Size::new(proposed.w * 5 / 4, proposed.h * 5 / 4);
+        resized(&mut model, 1, grown.w, grown.h);
+        proposed = rect(&model.targets(), 1).size();
+        sizes.push(proposed);
+    }
+    let last = *sizes.last().unwrap();
+    assert!(
+        last.w <= 2 * SCREEN.w && last.h <= 2 * SCREEN.h,
+        "it stopped growing: {sizes:?}"
+    );
+    assert_eq!(sizes[sizes.len() - 1], sizes[sizes.len() - 2], "{sizes:?}");
+    // A size of its own, smaller, is followed again.
+    resized(&mut model, 1, 700, 500);
+    assert_eq!(rect(&model.targets(), 1).size(), Size::new(700, 500));
+}
+
+/// A commit far beyond the output (a buffer of 20000 pixels) is not taken
+/// as the window's size: it is proposed its output's usable area at most.
+#[test]
+fn a_size_far_beyond_the_output_is_cut_to_it() {
+    let mut model = one_free_window();
+    resized(&mut model, 1, 21832, 14387);
+    let size = rect(&model.targets(), 1).size();
+    assert_eq!(size, Size::new(SCREEN.w, SCREEN.h));
+    // Larger than the screen but within twice it: the window's own.
+    resized(&mut model, 1, 2400, 1200);
+    assert_eq!(rect(&model.targets(), 1).size(), Size::new(2400, 1200));
+}

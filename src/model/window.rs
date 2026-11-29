@@ -105,6 +105,89 @@ pub struct Window {
     /// In the scratchpad: free, hidden until `toggle-scratchpad` shows it
     /// on the focused output, and hidden again by it.
     pub scratch: bool,
+    /// How the sizes it commits follow the sizes it is proposed (free
+    /// windows): see [`Growth`].
+    pub growth: Growth,
+}
+
+/// A free window takes the size it commits as its own, and is proposed it
+/// again. A client that commits more than it is told by the same factor
+/// every time (an X11 window under xwayland-satellite on outputs of mixed
+/// scales grows ×1.25 or ×2 a round) would grow without end that way:
+/// after [`Growth::ROUNDS`] such rounds in a row the window keeps the size
+/// it was proposed instead (it may draw larger; nothing feeds that back),
+/// and a size beyond [`Growth::AREAS`] times its output's usable area is
+/// never taken. Each is said once in the log.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Growth {
+    /// Rounds in a row that grew by about `factor`.
+    pub rounds: u32,
+    pub factor: f64,
+    /// The rounds were enough: larger commits are not followed any more.
+    pub stopped: bool,
+    /// A size beyond the output's usable area was cut (said once).
+    pub cut: bool,
+}
+
+impl Growth {
+    /// Rounds of growth by the same factor that make a runaway.
+    pub const ROUNDS: u32 = 3;
+    /// The most of its output's usable area a free window's size is taken
+    /// at, in each dimension.
+    pub const AREAS: i32 = 2;
+
+    /// The size a free window proposed `proposed` takes when it commits
+    /// `committed`: what it committed, unless that is a runaway or beyond
+    /// `area` by far (then cut to the area).
+    pub fn follow(&mut self, id: WindowId, proposed: Size, committed: Size, area: Option<IRect>) -> Size {
+        let ratio = |c: i32, p: i32| if p > 0 { f64::from(c) / f64::from(p) } else { 1.0 };
+        let (rw, rh) = (ratio(committed.w, proposed.w), ratio(committed.h, proposed.h));
+        let grew = rw > 1.05 && rh > 1.05 && (rw - rh).abs() <= 0.05 * rw.max(rh);
+        if grew && (self.rounds == 0 || (rw - self.factor).abs() <= 0.02 * self.factor) {
+            self.rounds += 1;
+            self.factor = rw;
+        } else if grew {
+            self.rounds = 1;
+            self.factor = rw;
+        } else {
+            self.rounds = 0;
+        }
+        if self.rounds >= Growth::ROUNDS && !self.stopped {
+            self.stopped = true;
+            tracing::warn!(
+                "window {}: it commits {:.2} times every size it is proposed (now {}×{} for {}×{}); \
+                 its size stays as proposed",
+                id.0,
+                self.factor,
+                committed.w,
+                committed.h,
+                proposed.w,
+                proposed.h
+            );
+        }
+        let mut size = committed;
+        if self.stopped && proposed.w > 0 && proposed.h > 0 {
+            size = Size::new(committed.w.min(proposed.w), committed.h.min(proposed.h));
+        }
+        if let Some(area) = area.filter(|a| a.w > 0 && a.h > 0)
+            && (size.w > area.w.saturating_mul(Growth::AREAS) || size.h > area.h.saturating_mul(Growth::AREAS))
+        {
+            if !self.cut {
+                self.cut = true;
+                tracing::warn!(
+                    "window {}: committed {}×{}, more than {} times its output's usable area ({}×{}); taken at that area",
+                    id.0,
+                    size.w,
+                    size.h,
+                    Growth::AREAS,
+                    area.w,
+                    area.h
+                );
+            }
+            size = Size::new(size.w.min(area.w), size.h.min(area.h));
+        }
+        size
+    }
 }
 
 /// A window snapped to a part of its output.
@@ -136,6 +219,7 @@ impl Window {
             on_top: false,
             sticky: false,
             scratch: false,
+            growth: Growth::default(),
         }
     }
 }
