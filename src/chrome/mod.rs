@@ -1041,9 +1041,14 @@ impl Wm {
                 }
             }
         }
-        // The switcher may hold windows that are gone.
-        let model = &self.model;
-        let outcome = self.chrome.switcher.retain(|w| model.window(w).is_some());
+        // The switcher may hold windows that are gone: closed ones as soon
+        // as limen says so (the mirror forgets them then; the model only
+        // with this update's inputs, after this).
+        let (model, mirror) = (&self.model, &self.mirror);
+        let outcome = self
+            .chrome
+            .switcher
+            .retain(|w| model.window(w).is_some() && mirror.windows.contains_key(&w));
         if outcome != switcher::Outcome::None {
             self.switcher_outcome(outcome);
         }

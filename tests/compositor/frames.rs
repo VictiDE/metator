@@ -563,6 +563,28 @@ fn a_window_opening_under_the_overview_does_not_take_the_keyboard() {
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 
+/// A window that closes leaves the switcher in the update that says so,
+/// not one later.
+#[test]
+fn a_closed_window_leaves_the_switcher_at_once() {
+    let (mut h, stage) = Harness::with_stage();
+    for w in ["w1", "w2", "w3"] {
+        h.add_window(w);
+    }
+    h.update();
+    for w in ["w1", "w2", "w3"] {
+        h.resize(w, 600, 500);
+    }
+    h.update();
+    h.press(0xff09, 8); // Alt+Tab
+    h.update();
+    assert_eq!(last_value(&stage, "sw.total"), Some(Value::fact("sw.total", 3)));
+    h.close("w1");
+    h.update();
+    assert_eq!(last_value(&stage, "sw.total"), Some(Value::fact("sw.total", 2)));
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
 #[test]
 fn with_reduced_motion_the_overview_cuts() {
     let (mut h, _) = Harness::with_stage_and(|o| o.chrome.appearance.reduced_motion = true);
