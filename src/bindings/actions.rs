@@ -285,10 +285,65 @@ pub fn spawn_on(command: &[String], display: Option<&str>) {
     spawn_with_env(command, display, std::env::vars_os());
 }
 
+/// Marks every descriptor from 3 up close-on-exec, in the child between
+/// fork and exec: the program then starts with standard input, output and
+/// error only. metator holds descriptors it never meant to pass on, opened
+/// by libraries without `O_CLOEXEC` (a Vulkan driver's `/dev/udmabuf`, its
+/// memfds and pipes) and, with a launcher, its own privileged connection
+/// (`WAYLAND_SOCKET`; wayland-client marks that one, but nothing should
+/// depend on it). Close-on-exec rather than closed: std's own pipe that
+/// reports a failed exec back must stay open until the exec.
+///
+/// Only async-signal-safe calls: no allocation, no locks.
+#[cfg(unix)]
+fn close_inherited() -> std::io::Result<()> {
+    const FIRST: libc::c_uint = 3;
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        // close_range(2) with CLOSE_RANGE_CLOEXEC: Linux 5.11.
+        const CLOSE_RANGE_CLOEXEC: libc::c_long = 1 << 2;
+        // SAFETY: a plain system call on numbers.
+        let r = unsafe {
+            libc::syscall(
+                libc::SYS_close_range,
+                FIRST as libc::c_long,
+                libc::c_uint::MAX as libc::c_long,
+                CLOSE_RANGE_CLOEXEC,
+            )
+        };
+        if r == 0 {
+            return Ok(());
+        }
+        // ENOSYS (an older kernel) or EINVAL (no CLOEXEC flag): one by one.
+    }
+    // SAFETY: getrlimit and fcntl on numbers.
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    let top = if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } == 0 {
+        // A huge or infinite limit is cut to what a process plausibly holds.
+        limit.rlim_cur.min(1 << 20) as libc::c_int
+    } else {
+        4096
+    };
+    for fd in FIRST as libc::c_int..top {
+        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        if flags >= 0
+            && flags & libc::FD_CLOEXEC == 0
+            && unsafe { libc::fcntl(fd, libc::F_SETFD, flags | libc::FD_CLOEXEC) } < 0
+        {
+            return Err(std::io::Error::last_os_error());
+        }
+    }
+    Ok(())
+}
+
 /// Starts a program detached from metator: no standard input, its own
-/// process group, and a thread that reaps it when it exits. Its environment
-/// is `vars` as [`child_env`] makes it: it is a client of the ordinary
-/// socket, never of the window-manager one.
+/// process group, no descriptor of metator's but standard output and error
+/// ([`close_inherited`]), and a thread that reaps it when it exits. Its
+/// environment is `vars` as [`child_env`] makes it: it is a client of the
+/// ordinary socket, never of the window-manager one.
 pub fn spawn_with_env(command: &[String], display: Option<&str>, vars: impl IntoIterator<Item = (OsString, OsString)>) {
     let Some((program, args)) = command.split_first() else {
         return;
@@ -303,6 +358,10 @@ pub fn spawn_with_env(command: &[String], display: Option<&str>, vars: impl Into
     {
         use std::os::unix::process::CommandExt;
         process.process_group(0);
+        // SAFETY: `close_inherited` is async-signal-safe.
+        unsafe {
+            process.pre_exec(close_inherited);
+        }
     }
     match process.spawn() {
         Ok(mut child) => {
@@ -387,6 +446,83 @@ mod tests {
                 "{name} reached the program:\n{env}"
             );
         }
+    }
+
+    /// A spawned program holds standard input, output and error and
+    /// nothing else of metator's: not a descriptor a library left without
+    /// close-on-exec (a pipe here, as a Vulkan driver's), not the
+    /// privileged connection `WAYLAND_SOCKET` names. The helper lists
+    /// `/proc/self/fd`; besides 0, 1 and 2 it holds only the directory it
+    /// reads.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_spawned_program_inherits_no_descriptor_but_the_standard_three() {
+        let dir = std::env::temp_dir().join(format!("metator-spawn-fds-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("fds");
+        let tmp = dir.join("fds.tmp");
+
+        // Descriptors metator holds without close-on-exec.
+        let mut pipe = [0; 2];
+        assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
+        let mut pair = [0; 2];
+        assert_eq!(
+            unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, pair.as_mut_ptr()) },
+            0
+        );
+        let leaked = [pipe[0], pipe[1], pair[0], pair[1]];
+        for fd in leaked {
+            assert_eq!(unsafe { libc::fcntl(fd, libc::F_GETFD) } & libc::FD_CLOEXEC, 0);
+        }
+        let vars: Vec<(OsString, OsString)> = [
+            ("PATH", std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())),
+            ("WAYLAND_SOCKET", pair[0].to_string()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        let script = format!(
+            "ls -l /proc/self/fd > '{}' 2>&1; mv '{}' '{}'",
+            tmp.display(),
+            tmp.display(),
+            out.display()
+        );
+        spawn_with_env(&["sh".into(), "-c".into(), script], Some("limen-0"), vars);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !out.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the spawned helper never listed its descriptors"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let listing = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        for fd in leaked {
+            unsafe { libc::close(fd) };
+        }
+
+        // `lrwx------ 1 u g 64 Nov 29 12:00 3 -> /proc/4711/fd`
+        let mut fds = Vec::new();
+        for line in listing.lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            if let Some(arrow) = words.iter().position(|w| *w == "->") {
+                let fd: i32 = words[arrow - 1].parse().expect(&listing);
+                let target = words.get(arrow + 1).copied().unwrap_or("");
+                fds.push((fd, target.to_owned()));
+            }
+        }
+        assert!(
+            fds.iter().any(|(fd, _)| *fd == 1),
+            "no listing of descriptors:\n{listing}"
+        );
+        let others: Vec<_> = fds
+            .iter()
+            .filter(|(fd, target)| *fd > 2 && !(target.starts_with("/proc/") && target.ends_with("/fd")))
+            .collect();
+        assert!(others.is_empty(), "the program inherited {others:?}:\n{listing}");
+        assert!(fds.len() <= 4, "{listing}");
     }
 
     #[test]

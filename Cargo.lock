@@ -1434,6 +1434,7 @@ dependencies = [
 name = "metator"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "limen-protocols",
  "mlua",
  "notify",
