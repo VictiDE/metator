@@ -186,10 +186,15 @@ fn no_update_stays_open_through_a_real_sessions_sequence() {
 }
 
 /// A scene whose render does not answer (`METATOR_TEST_BREAK=KIND:hang`:
-/// starting and stopping the first overview and the first switcher each
-/// take 30 s) holds no update open: the overview and the switcher open and
-/// close, a new window is shown with its frame meanwhile, no update stays
-/// open past the watchdog's 2 s, and limen keeps metator.
+/// starting the first overview and the first switcher each take 30 s)
+/// holds no update open: the overview and the switcher open and close, and
+/// a new window is shown with its frame while both still hang. Decided by
+/// events, not by how fast a loaded machine is: the window must be framed
+/// before metator logs that either hang ended (framing it takes updates
+/// that finish, so none of them waited on a hung scene); no update was open
+/// past metator's watchdog budget (2 s), as metator's own watchdog measured
+/// each update (a sampler polling limen's `wm.in_update` could not tell two
+/// updates in a row from one long one); and limen kept metator.
 #[test]
 fn a_scene_that_hangs_holds_no_update_open() {
     let Some((bin, scenes)) = setup() else {
@@ -207,25 +212,35 @@ fn a_scene_that_hangs_holds_no_update_open() {
             env: &[("METATOR_TEST_BREAK", "overview:hang,switcher:hang")],
         },
     );
+    let out = s.out.clone();
+    let logged = move |text: &str| {
+        std::fs::read_to_string(out.join("metator.log"))
+            .unwrap_or_default()
+            .contains(text)
+    };
     s.open_window("a", "c84040");
-    let sampler = Sampler::start(&s);
     let mut ipc = s.ipc();
     ipc.request("action toggle-overview");
-    s.wait_for("the overview's surfaces", |st| shells(st) == 2);
+    s.wait_for("the overview's scene to hang", |st| {
+        shells(st) == 2 && logged("this overview scene hangs as it starts")
+    });
     ipc.request("action toggle-overview");
     s.wait_for("the overview gone", |st| shells(st) == 0);
     s.key(KEY_LEFTALT, true);
     s.key(KEY_TAB, true);
     s.key(KEY_TAB, false);
-    s.wait_for("the switcher's surface", |st| shells(st) == 1);
+    s.wait_for("the switcher's scene to hang", |st| {
+        shells(st) == 1 && logged("this switcher scene hangs as it starts")
+    });
     s.key(KEY_LEFTALT, false);
     s.wait_for("the switcher gone", |st| shells(st) == 0);
-    let asked = Instant::now();
     s.open_window("b", "4060c8");
     let border = super::frames::expected(metator::chrome::geometry::Look::Border);
     s.wait_for("b framed", |st| super::frames::frame_of(st, "b") == Some(border));
-    let shown_after = asked.elapsed();
-    let (longest, _) = sampler.finish();
+    assert!(
+        !logged("scene stopped hanging"),
+        "b was framed only after a hung scene came back: the hang held it up"
+    );
     let limen_log = std::fs::read_to_string(s.out.join("limen.log")).unwrap_or_default();
     assert!(
         !limen_log.contains("did not finish an update in time"),
@@ -237,14 +252,10 @@ fn a_scene_that_hangs_holds_no_update_open() {
             .is_some_and(|m| m.try_wait().ok().flatten().is_none()),
         "metator is gone"
     );
-    assert!(
-        longest < LONGEST,
-        "an update stayed open {} ms while a scene hung",
-        longest.as_millis()
-    );
-    assert!(
-        shown_after < Duration::from_secs(5),
-        "b took {} ms to show with its frame",
-        shown_after.as_millis()
-    );
+    let metator_log = std::fs::read_to_string(s.out.join("metator.log")).unwrap_or_default();
+    let stuck: Vec<&str> = metator_log
+        .lines()
+        .filter(|l| l.contains("watchdog: the update has been running"))
+        .collect();
+    assert!(stuck.is_empty(), "an update stayed open past 2 s: {stuck:?}");
 }
