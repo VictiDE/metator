@@ -93,6 +93,9 @@ struct Shared {
     by_instance: HashMap<InstanceId, SceneId>,
     /// Scenes that could not start, said at the next `drain`.
     failed: Vec<(SceneId, String)>,
+    /// Scenes stopped while they started: what to do once their thread has
+    /// let go of the surfaces (the closure `Stage::stop` was given).
+    stopped_starting: HashMap<SceneId, Box<dyn FnOnce() + Send>>,
 }
 
 /// scaena on metator's connection.
@@ -436,6 +439,7 @@ impl Stage for ScaenaStage {
             if hang.is_some() {
                 tracing::warn!("{TEST_BREAK_VAR}: this {} scene hangs as it starts", kind.name());
                 std::thread::sleep(HANG);
+                tracing::warn!("{TEST_BREAK_VAR}: this {} scene stopped hanging", kind.name());
             }
             let t0 = Instant::now();
             let started = start_now(&scene, &events, &host, views, &values);
@@ -446,9 +450,12 @@ impl Stage for ScaenaStage {
                 Err(e) => {
                     if s.slots.remove(&id).is_some() {
                         s.failed.push((id, e));
+                    } else if let Some(then) = s.stopped_starting.remove(&id) {
+                        // Stopped while it started: the surfaces may go now.
                         drop(s);
-                        let _ = (&*waker).write(&[1]);
+                        then();
                     }
+                    let _ = (&*waker).write(&[1]);
                     return;
                 }
             };
@@ -459,9 +466,15 @@ impl Stage for ScaenaStage {
                 let _ = r.instance.change().size(sheet, (40000, 1), 1.0).send();
             }
             let Some(slot) = s.slots.get_mut(&id) else {
-                // Stopped while it started: let go of it now.
+                // Stopped while it started: let go of it now, then of its
+                // surfaces.
+                let then = s.stopped_starting.remove(&id);
                 drop(s);
                 let_go(r, kind.name());
+                if let Some(then) = then {
+                    then();
+                    let _ = (&*waker).write(&[1]);
+                }
                 return;
             };
             for op in std::mem::take(&mut slot.queued) {
@@ -609,43 +622,41 @@ impl Stage for ScaenaStage {
     }
 
     fn stop(&mut self, id: SceneId, then: Box<dyn FnOnce() + Send>) {
-        let slot = {
-            let mut s = self.shared.lock().unwrap_or_else(|p| p.into_inner());
-            let slot = s.slots.remove(&id);
-            if let Some(r) = slot.as_ref().and_then(|s| s.running.as_ref()) {
-                let instance = r.instance.id();
-                s.by_instance.remove(&instance);
-            }
-            slot
+        let mut s = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(mut slot) = s.slots.remove(&id) else {
+            // Never started, or its start failed: nothing holds the surfaces.
+            drop(s);
+            then();
+            return;
         };
-        let hang = self.hanging.contains(&id);
-        let running = slot.and_then(|mut slot| {
-            for op in slot.queued.drain(..) {
-                if let Op::Resize { ticket, .. } = op {
-                    ticket.give(None);
-                }
-            }
-            slot.running
-        });
-        match running {
-            // Still starting: its thread lets go of it once it has, and
-            // has not touched the surfaces yet.
-            None => then(),
-            Some(r) => {
-                let waker = self.wake.1.clone();
-                spawn("metator-scene", move || {
-                    if hang {
-                        tracing::warn!("{TEST_BREAK_VAR}: this scene hangs as it stops");
-                        std::thread::sleep(HANG);
-                    }
-                    let_go(r, "");
-                    then();
-                    // What `then` asked of the connection is sent when the
-                    // main loop flushes: wake it.
-                    let _ = (&*waker).write(&[1]);
-                })
+        for op in slot.queued.drain(..) {
+            if let Op::Resize { ticket, .. } = op {
+                ticket.give(None);
             }
         }
+        let Some(r) = slot.running.take() else {
+            // Still starting: its thread is attaching to the surfaces (or
+            // is about to), so they must not go yet. It lets go of the scene
+            // once it has started and then runs `then`; kept under the lock
+            // that thread takes when it is done, so it finds it.
+            s.stopped_starting.insert(id, then);
+            return;
+        };
+        s.by_instance.remove(&r.instance.id());
+        drop(s);
+        let hang = self.hanging.contains(&id);
+        let waker = self.wake.1.clone();
+        spawn("metator-scene", move || {
+            if hang {
+                tracing::warn!("{TEST_BREAK_VAR}: this scene hangs as it stops");
+                std::thread::sleep(HANG);
+            }
+            let_go(r, "");
+            then();
+            // What `then` asked of the connection is sent when the main loop
+            // flushes: wake it.
+            let _ = (&*waker).write(&[1]);
+        })
     }
 
     fn presented(&self, id: SceneId, sheet: usize) -> Option<(u32, u32)> {
