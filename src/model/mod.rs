@@ -1273,8 +1273,22 @@ impl Model {
     }
 
     fn set_maximized(&mut self, id: WindowId, on: bool) {
-        if let Some(window) = self.windows.get_mut(&id) {
-            window.maximized = on;
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        if window.maximized == on {
+            return;
+        }
+        let (ws_id, tiled) = (window.workspace, !self.uses_free(window));
+        self.windows.get_mut(&id).expect("checked").maximized = on;
+        // The strip goes back to where it was before a tiled window took
+        // the whole width.
+        if tiled && let Some(ws) = self.workspace_mut(ws_id) {
+            if on {
+                ws.scroll_before_max.insert(id, ws.scroll);
+            } else if let Some(scroll) = ws.scroll_before_max.remove(&id) {
+                ws.scroll = scroll;
+            }
         }
     }
 
@@ -1688,6 +1702,7 @@ impl Model {
         }
         ws.layout = layout::convert(ws.layout.as_ref(), kind, &params);
         ws.scroll = 0.0;
+        ws.scroll_before_max.clear();
         ws.hidden.clear();
         ws.raised.clear();
     }

@@ -19,6 +19,10 @@ pub struct Workspace {
     pub windows: Vec<WindowId>,
     /// The scroll offset of the tiled layout's strip.
     pub scroll: f64,
+    /// The scroll offset before each tiled window was maximized (its
+    /// column takes the whole width, and the strip scrolls to it): given
+    /// back when it is not maximized any more.
+    pub(crate) scroll_before_max: std::collections::BTreeMap<WindowId, f64>,
     /// The window that had focus here last, to give it back when the
     /// workspace is shown again.
     pub focus: Option<WindowId>,
@@ -49,6 +53,7 @@ impl Workspace {
             id,
             windows: Vec::new(),
             scroll: 0.0,
+            scroll_before_max: Default::default(),
             focus: None,
             history: Vec::new(),
             origin: None,
@@ -71,6 +76,7 @@ impl Workspace {
     /// Forgets a window that left the workspace.
     pub(crate) fn forget(&mut self, id: WindowId) {
         self.windows.retain(|&w| w != id);
+        self.scroll_before_max.remove(&id);
         self.history.retain(|&w| w != id);
         if self.focus == Some(id) {
             self.focus = None;

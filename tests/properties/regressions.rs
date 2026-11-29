@@ -462,3 +462,18 @@ fn centring_once_in_always_mode_is_stable() {
     let second = layout.arrange(area, first.scroll);
     assert_eq!(first, second);
 }
+
+/// Maximizing a tiled window and back gives the strip its view back.
+#[test]
+fn unmaximizing_a_column_restores_the_view() {
+    let mut model = model(Mode::Tiling);
+    open(&mut model, 1);
+    open(&mut model, 2);
+    open(&mut model, 3);
+    command(&mut model, Command::Focus(Direction::Left));
+    let before = model.targets();
+    command(&mut model, Command::ToggleMaximize);
+    model.targets();
+    command(&mut model, Command::ToggleMaximize);
+    assert_eq!(model.targets().windows, before.windows);
+}
