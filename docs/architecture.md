@@ -448,6 +448,8 @@ Bindings: `keys.rs` takes the keysym of a chord from victi-config (`Chord::keysy
 
 The protocol revision of 2026-11-29 added what metator asked for; metator receives it, and the logic that uses it is wired step by step.
 
+- **The fourth revision.** Used: node groups and `set_output` (each workspace's strip, see Outputs), the primary output (`limen_output_v1.primary`: the session starts on it, workspaces whose output goes move to it when no other output has focus, the socket's `outputs[].primary`), keyboard layouts (`keyboard_layouts`, `keyboard_layout_name`, `keyboard_layout`, `set_keyboard_layout`: the socket's `keyboard` state and event and `action switch-layout next|N`; no key binding yet, as victi-config has no such action). Not yet: gesture bindings (a three-finger swipe scrolling the strip through its group in direct mode) and window pids (window swallowing).
+
 - **Focus follows mouse.** `limen_seat_v1.set_pointer_tracking(windows)` makes limen start an update with `pointer_window` when the window under the pointer changes. The mirror keeps `pointer_window` per seat; metator does not switch tracking on yet, so focus follows mouse still acts only when something else starts an update.
 - **What is under a pointer binding.** `limen_pointer_binding_v1.pressed` carries the window under the pointer and the position, as drawn; metator still hit-tests its own targets.
 - **Activation and urgency.** `activation_requested` and `urgent` on `limen_window_v1` go to the model as `Input::Activation` and `Input::Urgent`.

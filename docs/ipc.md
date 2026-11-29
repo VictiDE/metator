@@ -38,7 +38,7 @@ $ metator msg subscribe
 
 ### Actions
 
-Every action victi-config can bind, by the name `metator.toml` uses (the same names; the actions with arguments take them as words): `close-window`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `move-column-left`, `move-column-right`, `toggle-mode`, `toggle-floating`, `switch-workspace-up`, `switch-workspace-down`, `consume-into-column-left`, `consume-into-column-right`, `expel-from-column`, `grow-column`, `shrink-column`, `move-window-to-workspace-up`, `move-window-to-workspace-down`, `focus-output-left`, `focus-output-right`, `toggle-maximize`, `toggle-fullscreen`, `move-window-to-output-left`, `move-window-to-output-right`, `switcher-next`, `switcher-previous`, `toggle-overview`, `focus-workspace N` and `spawn PROGRAM [ARGS...]`; and two that only the socket has, for outputs by name: `focus-workspace N OUTPUT` and `focus-output OUTPUT`. `toggle-maximize` and the ones after it do this:
+Every action victi-config can bind, by the name `metator.toml` uses (the same names; the actions with arguments take them as words): `close-window`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `move-column-left`, `move-column-right`, `toggle-mode`, `toggle-floating`, `switch-workspace-up`, `switch-workspace-down`, `consume-into-column-left`, `consume-into-column-right`, `expel-from-column`, `grow-column`, `shrink-column`, `move-window-to-workspace-up`, `move-window-to-workspace-down`, `focus-output-left`, `focus-output-right`, `toggle-maximize`, `toggle-fullscreen`, `move-window-to-output-left`, `move-window-to-output-right`, `switcher-next`, `switcher-previous`, `toggle-overview`, `focus-workspace N` and `spawn PROGRAM [ARGS...]`; and three that only the socket has: for outputs by name, `focus-workspace N OUTPUT` and `focus-output OUTPUT`, and for the keyboard, `switch-layout next|N`. `toggle-maximize` and the ones after it do this:
 
 | Action | What it does |
 |---|---|
@@ -48,6 +48,7 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
 | `focus-workspace N` | shows workspace N (from 1) of the focused output; past the last, the empty one at the end |
 | `focus-workspace N OUTPUT` | the same on the output with that connector name (`DP-1`, as `outputs[].name` says), which takes focus; an unknown name does nothing |
 | `focus-output OUTPUT` | focuses the output with that connector name and what had focus on its shown workspace |
+| `switch-layout next` / `switch-layout N` | the keyboard's next layout (after the last, the first), or layout N (from 0, as `keyboard.layout` counts; one past the last is ignored), for every client (`limen_seat_v1.set_keyboard_layout`) |
 | `switcher-next`, `switcher-previous` | opens the window switcher, or moves its selection; from the socket no modifier is held, so it stays open until Return, Escape or a click |
 | `toggle-overview` | opens or leaves the overview of the focused output |
 
@@ -127,6 +128,7 @@ The layout, column, snapping, workspace and scratchpad actions are `[[bindings]]
 - `focus`: the focused window, or `null`. `window` is limen's window identifier (`limen_window_v1.identifier`), unique for the compositor's lifetime. `workspace` is the index on its output.
 - `windows`: every window, output by output, workspace by workspace (as `outputs` lists them), in each the layout's order and then the free ones. `id` is limen's identifier (as `focus.window`), `workspace` the index on its output (from 1) and `workspace_id` the workspace's `id`. `rect` is the box drawn on screen, frame included, `content` the window's own surface inside its frame (the same without a frame), both `[x, y, width, height]` in global logical pixels, or `null` while the window has no place yet (no output). A tiled window larger than its slot is drawn clipped to it, and so is `rect`. While the overview is open the windows are drawn scaled on its grid; `rect` stays where they are outside it. `visible`: on screen (its workspace shown, not minimized, not hidden by its layout: monocle's others, a tabbed column's other tabs). The flags: `tiled` (in the layout, tiling mode), `floating`, `maximized`, `fullscreen`, `minimized`, `urgent`, `always_on_top`, `all_workspaces`, `snapped` (the zone of a snapped free window: `left`, `right`, `top-left`, `top-right`, `bottom-left`, `bottom-right`, or `null`), `tabbed` (one of a tabbed column's tabs), `scratchpad` (in the scratchpad; hidden while `minimized`). What a screenshot tool needs for "this window" is `content` (or `rect` with the frame).
 - `window_ids` of a workspace: its windows' `id`s in the order of `windows`.
+- `keyboard`: the keyboard's layouts as xkb names them (`layouts`, for example `["English (US)", "Russian"]`), the active one's index from 0 (`layout`) and its name (`name`); `null` until limen has said them (`limen_seat_v1.keyboard_layouts`). Caps lock and num lock are not in limen's window-management protocol, so not here.
 - `attention`: the windows that ask for attention, until they get focus: urgent ones (limen's `urgent`, an activation the focus policy only marks) and ones that rang the bell while another had focus. Each as the `focus` names a window (no states). Their workspaces are also `urgent`.
 
 ## Events
@@ -140,6 +142,7 @@ After `subscribe`: `{"ok":true}`, then `{"event":"state","state":STATE}` with ev
 | `mode` | `mode`, `layout` | the mode or the focused workspace's layout changed |
 | `attention` | `attention` (as in the state) | a window began or stopped asking for attention |
 | `windows` | `windows` (as in the state) | a window came or went, moved, was resized, or a flag changed; sent after the others of the same update |
+| `keyboard` | `keyboard` (as in the state) | the active layout changed (`switch-layout`, the keymap's own switching keys) or the layouts did |
 | `bell` | `window` (the identifier, or `null` for a bell of no window) | a client rang the bell (`xdg_system_bell_v1`); one per ring, after the update that reported it, with no state of its own |
 | `script` | `script`, `level` (`error`, `warning`, `info`, `print`, `disabled`), `message` | a script loaded, failed, printed, was warned about or disabled (`docs/scripting.md`) |
 

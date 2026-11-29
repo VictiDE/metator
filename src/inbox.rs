@@ -51,6 +51,16 @@ pub enum OutputRequest {
     FocusWorkspace { workspace: usize, output: String },
     /// `focus-output NAME`.
     Focus(String),
+    /// `switch-layout next|N`: the keyboard layout (N from 0, as the
+    /// state's `keyboard.layout` counts).
+    SwitchLayout(LayoutChoice),
+}
+
+/// Which keyboard layout `switch-layout` asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayoutChoice {
+    Next,
+    Index(u32),
 }
 
 /// The receiving end, owned by the main loop.

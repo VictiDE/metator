@@ -20,6 +20,10 @@ pub struct MirrorSeat {
     /// The window under the pointer, as `pointer_window` last said (only
     /// while pointer tracking is on, which metator does not switch on yet).
     pub pointer_window: Option<WindowId>,
+    /// The keymap's layouts (`keyboard_layouts`, `keyboard_layout_name`)
+    /// and the active one (`keyboard_layout`), for the shell.
+    pub layouts: Vec<String>,
+    pub layout: Option<u32>,
 }
 
 impl Mirror {
@@ -34,6 +38,8 @@ impl Mirror {
                 bindings_registered: false,
                 sent_focus: None,
                 pointer_window: None,
+                layouts: Vec::new(),
+                layout: None,
             },
         );
         id
@@ -103,6 +109,27 @@ impl Dispatch<LimenSeatV1, ()> for Wm {
             Event::WindowInteraction { window } => {
                 if let Some(window) = wm.mirror.window_id(&window.id()) {
                     wm.pending.push(Pending::Input(Input::WindowClicked { id: window }));
+                }
+            }
+            Event::KeyboardLayouts { count } => {
+                if let Some(seat) = wm.mirror.seats.get_mut(&id) {
+                    seat.layouts = vec![String::new(); count.min(64) as usize];
+                }
+            }
+            Event::KeyboardLayoutName { index, name } => {
+                if let Some(slot) = wm
+                    .mirror
+                    .seats
+                    .get_mut(&id)
+                    .and_then(|s| s.layouts.get_mut(index as usize))
+                {
+                    *slot = name;
+                }
+            }
+            // A change alone starts an update, after which the shell hears it.
+            Event::KeyboardLayout { index } => {
+                if let Some(seat) = wm.mirror.seats.get_mut(&id) {
+                    seat.layout = Some(index);
                 }
             }
             other => tracing::trace!("seat {}: ignored {other:?}", id.0),

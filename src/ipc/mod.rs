@@ -163,6 +163,19 @@ pub fn parse(line: &str) -> Result<Request, String> {
                     };
                 }
                 ("focus-output", [output]) => return Ok(Request::OnOutput(OutputRequest::Focus(output.clone()))),
+                ("switch-layout", [which]) => {
+                    use crate::inbox::LayoutChoice;
+                    let choice = match which.as_str() {
+                        "next" => LayoutChoice::Next,
+                        n => LayoutChoice::Index(n.parse().map_err(|_| {
+                            format!("switch-layout wants next or a layout's number from 0, got \"{n}\"")
+                        })?),
+                    };
+                    return Ok(Request::OnOutput(OutputRequest::SwitchLayout(choice)));
+                }
+                ("switch-layout", _) => {
+                    return Err("action \"switch-layout\" needs next or a number: switch-layout next|N".into());
+                }
                 ("focus-output", _) => {
                     return Err("action \"focus-output\" needs an output name: focus-output NAME".into());
                 }
@@ -215,6 +228,11 @@ pub fn events(old: Option<&State>, new: &State) -> Vec<Value> {
     }
     if old.is_none_or(|o| o.windows != new.windows) {
         out.push(json!({ "event": "windows", "windows": new.windows }));
+    }
+    // The active layout (the shell's on-screen display shows it as it
+    // changes); caps lock and num lock are not in limen's protocol.
+    if new.keyboard.is_some() && old.is_none_or(|o| o.keyboard != new.keyboard) {
+        out.push(json!({ "event": "keyboard", "keyboard": new.keyboard }));
     }
     out
 }

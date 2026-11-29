@@ -31,6 +31,19 @@ pub struct State {
     /// Every window, output by output, workspace by workspace, in each in
     /// the layout's order and then the free ones.
     pub windows: Vec<WindowEntry>,
+    /// The keyboard's layouts and the active one, once the compositor has
+    /// said them (`limen_seat_v1.keyboard_layouts`).
+    pub keyboard: Option<KeyboardState>,
+}
+
+/// The keyboard layouts of the (first) seat: their names as xkb gives them
+/// (`English (US)`), the active one's index and name. Caps lock and num
+/// lock are not in the window-management protocol: not here.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct KeyboardState {
+    pub layouts: Vec<String>,
+    pub layout: u32,
+    pub name: String,
 }
 
 /// One window with where it is drawn and what it is (`windows` in the
@@ -309,6 +322,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
         focus,
         attention,
         windows,
+        keyboard: None,
     }
 }
 

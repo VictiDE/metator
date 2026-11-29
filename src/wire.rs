@@ -68,6 +68,9 @@ pub struct Wire {
     /// Each workspace's strip: its group node, where it was sent, what it
     /// is confined to.
     pub(crate) groups: BTreeMap<crate::model::WorkspaceId, crate::conn::Group>,
+    /// A keyboard layout asked for from the shell's socket, sent in the
+    /// next update.
+    pub(crate) switch_layout: Option<crate::inbox::LayoutChoice>,
     /// Inputs that follow the one just given to the model (where a window
     /// that was there before metator goes: [`Input::Restore`]).
     pub(crate) after: Vec<Input>,
@@ -113,6 +116,7 @@ impl Wire {
             direct: BTreeSet::new(),
             last_direct: BTreeMap::new(),
             groups: BTreeMap::new(),
+            switch_layout: None,
             after: Vec::new(),
             bells: Vec::new(),
             inbox,
@@ -397,6 +401,17 @@ impl Wm {
     /// fullscreen window covers, and each window's tag.
     pub(crate) fn sync_more(&mut self, targets: &Targets, qh: &QueueHandle<Wm>) {
         self.sync_tags();
+        if let Some(choice) = self.wire.switch_layout.take() {
+            for seat in self.mirror.seats.values() {
+                let count = seat.layouts.len() as u32;
+                let index = match choice {
+                    crate::inbox::LayoutChoice::Next if count > 0 => (seat.layout.unwrap_or(0) + 1) % count,
+                    crate::inbox::LayoutChoice::Next => continue,
+                    crate::inbox::LayoutChoice::Index(n) => n,
+                };
+                seat.proxy.set_keyboard_layout(index);
+            }
+        }
         for (&id, seat) in &self.mirror.seats {
             if !self.wire.pointer.has_seat(id) {
                 self.wire.pointer.register_seat(id, &seat.proxy, qh);
@@ -513,9 +528,16 @@ impl Wm {
         let bells = std::mem::take(&mut self.wire.bells);
         if let Some(server) = &self.wire.ipc {
             let chrome = &self.chrome;
-            server.publish(state_out::snapshot_with(&self.model, |id, outer| {
-                chrome.content_of(id, outer)
-            }));
+            let mut state = state_out::snapshot_with(&self.model, |id, outer| chrome.content_of(id, outer));
+            state.keyboard = self.mirror.seats.values().find_map(|seat| {
+                let layout = seat.layout?;
+                Some(state_out::KeyboardState {
+                    name: seat.layouts.get(layout as usize).cloned().unwrap_or_default(),
+                    layouts: seat.layouts.clone(),
+                    layout,
+                })
+            });
+            server.publish(state);
             for window in bells {
                 server.bell(window);
             }
@@ -564,6 +586,12 @@ impl Wm {
                             })
                         }
                         OutputRequest::Focus(output) => id(output).map(crate::model::Command::FocusOutputId),
+                        OutputRequest::SwitchLayout(choice) => {
+                            // Sent in the next update (it is update state).
+                            self.wire.switch_layout = Some(*choice);
+                            self.manager.update_dirty();
+                            continue;
+                        }
                     };
                     match command {
                         Some(command) => {

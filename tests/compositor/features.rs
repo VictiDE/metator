@@ -836,3 +836,51 @@ fn the_session_starts_on_the_primary_output() {
     assert_eq!(h.finish(), Exit::Finished);
     let _ = std::fs::remove_file(&path);
 }
+
+/// The keyboard's layouts reach the shell (state and a `keyboard` event),
+/// and `switch-layout next|N` from the socket switches it.
+#[test]
+fn the_shell_sees_and_switches_the_keyboard_layout() {
+    let path = socket_path("layout");
+    let mut h = Harness::new();
+    let socket = path.clone();
+    h.connect_with(MetatorConfig::default(), None, move |o| o.ipc_socket = Some(socket));
+    desktop(&mut h);
+    let seat = h.seat();
+    seat.keyboard_layouts(2);
+    seat.keyboard_layout_name(0, "English (US)".into());
+    seat.keyboard_layout_name(1, "Russian".into());
+    seat.keyboard_layout(0);
+    h.update();
+    let mut ipc = Ipc::connect(&path);
+    let state = ipc.request("state");
+    assert_eq!(
+        state["state"]["keyboard"]["layouts"],
+        serde_json::json!(["English (US)", "Russian"])
+    );
+    assert_eq!(state["state"]["keyboard"]["layout"], 0);
+    assert_eq!(state["state"]["keyboard"]["name"], "English (US)");
+    let mut events = Ipc::connect(&path);
+    events.request("subscribe");
+    events.read(); // the whole state
+
+    let dirty = h.fake.dirty_requests;
+    assert_eq!(ipc.request("action switch-layout next")["ok"], true);
+    h.pump_until("update_dirty", |f| f.dirty_requests > dirty);
+    let log = h.update();
+    assert!(log.contains(&Req::KeyboardLayout(1)), "{log:#?}");
+    // limen says it changed (and starts an update): the shell hears it.
+    h.seat().keyboard_layout(1);
+    h.update();
+    let event = events.read();
+    assert_eq!(event["event"], "keyboard", "{event}");
+    assert_eq!(event["keyboard"]["name"], "Russian");
+    let dirty = h.fake.dirty_requests;
+    assert_eq!(ipc.request("action switch-layout 0")["ok"], true);
+    h.pump_until("update_dirty", |f| f.dirty_requests > dirty);
+    let log = h.update();
+    assert!(log.contains(&Req::KeyboardLayout(0)), "{log:#?}");
+    assert_eq!(ipc.request("action switch-layout sideways")["ok"], false);
+    assert_eq!(h.finish(), Exit::Finished);
+    let _ = std::fs::remove_file(&path);
+}
