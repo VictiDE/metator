@@ -46,7 +46,7 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
 | `switcher-next`, `switcher-previous` | opens the window switcher, or moves its selection; from the socket no modifier is held, so it stays open until Return, Escape or a click |
 | `toggle-overview` | opens or leaves the overview of the focused output |
 
-metator's own actions, which victi-config cannot bind yet (they have built-in chords, see `docs/architecture.md`, "Settings victi-config does not have yet"), run from the socket by name too:
+The layout, column, snapping, workspace and scratchpad actions are `[[bindings]]` actions of `metator.toml` like the others (default chords in victi-config's `defaults/metator.toml`, listed in `docs/architecture.md`, "Layouts, stacking and named workspaces"), and run from the socket by name too:
 
 | Action | What it does |
 |---|---|
