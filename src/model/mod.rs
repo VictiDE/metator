@@ -19,7 +19,7 @@ pub mod workspace;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::geom::{IRect, Point, PointF, Size};
-use crate::layout::{self, Direction, Horizontal, Insertion, LayoutParams, Message};
+use crate::layout::{self, Direction, Horizontal, Insertion, Kind, LayoutParams, Message};
 use crate::rules::Rule;
 use crate::stack::interact::Edges;
 use crate::stack::place;
@@ -262,6 +262,11 @@ pub enum Command {
     FocusWindow(WindowId),
     /// Any other layout message.
     Layout(Message),
+    /// The focused window's workspace (or the focused output's shown one)
+    /// takes this layout; its tiled windows keep their order.
+    SetLayout(Kind),
+    /// The next (true) or previous layout of the cycle on that workspace.
+    CycleLayout(bool),
 }
 
 /// What the model wants done that is not a target.
@@ -356,6 +361,10 @@ pub struct Model {
     restored: BTreeMap<(String, usize), WorkspaceId>,
     /// Outputs' identities ([`Input::OutputIdentity`]).
     identities: BTreeMap<OutputId, String>,
+    /// The layout new workspaces get.
+    default_layout: Kind,
+    /// The layouts `next-layout` and `previous-layout` go through.
+    layout_cycle: Vec<Kind>,
 }
 
 impl Model {
@@ -378,7 +387,35 @@ impl Model {
             saved_free: BTreeMap::new(),
             restored: BTreeMap::new(),
             identities: BTreeMap::new(),
+            default_layout: Kind::Columns,
+            layout_cycle: Kind::ALL.to_vec(),
         }
+    }
+
+    /// The layout new workspaces get, and the layouts the cycle goes
+    /// through (all of them when empty). Workspaces that exist keep theirs.
+    pub fn set_layouts(&mut self, default: Kind, cycle: &[Kind]) {
+        self.default_layout = default;
+        self.layout_cycle = if cycle.is_empty() {
+            Kind::ALL.to_vec()
+        } else {
+            cycle.to_vec()
+        };
+        // The empty workspaces at the end are new ones still.
+        let params = self.params;
+        for output in &mut self.outputs {
+            if let Some(last) = output.workspaces.last_mut()
+                && last.is_empty()
+                && last.layout.name() != default.name()
+            {
+                last.layout = layout::make(default, &params);
+                last.scroll = 0.0;
+            }
+        }
+    }
+
+    pub fn default_layout(&self) -> Kind {
+        self.default_layout
     }
 
     pub fn mode(&self) -> Mode {
@@ -532,9 +569,10 @@ impl Model {
                 let shown = i == output.active;
                 for id in &ws.windows {
                     let window = &self.windows[id];
+                    let covered = self.covered(ws, window);
                     targets.windows.insert(
                         *id,
-                        self.window_target(window, Some(output), shown && !window.minimized),
+                        self.window_target(window, Some(output), shown && !window.minimized && !covered),
                     );
                     if shown && window.fullscreen && !targets.cover.contains(&output.id) {
                         targets.cover.push(output.id);
@@ -552,6 +590,16 @@ impl Model {
         targets.stack = self.stacking();
         self.grab_effects();
         targets
+    }
+
+    /// Whether the layout hides a tiled window behind another (monocle, a
+    /// tabbed column); never a window in direct use (floating, fullscreen,
+    /// stacking mode, being dragged).
+    fn covered(&self, ws: &Workspace, window: &Window) -> bool {
+        ws.covers(window.id)
+            && !self.uses_free(window)
+            && !window.fullscreen
+            && self.grab.as_ref().is_none_or(|g| g.window != window.id)
     }
 
     fn window_target(&self, window: &Window, output: Option<&Output>, visible: bool) -> WindowTarget {
@@ -630,8 +678,19 @@ impl Model {
     pub fn stacking(&self) -> Vec<WindowId> {
         let mut order: Vec<WindowId> = match self.mode {
             Mode::Tiling => {
-                let (floating, tiled): (Vec<_>, Vec<_>) = self.stack.iter().partition(|id| self.windows[*id].floating);
-                tiled.into_iter().chain(floating).collect()
+                let (floating, mut tiled): (Vec<_>, Vec<_>) =
+                    self.stack.iter().partition(|id| self.windows[*id].floating);
+                // What a layout draws above the rest (a maximized window in
+                // a list layout, monocle's shown one) goes up.
+                let raised: Vec<WindowId> = self
+                    .outputs
+                    .iter()
+                    .flat_map(|o| o.workspaces.iter())
+                    .flat_map(|w| w.raised.iter().copied())
+                    .filter(|id| tiled.contains(id))
+                    .collect();
+                tiled.retain(|id| !raised.contains(id));
+                tiled.into_iter().chain(raised).chain(floating).collect()
             }
             Mode::Stacking => self.stack.clone(),
         };
@@ -1146,7 +1205,58 @@ impl Model {
                 }
             }
             Command::FocusWindow(id) => self.bring(id),
+            Command::SetLayout(kind) => self.set_layout(kind),
+            Command::CycleLayout(forward) => {
+                let Some(ws) = self.command_workspace().and_then(|id| self.workspace(id)) else {
+                    return;
+                };
+                let cycle = &self.layout_cycle;
+                let now = cycle.iter().position(|k| k.name() == ws.layout.name());
+                let n = cycle.len();
+                let next = match (now, forward) {
+                    (Some(i), true) => cycle[(i + 1) % n],
+                    (Some(i), false) => cycle[(i + n - 1) % n],
+                    (None, true) => cycle[0],
+                    (None, false) => cycle[n - 1],
+                };
+                self.set_layout(next);
+            }
         }
+    }
+
+    /// The workspace a command without a window acts on: the focused
+    /// window's, else the shown one of the focused output.
+    fn command_workspace(&self) -> Option<WorkspaceId> {
+        self.focus
+            .and_then(|f| self.windows.get(&f))
+            .map(|w| w.workspace)
+            .or_else(|| {
+                let o = &self.outputs[self.focused_output_index()?];
+                o.workspaces.get(o.active).map(|w| w.id)
+            })
+    }
+
+    /// Gives a workspace another layout: its tiled windows go over in their
+    /// order, the active one stays active, the view starts again.
+    fn set_layout(&mut self, kind: Kind) {
+        let Some(ws_id) = self.command_workspace() else {
+            return;
+        };
+        self.set_workspace_layout(ws_id, kind);
+    }
+
+    pub(crate) fn set_workspace_layout(&mut self, ws_id: WorkspaceId, kind: Kind) {
+        let params = self.params;
+        let Some(ws) = self.workspace_mut(ws_id) else {
+            return;
+        };
+        if ws.layout.name() == kind.name() {
+            return;
+        }
+        ws.layout = layout::convert(ws.layout.as_ref(), kind, &params);
+        ws.scroll = 0.0;
+        ws.hidden.clear();
+        ws.raised.clear();
     }
 
     /// Minimizes a window: it is hidden and leaves the tiled layout (its
@@ -1699,6 +1809,8 @@ impl Model {
                 ws.layout.set_maximized(&maximized);
                 let arrangement = ws.layout.arrange(area, ws.scroll);
                 ws.scroll = arrangement.scroll;
+                ws.hidden = arrangement.hidden;
+                ws.raised = arrangement.raised;
                 for tile in arrangement.tiles {
                     if let Some(window) = windows.get_mut(&tile.window) {
                         window.slot = Some(tile.rect.round());
@@ -1738,17 +1850,18 @@ impl Model {
     fn new_workspace(&mut self) -> Workspace {
         let id = WorkspaceId(self.next_workspace);
         self.next_workspace += 1;
-        Workspace::new(id, layout::default_layout(&self.params))
+        Workspace::new(id, layout::make(self.default_layout, &self.params))
     }
 
     fn normalize_all(&mut self) {
         let mut next = self.next_workspace;
         let params = self.params;
+        let kind = self.default_layout;
         for output in &mut self.outputs {
             output.normalize(|| {
                 let id = WorkspaceId(next);
                 next += 1;
-                Workspace::new(id, layout::default_layout(&params))
+                Workspace::new(id, layout::make(kind, &params))
             });
         }
         self.next_workspace = next;

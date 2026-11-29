@@ -34,6 +34,11 @@ pub struct Workspace {
     /// has no output; free geometry moves along when it finds one.
     pub free_area: Option<IRect>,
     pub(crate) layout: Box<dyn Layout>,
+    /// Tiled windows the layout's last arrangement covers wholly (monocle,
+    /// the tabs of a tabbed column behind the shown one): hidden.
+    pub(crate) hidden: Vec<WindowId>,
+    /// Tiled windows the layout draws above the others, bottom to top.
+    pub(crate) raised: Vec<WindowId>,
 }
 
 impl Workspace {
@@ -48,6 +53,8 @@ impl Workspace {
             origin_identity: None,
             free_area: None,
             layout,
+            hidden: Vec::new(),
+            raised: Vec::new(),
         }
     }
 
@@ -79,6 +86,12 @@ impl Workspace {
     /// The tiled layout of this workspace.
     pub fn layout(&self) -> &dyn Layout {
         self.layout.as_ref()
+    }
+
+    /// Whether the layout's last arrangement hides a tiled window behind
+    /// another (monocle, a tabbed column).
+    pub fn covers(&self, id: WindowId) -> bool {
+        self.hidden.contains(&id)
     }
 }
 

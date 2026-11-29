@@ -46,6 +46,16 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
 | `switcher-next`, `switcher-previous` | opens the window switcher, or moves its selection; from the socket no modifier is held, so it stays open until Return, Escape or a click |
 | `toggle-overview` | opens or leaves the overview of the focused output |
 
+metator's own actions, which victi-config cannot bind yet (they have built-in chords, see `docs/architecture.md`, "Settings victi-config does not have yet"), run from the socket by name too:
+
+| Action | What it does |
+|---|---|
+| `set-layout NAME` | the focused workspace takes the layout `NAME` (one of `layouts` in the state); its tiled windows keep their order |
+| `next-layout`, `previous-layout` | the next or previous layout of the cycle on the focused workspace |
+| `swap-left`, `swap-right`, `swap-up`, `swap-down` | the focused window changes places with its neighbour on that side (columns: left and right move the column, up and down move the window in its column) |
+| `increase-masters`, `decrease-masters` | master and stack: one more or one fewer window in the master area |
+| `rotate-layout` | master and stack: the master area a quarter turn on (left, top, right, bottom); spiral and dwindle: the first split across or down |
+
 ## The state
 
 ```json
@@ -53,6 +63,7 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
   "version": 1,
   "mode": "tiling",
   "layout": "columns",
+  "layouts": ["columns", "master-stack", "monocle", "grid", "spiral", "dwindle"],
   "outputs": [
     {
       "name": "DP-1",
@@ -60,8 +71,10 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
       "rect": [0, 0, 1920, 1080],
       "usable_area": [0, 40, 1920, 1040],
       "workspaces": [
-        {"index": 1, "id": 0, "active": true, "occupied": true, "urgent": false, "focused": true, "windows": 2},
-        {"index": 2, "id": 3, "active": false, "occupied": false, "urgent": false, "focused": false, "windows": 0}
+        {"index": 1, "id": 0, "active": true, "occupied": true, "urgent": false, "focused": true, "windows": 2,
+         "layout": "monocle", "layout_state": {"index": 2, "count": 2, "tabbed": false}},
+        {"index": 2, "id": 3, "active": false, "occupied": false, "urgent": false, "focused": false, "windows": 0,
+         "layout": "columns", "layout_state": {"count": 0, "tabbed": false}}
       ]
     }
   ],
@@ -81,9 +94,10 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
 }
 ```
 
-- `mode`: `tiling` or `stacking`, one for the whole system. `layout`: the layout of tiled workspaces (`columns`, the only one so far).
+- `mode`: `tiling` or `stacking`, one for the whole system. `layout`: the layout of the focused output's shown workspace; `layouts`: every layout `set-layout` takes. Each workspace has its own layout: `layout` and `layout_state` of the workspace.
 - `outputs`, in the order they appeared. `name` is the connector name when metator could learn it from the output's `wl_output` (version 4, `name`); until then, and on compositors without it, `wl_output-N` (the global's name). `focused`: new windows open here. Rectangles are `[x, y, width, height]` in global logical pixels; `usable_area` is what is left beside the bar.
 - `workspaces` of an output, top to bottom. Workspaces are dynamic: there is always exactly one empty workspace at the end, and an empty workspace elsewhere goes away once it is left, so `index` changes as workspaces come and go; `id` does not (ids are never reused). `active`: shown on its output (each output shows one). `occupied`: has windows. `urgent`: a window on it asks for attention. `focused`: holds the focused window.
+- `layout_state` of a workspace, what its layout says about itself: `count` (tiled windows; for columns, columns), `index` (the active window's place from 1, for columns the active column's: monocle shows window `index` of `count`), `tabbed` (columns: the active column shows its windows as tabs), and for the layouts that have them `ratio` (master area, first split; two decimals), `masters`, `orientation` (`left`, `top`, `right`, `bottom`). Fields a layout has no notion of are left out.
 - `focus`: the focused window, or `null`. `window` is limen's window identifier (`limen_window_v1.identifier`), unique for the compositor's lifetime. `workspace` is the index on its output.
 - `attention`: the windows that ask for attention, until they get focus: urgent ones (limen's `urgent`, an activation the focus policy only marks) and ones that rang the bell while another had focus. Each as the `focus` names a window (no states). Their workspaces are also `urgent`.
 
@@ -95,7 +109,7 @@ After `subscribe`: `{"ok":true}`, then `{"event":"state","state":STATE}` with ev
 |---|---|---|
 | `workspaces` | `outputs` (as in the state) | outputs or workspaces changed: one appeared or went, shown, occupied, urgent, focused |
 | `focus` | `focus` (as in the state, or `null`) | another window has focus, or the focused one changed title, app id or state |
-| `mode` | `mode`, `layout` | the mode or the layout changed |
+| `mode` | `mode`, `layout` | the mode or the focused workspace's layout changed |
 | `attention` | `attention` (as in the state) | a window began or stopped asking for attention |
 | `bell` | `window` (the identifier, or `null` for a bell of no window) | a client rang the bell (`xdg_system_bell_v1`); one per ring, after the update that reported it, with no state of its own |
 

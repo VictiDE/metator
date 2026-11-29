@@ -14,6 +14,7 @@ metator/
   docs/
     architecture.md    this
     ipc.md             the shell's socket
+    layouts.md         how to write a layout module
   src/
     main.rs            arguments, logging, the config watchers, `metator msg`; calls conn::run
     lib.rs
@@ -30,8 +31,12 @@ metator/
       open.rs          where a new window goes: rules, dialogs
       grab.rs          moving and resizing with the pointer
     layout/
-      mod.rs           the Layout trait: windows + area in, rectangles out
+      mod.rs           the Layout trait: windows + area in, rectangles out;
+                       the layouts by name (Kind), make, convert
       columns.rs       scrolling columns on an endless strip
+      ordered.rs       Shape: a list of windows and a rectangle each (the
+                       small way to write a layout), Ordered does the rest
+      master.rs  monocle.rs  grid.rs  spiral.rs     the list layouts
       wrap.rs          wrappers: gaps
     stack/
       place.rs         where a new free window appears
@@ -79,12 +84,15 @@ metator/
 
 ## Layouts
 
-A layout holds the arrangement of the tiled windows of one workspace and turns it, with the usable area, into rectangles, plus a set of messages it understands (move column, consume into or expel from a column, resize column). Layouts know nothing about animation, focus history or floating windows: they return where things should be, and the compositor gets them there.
+A layout holds the arrangement of the tiled windows of one workspace and turns it, with the usable area, into rectangles, plus a set of messages it understands (move column, consume into or expel from a column, resize column, swap, ratio, master count, rotate). Layouts know nothing about animation, focus history or floating windows: they return where things should be, and the compositor gets them there. `docs/layouts.md` says how to write one.
+
+Each workspace has its own layout, by name (`layout::Kind`): `columns`, `master-stack`, `monocle`, `grid`, `spiral`, `dwindle`. New workspaces get the default one (`columns`; the setting is in the seam, below), `set-layout NAME` gives the focused workspace (the focused window's, else the focused output's shown one) another, and `next-layout` / `previous-layout` go round the cycle (all six by default). A workspace that changes layout hands its tiled windows over in their order with the same active window (`layout::convert`); what only the old layout knew (columns and their widths, tabs) is not kept.
 
 As built (`src/layout/mod.rs`), the trait is stateful, one instance per workspace:
 
 ```rust
 pub trait Layout: fmt::Debug + Send {
+    fn name(&self) -> &'static str;
     fn insert(&mut self, window: WindowId);          // next to the active one
     fn remove(&mut self, window: WindowId) -> bool;  // a neighbour becomes active
     fn contains(&self, window: WindowId) -> bool;
@@ -94,17 +102,29 @@ pub trait Layout: fmt::Debug + Send {
     fn neighbour(&self, window: WindowId, direction: Direction) -> Option<WindowId>;
     fn message(&mut self, message: Message) -> bool;
     fn set_params(&mut self, params: &LayoutParams);
-    fn arrange(&self, area: Rect, scroll: f64) -> Arrangement; // tiles + scroll offset
+    fn arrange(&self, area: Rect, scroll: f64) -> Arrangement; // tiles, scroll, hidden, raised
     // With defaults, for layouts that have no such notion:
     fn set_maximized(&mut self, windows: &[WindowId]);
     fn column_width(&self, window: WindowId) -> Option<f64>;
     fn window_height(&self, window: WindowId) -> Option<f64>;
     fn hint(&self, window: WindowId, area: Rect, scroll: f64, point: PointF) -> Option<Hint>;
     fn insert_at(&mut self, window: WindowId, at: Insertion);
+    fn group(&self, window: WindowId) -> Vec<WindowId>;   // what moves with it (a column)
+    fn tabs(&self, window: WindowId) -> Option<Tabs>;     // shown as tabs with it
+    fn info(&self) -> LayoutInfo;                         // for the shell
 }
 ```
 
-The last five serve maximizing and the pointer: a column holding a maximized window takes the full width and keeps its own width for later; `SetColumnWidth` and `SetWindowHeight` messages set a column's width and a window's share of its column's height directly (windows share a column equally until one is resized); `hint` says where a dragged window would land (a new column between two, or a place in a column, with a thin rectangle to draw there later) and `insert_at` puts it there.
+The five after `arrange` serve maximizing and the pointer: a column holding a maximized window takes the full width and keeps its own width for later; `SetColumnWidth` and `SetWindowHeight` messages set a column's width and a window's share of its column's height directly (windows share a column equally until one is resized); `hint` says where a dragged window would land (a new column between two, or a place in a column, with a thin rectangle to draw there later) and `insert_at` puts it there.
+
+What scrolling columns needed for the others was little: a name, `Insertion::At` (a place in a list, taken as a new column), `Arrangement::hidden` and `raised` (left empty, `hidden` is used by tabbed columns now), and ignoring the messages that are not theirs. The other layouts are lists of windows with a rectangle each: they implement the smaller `layout::Shape` (`rects(n, active, area)` plus optional messages and shares), and `layout::Ordered` gives them the rest of the trait: the order, new windows after the active one, focus and swaps by direction from the rectangles (`neighbour_by_tiles`), drops where the tile under the pointer is (the hint is the rectangle the window would get), a maximized window over the whole area above the others (`raised`), pointer resizes through the shape's ratio. `Shape` is the extension point the scripted (Luau) layouts are meant to plug into later.
+
+- **master-stack**: a master area of `master_ratio` (0.55) on one side (`orientation`, left by default) with `masters` (1) windows, the rest in a stack beside it; each part split equally. `grow-column` / `shrink-column` change the ratio, a Super + right drag on the edge between master and stack sets it, `increase-masters` / `decrease-masters` and `rotate-layout` (left, top, right, bottom).
+- **monocle**: every window covers the area, only the active one is shown (the others are hidden: `Arrangement::hidden`, which the model turns into `visible = false`, never for a window used free, fullscreen or dragged); focus left/up and right/down go to the previous and next window. The shell sees which of how many (`layout_state.index`, `count`).
+- **grid**: columns = ⌈√n⌉, rows as needed; the last row shares its width among fewer.
+- **spiral** and **dwindle**: each window but the last takes `split_ratio` (0.5) of what is left, splits turning between across and down; spiral goes round inwards (left, top, right, bottom), dwindle always left/top. `rotate-layout` starts with a split down; the ratio as for master-stack.
+
+The model keeps `hidden` and `raised` of each workspace's last arrangement: hidden tiled windows get `visible = false` (their frames go with them), raised ones are stacked above the other tiled windows, below floating ones.
 
 Scrolling columns is the first. The strip is wider than the screen; `arrange` also returns the scroll offset, which the workspace keeps and passes back, so the view moves only as far as needed to show the active column whole. There is no strip node in the protocol, so the scroll reaches the compositor as new position targets for the windows. Columns have a width that follows `default_width` until a column is resized; windows in a column share its height.
 
@@ -190,6 +210,35 @@ Regular expressions are compiled here, not in victi-config, which has no regex d
 Rules apply once, when a window opens, with the app id and title it has then (limen sends both before the update that announces the window). Matching by glob covers almost every real rule and is what people write without thinking; regular expressions (between slashes) are there for the rest.
 
 `toggle-maximize`, `toggle-fullscreen`, `move-window-to-output-left`, `move-window-to-output-right` and `focus-workspace` are bindable actions of `metator.toml` like the others (`focus-workspace` takes `workspace = N`, from 1, as `spawn` takes `command`), and run from the shell's socket too. Default chords: `Super+M` maximize, `Super+Shift+F` fullscreen, `Super+Ctrl+Shift+Left|Right` move the window to the output on that side (beside `Super+Ctrl+Left|Right`, which focus it), `Super+1` to `Super+9` show workspace 1 to 9.
+
+## Settings victi-config does not have yet
+
+victi-config's schema for `metator.toml` refuses keys it does not know (`deny_unknown_fields`), so a setting metator has before victi-config has it cannot be read from the file. Such settings live in `policy::Seam`: Rust values with built-in defaults, used as if they had been read. When victi-config takes them, `Seam` is filled from `MetatorConfig` like `Policy` is and nothing else changes. The TOML they are meant to have:
+
+```toml
+[layout]
+default = "columns"              # the layout new workspaces get
+cycle = ["columns", "master-stack", "monocle", "grid", "spiral", "dwindle"]   # next-layout / previous-layout
+
+[layout.master_stack]
+ratio = 0.55                     # 0.1 to 0.9
+masters = 1
+orientation = "left"             # "left" | "top" | "right" | "bottom"
+
+[layout.spiral]                  # spiral and dwindle
+ratio = 0.5                      # 0.1 to 0.9
+```
+
+metator's own actions (`bindings::actions::Own`) have no name in victi-config's `Action` either, so `[[bindings]]` cannot bind them; they run from the shell's socket by name (`docs/ipc.md`) and have built-in chords, each registered only when the configured `[[bindings]]` do not use its chord (`KeyBindings::effective`). With victi-config's `Action` extended they become ordinary `[[bindings]]` entries:
+
+| Action | Built-in chord |
+|---|---|
+| `next-layout`, `previous-layout` | Super+Shift+Space, Super+Ctrl+Space |
+| `set-layout NAME` | none (`[[bindings]] action = "set-layout"`, `layout = "grid"`) |
+| `swap-up`, `swap-down` | Super+Shift+Up, Super+Shift+Down (left and right are `move-column-left` / `-right`, Super+Shift+Left / Right, which swap in the list layouts) |
+| `swap-left`, `swap-right` | none |
+| `increase-masters`, `decrease-masters` | Super+I, Super+Shift+I |
+| `rotate-layout` | Super+O |
 
 ## Starting programs
 

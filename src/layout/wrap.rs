@@ -13,7 +13,7 @@
 use crate::geom::{PointF, Rect};
 use crate::model::WindowId;
 
-use super::{Arrangement, Direction, Hint, Insertion, Layout, LayoutParams, Message};
+use super::{Arrangement, Direction, Hint, Insertion, Layout, LayoutInfo, LayoutParams, Message, Tabs};
 
 /// Gaps between and around the tiles of the inner layout.
 #[derive(Debug, Clone, PartialEq)]
@@ -39,6 +39,10 @@ impl<L: Layout> Gaps<L> {
 }
 
 impl<L: Layout> Layout for Gaps<L> {
+    fn name(&self) -> &'static str {
+        self.inner.name()
+    }
+
     fn insert(&mut self, window: WindowId) {
         self.inner.insert(window);
     }
@@ -99,11 +103,28 @@ impl<L: Layout> Layout for Gaps<L> {
     }
 
     fn hint(&self, window: WindowId, area: Rect, scroll: f64, point: PointF) -> Option<Hint> {
-        self.inner.hint(window, self.inner_area(area), scroll, point)
+        let mut hint = self.inner.hint(window, self.inner_area(area), scroll, point)?;
+        // A place in a list is drawn as the tile it would be.
+        if let Insertion::At(_) = hint.insertion {
+            hint.rect = hint.rect.inset(self.gap / 2.0);
+        }
+        Some(hint)
     }
 
     fn insert_at(&mut self, window: WindowId, at: Insertion) {
         self.inner.insert_at(window, at);
+    }
+
+    fn group(&self, window: WindowId) -> Vec<WindowId> {
+        self.inner.group(window)
+    }
+
+    fn tabs(&self, window: WindowId) -> Option<Tabs> {
+        self.inner.tabs(window)
+    }
+
+    fn info(&self) -> LayoutInfo {
+        self.inner.info()
     }
 }
 

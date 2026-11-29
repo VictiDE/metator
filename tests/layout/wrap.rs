@@ -11,6 +11,7 @@ fn gaps(gap: f64, outer_gap: f64) -> Gaps<Columns> {
         default_width: 0.5,
         gap,
         outer_gap,
+        ..LayoutParams::default()
     });
     layout
 }

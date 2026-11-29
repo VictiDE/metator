@@ -6,6 +6,7 @@ mod determinism;
 mod fit;
 mod focus;
 mod grab;
+mod layouts;
 mod opening;
 mod outputs;
 mod states;

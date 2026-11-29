@@ -8,8 +8,21 @@
 //! Layouts know nothing about animation, focus history, floating windows or
 //! the compositor: they return where things should be. The compositor gets
 //! them there.
+//!
+//! [`Layout`] is the extension point: every layout is a module behind it,
+//! chosen per workspace by name ([`Kind`]). Scrolling columns implement it
+//! directly; the layouts that are only "a list of windows and a rectangle
+//! for each" ([`master::MasterStack`], [`monocle::Monocle`], [`grid::Grid`],
+//! [`spiral::Spiral`]) implement the smaller [`ordered::Shape`] and get the
+//! rest from [`ordered::Ordered`]. A scripted layout (Luau, later) would be
+//! one more `Shape`. `docs/layouts.md` says how to write one.
 
 pub mod columns;
+pub mod grid;
+pub mod master;
+pub mod monocle;
+pub mod ordered;
+pub mod spiral;
 pub mod wrap;
 
 use std::fmt;
@@ -18,6 +31,7 @@ use crate::geom::{PointF, Rect};
 use crate::model::WindowId;
 
 pub use columns::Columns;
+pub use ordered::{Ordered, Shape};
 pub use wrap::Gaps;
 
 /// A direction on screen.
@@ -27,6 +41,13 @@ pub enum Direction {
     Right,
     Up,
     Down,
+}
+
+impl Direction {
+    /// Left or right as a direction across, up or down as one down.
+    pub fn is_horizontal(self) -> bool {
+        matches!(self, Direction::Left | Direction::Right)
+    }
 }
 
 /// Left or right.
@@ -49,7 +70,8 @@ impl Horizontal {
 /// message ignores it and reports no change.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Message {
-    /// Move the active column one place along the strip.
+    /// Move the active column one place along the strip. Other layouts
+    /// swap the active window with its neighbour on that side.
     MoveColumn(Horizontal),
     /// Move the active window into the neighbouring column, below its
     /// windows.
@@ -59,13 +81,34 @@ pub enum Message {
     ExpelFromColumn,
     /// Change the width of the active column by this fraction of the usable
     /// width (negative to shrink). The result is kept between 0.1 and 1.
+    /// Layouts with a main ratio (master area, first split) change it.
     ResizeColumn(f64),
     /// Set the width of the active column to this fraction of the usable
     /// width, kept between 0.1 and 1 (a drag on its edge, a window rule).
+    /// Layouts with a ratio set the share across of the active window's
+    /// part (a drag on the edge between master and stack).
     SetColumnWidth(f64),
     /// Set the active window's share of its column's height (0 to 1); the
     /// other windows of the column share the rest in their proportions.
+    /// Layouts with a ratio set the share down of the active window's part.
     SetWindowHeight(f64),
+    /// Swap the active window with its neighbour in a direction (columns:
+    /// left and right move the column, up and down move the window within
+    /// its column).
+    Swap(Direction),
+    /// More (positive) or fewer windows in the master area.
+    MasterCount(i32),
+    /// Turn the main split: the master area from left to top, right,
+    /// bottom; the first split of a spiral from across to down.
+    Rotate,
+    /// Columns: the next (true) or previous preset width for the active
+    /// column.
+    CyclePresetWidth(bool),
+    /// Columns: show the windows of the active column as tabs (one shown,
+    /// its frame naming all), or stacked again.
+    ToggleTabbed,
+    /// Columns: scroll so the active column is in the middle of the view.
+    CentreColumn,
 }
 
 /// Where a dragged window would go if it were dropped now. Indices are
@@ -76,18 +119,123 @@ pub enum Insertion {
     Column(usize),
     /// Into an existing column, at this position from the top.
     InColumn { column: usize, row: usize },
+    /// At this position of the layout's order (layouts that are a list).
+    At(usize),
 }
 
 /// A drop position and where to draw it: a thin bar between columns or
-/// between the windows of a column, in the area's coordinates.
+/// between the windows of a column, or the place a window would take, in
+/// the area's coordinates.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Hint {
     pub insertion: Insertion,
     pub rect: Rect,
 }
 
+/// What scrolling columns do with the view when the active column changes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Centre {
+    /// Scroll as little as possible to show the active column whole.
+    #[default]
+    Never,
+    /// Keep the active column in the middle of the view.
+    Always,
+    /// Centre the active column when it would not be shown whole otherwise.
+    OnOverflow,
+}
+
+/// The side of the area the master windows take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
+pub enum Orientation {
+    #[default]
+    Left,
+    Top,
+    Right,
+    Bottom,
+}
+
+impl Orientation {
+    pub fn name(self) -> &'static str {
+        match self {
+            Orientation::Left => "left",
+            Orientation::Top => "top",
+            Orientation::Right => "right",
+            Orientation::Bottom => "bottom",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Orientation> {
+        Some(match name {
+            "left" => Orientation::Left,
+            "top" => Orientation::Top,
+            "right" => Orientation::Right,
+            "bottom" => Orientation::Bottom,
+            _ => return None,
+        })
+    }
+
+    /// A quarter turn: left, top, right, bottom, left.
+    pub fn turned(self) -> Orientation {
+        match self {
+            Orientation::Left => Orientation::Top,
+            Orientation::Top => Orientation::Right,
+            Orientation::Right => Orientation::Bottom,
+            Orientation::Bottom => Orientation::Left,
+        }
+    }
+}
+
+/// The widths `cycle-column-width` goes through, as fractions of the usable
+/// width (at most [`Presets::MAX`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Presets {
+    widths: [f64; Presets::MAX],
+    len: usize,
+}
+
+impl Presets {
+    pub const MAX: usize = 8;
+
+    /// The widths given, sorted, the first [`Presets::MAX`] of them, each
+    /// kept between 0.1 and 1. Without any, the defaults.
+    pub fn new(widths: &[f64]) -> Presets {
+        let mut sorted: Vec<f64> = widths
+            .iter()
+            .copied()
+            .filter(|w| w.is_finite())
+            .map(|w| w.clamp(columns::MIN_WIDTH, columns::MAX_WIDTH))
+            .collect();
+        sorted.sort_by(f64::total_cmp);
+        sorted.dedup_by(|a, b| (*a - *b).abs() < 1e-6);
+        if sorted.is_empty() {
+            return Presets::default();
+        }
+        let mut out = Presets {
+            widths: [0.0; Presets::MAX],
+            len: sorted.len().min(Presets::MAX),
+        };
+        out.widths[..out.len].copy_from_slice(&sorted[..out.len]);
+        out
+    }
+
+    pub fn widths(&self) -> &[f64] {
+        &self.widths[..self.len]
+    }
+}
+
+impl Default for Presets {
+    /// A third, a half, two thirds and the full width.
+    fn default() -> Self {
+        Presets {
+            widths: [1.0 / 3.0, 0.5, 2.0 / 3.0, 1.0, 0.0, 0.0, 0.0, 0.0],
+            len: 4,
+        }
+    }
+}
+
 /// The parameters a layout is configured with (`[columns]` in
-/// `metator.toml`).
+/// `metator.toml`, and the settings `policy.rs` keeps until victi-config
+/// has them).
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct LayoutParams {
     /// Width of a column, as a fraction of the usable width, for columns
@@ -97,6 +245,18 @@ pub struct LayoutParams {
     pub gap: f64,
     /// Space between the layout and the edge of the usable area.
     pub outer_gap: f64,
+    /// Columns: where the view goes for the active column.
+    pub centre: Centre,
+    /// Columns: the widths `cycle-column-width` goes through.
+    pub presets: Presets,
+    /// Master and stack: the master area's share of the area.
+    pub master_ratio: f64,
+    /// Master and stack: how many windows the master area holds.
+    pub masters: usize,
+    /// Master and stack: the master area's side.
+    pub orientation: Orientation,
+    /// Spiral and dwindle: each split's share for the window it gives.
+    pub split_ratio: f64,
 }
 
 impl Default for LayoutParams {
@@ -105,6 +265,12 @@ impl Default for LayoutParams {
             default_width: 0.5,
             gap: 8.0,
             outer_gap: 8.0,
+            centre: Centre::Never,
+            presets: Presets::default(),
+            master_ratio: 0.55,
+            masters: 1,
+            orientation: Orientation::Left,
+            split_ratio: 0.5,
         }
     }
 }
@@ -125,12 +291,50 @@ pub struct Arrangement {
     pub tiles: Vec<Tile>,
     /// The scroll offset of the strip: how far its start lies left of the
     /// area's left edge. Feed it back into the next `arrange` call, so the
-    /// view only moves when it has to.
+    /// view only moves when it has to. 0 for layouts without a strip.
     pub scroll: f64,
+    /// Windows that are wholly covered by another tile (the ones monocle
+    /// does not show, the tabs of a tabbed column behind the shown one):
+    /// the model hides them.
+    pub hidden: Vec<WindowId>,
+    /// Windows drawn above the other tiled windows, bottom to top (a
+    /// maximized window in a layout that gives it the whole area).
+    pub raised: Vec<WindowId>,
+}
+
+/// The windows shown as tabs together (a tabbed column), and which one is
+/// shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Tabs {
+    pub windows: Vec<WindowId>,
+    pub active: usize,
+}
+
+/// What a layout says about itself for the shell (`state` on the socket).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct LayoutInfo {
+    /// Its name, as `set-layout` takes it.
+    pub name: &'static str,
+    /// The active window's place in the layout's order, from 0 (monocle
+    /// shows the window `index + 1` of `count`); for columns, the active
+    /// column's.
+    pub index: Option<usize>,
+    /// How many windows the layout holds (for columns: columns).
+    pub count: usize,
+    /// The main ratio (master area, first split).
+    pub ratio: Option<f64>,
+    /// How many windows the master area holds.
+    pub masters: Option<usize>,
+    pub orientation: Option<Orientation>,
+    /// The active column shows its windows as tabs.
+    pub tabbed: bool,
 }
 
 /// A tiled layout for one workspace.
 pub trait Layout: fmt::Debug + Send {
+    /// Its name, as `set-layout` and the shell's state name it.
+    fn name(&self) -> &'static str;
+
     /// Adds a window next to the active one (for columns: in a new column to
     /// the right of the active column). The new window becomes active.
     fn insert(&mut self, window: WindowId);
@@ -167,16 +371,18 @@ pub trait Layout: fmt::Debug + Send {
     fn arrange(&self, area: Rect, scroll: f64) -> Arrangement;
 
     /// The maximized windows: for columns, a column with one of them takes
-    /// the full width while its own width is kept for later. Layouts
-    /// without such a notion ignore this.
+    /// the full width while its own width is kept for later; the other
+    /// layouts give such a window the whole area, above the rest.
     fn set_maximized(&mut self, _windows: &[WindowId]) {}
 
-    /// The width of the window's column as a fraction of the usable width.
+    /// The width of the window's column as a fraction of the usable width
+    /// (for layouts with a ratio: the share across of the window's part).
     fn column_width(&self, _window: WindowId) -> Option<f64> {
         None
     }
 
-    /// The window's share of its column's height.
+    /// The window's share of its column's height (for layouts with a
+    /// ratio: the share down of the window's part).
     fn window_height(&self, _window: WindowId) -> Option<f64> {
         None
     }
@@ -193,11 +399,161 @@ pub trait Layout: fmt::Debug + Send {
     fn insert_at(&mut self, window: WindowId, _at: Insertion) {
         self.insert(window);
     }
+
+    /// The windows that move together with `window` when its group goes
+    /// to another workspace (its column), top to bottom.
+    fn group(&self, window: WindowId) -> Vec<WindowId> {
+        vec![window]
+    }
+
+    /// The tabs `window` is shown among, if it is in a tabbed group.
+    fn tabs(&self, _window: WindowId) -> Option<Tabs> {
+        None
+    }
+
+    /// What the layout says about itself for the shell.
+    fn info(&self) -> LayoutInfo {
+        let windows = self.windows();
+        LayoutInfo {
+            name: self.name(),
+            index: self.active().and_then(|a| windows.iter().position(|&w| w == a)),
+            count: windows.len(),
+            ..LayoutInfo::default()
+        }
+    }
 }
 
-/// The layout every new workspace gets: scrolling columns with gaps.
+/// The layouts metator has, by the names `set-layout` takes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Kind {
+    /// Scrolling columns on an endless strip.
+    #[default]
+    Columns,
+    /// A master area beside a stack.
+    MasterStack,
+    /// One window shown at a time, the others behind it.
+    Monocle,
+    /// Rows and columns of equal cells.
+    Grid,
+    /// Each window takes a share of what is left, turning round inwards.
+    Spiral,
+    /// Like spiral, always splitting towards the bottom right.
+    Dwindle,
+}
+
+impl Kind {
+    /// Every layout, in the order `next-layout` goes through them by
+    /// default.
+    pub const ALL: [Kind; 6] = [
+        Kind::Columns,
+        Kind::MasterStack,
+        Kind::Monocle,
+        Kind::Grid,
+        Kind::Spiral,
+        Kind::Dwindle,
+    ];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Columns => "columns",
+            Kind::MasterStack => "master-stack",
+            Kind::Monocle => "monocle",
+            Kind::Grid => "grid",
+            Kind::Spiral => "spiral",
+            Kind::Dwindle => "dwindle",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Kind> {
+        Kind::ALL.into_iter().find(|k| k.name() == name)
+    }
+
+    /// Every name, for messages and the shell.
+    pub fn names() -> Vec<&'static str> {
+        Kind::ALL.iter().map(|k| k.name()).collect()
+    }
+}
+
+/// A new, empty layout of a kind, with gaps, configured with `params`.
+pub fn make(kind: Kind, params: &LayoutParams) -> Box<dyn Layout> {
+    fn boxed<L: Layout + 'static>(inner: L, params: &LayoutParams) -> Box<dyn Layout> {
+        let mut layout = Gaps::new(inner);
+        layout.set_params(params);
+        Box::new(layout)
+    }
+    match kind {
+        Kind::Columns => boxed(Columns::new(), params),
+        Kind::MasterStack => boxed(Ordered::new(master::MasterStack::default()), params),
+        Kind::Monocle => boxed(Ordered::new(monocle::Monocle), params),
+        Kind::Grid => boxed(Ordered::new(grid::Grid), params),
+        Kind::Spiral => boxed(Ordered::new(spiral::Spiral::turning()), params),
+        Kind::Dwindle => boxed(Ordered::new(spiral::Spiral::dwindle()), params),
+    }
+}
+
+/// The layout every new workspace gets unless it says otherwise: scrolling
+/// columns with gaps.
 pub fn default_layout(params: &LayoutParams) -> Box<dyn Layout> {
-    let mut layout = Gaps::new(Columns::new());
-    layout.set_params(params);
-    Box::new(layout)
+    make(Kind::Columns, params)
+}
+
+/// Moves the windows of `from` into a new layout of another kind, in their
+/// order, with the same active window.
+pub fn convert(from: &dyn Layout, kind: Kind, params: &LayoutParams) -> Box<dyn Layout> {
+    let mut to = make(kind, params);
+    for window in from.windows() {
+        to.insert(window);
+    }
+    if let Some(active) = from.active() {
+        to.set_active(active);
+    }
+    to
+}
+
+/// The window whose tile lies nearest in `direction` from `window`'s tile:
+/// its centre must lie in that direction; tiles that overlap the window's
+/// across the direction come first, then the nearest along it, then across,
+/// then the first in the layout's order.
+pub fn neighbour_by_tiles(tiles: &[Tile], window: WindowId, direction: Direction) -> Option<WindowId> {
+    let from = tiles.iter().find(|t| t.window == window)?.rect;
+    let (fx, fy) = (from.x + from.w / 2.0, from.y + from.h / 2.0);
+    let overlap = |a0: f64, a1: f64, b0: f64, b1: f64| a0.max(b0) < a1.min(b1) - 0.5;
+    tiles
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.window != window)
+        .filter_map(|(i, t)| {
+            let r = t.rect;
+            let (cx, cy) = (r.x + r.w / 2.0, r.y + r.h / 2.0);
+            let (along, across, beside) = match direction {
+                Direction::Left => (
+                    fx - cx,
+                    (cy - fy).abs(),
+                    overlap(r.y, r.y + r.h, from.y, from.y + from.h),
+                ),
+                Direction::Right => (
+                    cx - fx,
+                    (cy - fy).abs(),
+                    overlap(r.y, r.y + r.h, from.y, from.y + from.h),
+                ),
+                Direction::Up => (
+                    fy - cy,
+                    (cx - fx).abs(),
+                    overlap(r.x, r.x + r.w, from.x, from.x + from.w),
+                ),
+                Direction::Down => (
+                    cy - fy,
+                    (cx - fx).abs(),
+                    overlap(r.x, r.x + r.w, from.x, from.x + from.w),
+                ),
+            };
+            (along > 0.5).then_some((!beside, along, across, i, t.window))
+        })
+        .min_by(|a, b| {
+            a.0.cmp(&b.0)
+                .then(a.1.total_cmp(&b.1))
+                .then(a.2.total_cmp(&b.2))
+                .then(a.3.cmp(&b.3))
+        })
+        .map(|(.., w)| w)
 }

@@ -2,6 +2,7 @@
 
 mod columns;
 mod drag;
+mod layouts;
 mod wrap;
 
 use metator::geom::{IRect, Rect};

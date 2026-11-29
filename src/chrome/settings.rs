@@ -48,7 +48,10 @@ pub enum ChromeAction {
 
 impl ChromeAction {
     /// The action of a configured one, if it is one of these.
-    pub fn of(action: &victi_config::Action) -> Option<ChromeAction> {
+    pub fn of(action: &crate::bindings::actions::WmAction) -> Option<ChromeAction> {
+        let crate::bindings::actions::WmAction::Config(action) = action else {
+            return None;
+        };
         match action {
             victi_config::Action::SwitcherNext => Some(ChromeAction::SwitcherNext),
             victi_config::Action::SwitcherPrevious => Some(ChromeAction::SwitcherPrevious),

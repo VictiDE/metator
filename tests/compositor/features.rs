@@ -30,17 +30,17 @@ fn stacking() -> MetatorConfig {
 }
 
 /// A socket path short enough for every platform's limit.
-fn socket_path(name: &str) -> PathBuf {
+pub(super) fn socket_path(name: &str) -> PathBuf {
     PathBuf::from(format!("/tmp/metator-test-{}-{name}.sock", std::process::id()))
 }
 
 /// One connection to metator's socket.
-struct Ipc {
+pub(super) struct Ipc {
     reader: BufReader<UnixStream>,
 }
 
 impl Ipc {
-    fn connect(path: &Path) -> Ipc {
+    pub(super) fn connect(path: &Path) -> Ipc {
         let stream = UnixStream::connect(path).expect("metator's socket answers");
         stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
         Ipc {
@@ -52,13 +52,13 @@ impl Ipc {
         writeln!(self.reader.get_mut(), "{line}").unwrap();
     }
 
-    fn read(&mut self) -> Value {
+    pub(super) fn read(&mut self) -> Value {
         let mut line = String::new();
         self.reader.read_line(&mut line).expect("a line from metator");
         serde_json::from_str(&line).unwrap_or_else(|e| panic!("not JSON ({e}): {line:?}"))
     }
 
-    fn request(&mut self, line: &str) -> Value {
+    pub(super) fn request(&mut self, line: &str) -> Value {
         self.send(line);
         self.read()
     }

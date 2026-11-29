@@ -1,16 +1,77 @@
-//! What each configured action does.
+//! What each action does: the ones victi-config names (`[[bindings]]` of
+//! `metator.toml`) and metator's own that victi-config has no name for
+//! yet ([`Own`]), which the shell's socket runs by the same kind of name and
+//! which have built-in chords (`policy.rs`, the settings seam).
 
 use std::ffi::{OsStr, OsString};
 use std::process::{Command as Process, Stdio};
 
 use victi_config::Action;
 
-use crate::layout::{Direction, Horizontal, Message};
+use crate::layout::{Direction, Horizontal, Kind, Message};
 use crate::model::{Command, Vertical};
 
 /// How much of the usable width `grow-column` and `shrink-column` change a
 /// column's width by.
 pub const COLUMN_STEP: f64 = 0.1;
+
+/// Every action metator runs.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WmAction {
+    /// One victi-config names.
+    Config(Action),
+    /// One of metator's own.
+    Own(Own),
+}
+
+impl From<Action> for WmAction {
+    fn from(action: Action) -> WmAction {
+        WmAction::Config(action)
+    }
+}
+
+impl From<Own> for WmAction {
+    fn from(action: Own) -> WmAction {
+        WmAction::Own(action)
+    }
+}
+
+/// metator's own actions, which victi-config cannot bind yet. Their names
+/// (kebab-case, as `metator.toml` writes actions) are in [`OWN_ACTIONS`]
+/// and [`parse`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum Own {
+    /// `next-layout`, `previous-layout`: the next layout of the cycle on
+    /// the focused workspace.
+    CycleLayout(bool),
+    /// `set-layout NAME`.
+    SetLayout(Kind),
+    /// `swap-left`, `-right`, `-up`, `-down`: swap the focused window with
+    /// its neighbour (columns: move the column, or the window in it).
+    Swap(Direction),
+    /// `increase-masters`, `decrease-masters`.
+    MasterCount(i32),
+    /// `rotate-layout`: the master area or the spiral's first split a
+    /// quarter turn on.
+    RotateLayout,
+}
+
+pub fn dispatch(action: &WmAction) -> Dispatch {
+    match action {
+        WmAction::Config(action) => dispatch_config(action),
+        WmAction::Own(action) => Dispatch::Model(own_command(action)),
+    }
+}
+
+fn own_command(action: &Own) -> Command {
+    match action {
+        Own::CycleLayout(forward) => Command::CycleLayout(*forward),
+        Own::SetLayout(kind) => Command::SetLayout(*kind),
+        Own::Swap(direction) => Command::Layout(Message::Swap(*direction)),
+        Own::MasterCount(by) => Command::Layout(Message::MasterCount(*by)),
+        Own::RotateLayout => Command::Layout(Message::Rotate),
+    }
+}
 
 /// Where an action goes.
 #[derive(Debug, Clone, PartialEq)]
@@ -23,7 +84,7 @@ pub enum Dispatch {
     Chrome(crate::chrome::settings::ChromeAction),
 }
 
-pub fn dispatch(action: &Action) -> Dispatch {
+fn dispatch_config(action: &Action) -> Dispatch {
     let command = match action {
         Action::CloseWindow => Command::CloseWindow,
         Action::FocusLeft => Command::Focus(Direction::Left),
@@ -91,33 +152,78 @@ const SIMPLE_ACTIONS: &[(&str, Action)] = &[
     ("toggle-overview", Action::ToggleOverview),
 ];
 
-/// Every action name the IPC accepts: all the actions victi-config can bind.
+/// metator's own actions without arguments, by name.
+pub const OWN_ACTIONS: &[(&str, Own)] = &[
+    ("next-layout", Own::CycleLayout(true)),
+    ("previous-layout", Own::CycleLayout(false)),
+    ("swap-left", Own::Swap(Direction::Left)),
+    ("swap-right", Own::Swap(Direction::Right)),
+    ("swap-up", Own::Swap(Direction::Up)),
+    ("swap-down", Own::Swap(Direction::Down)),
+    ("increase-masters", Own::MasterCount(1)),
+    ("decrease-masters", Own::MasterCount(-1)),
+    ("rotate-layout", Own::RotateLayout),
+];
+
+/// Every action name the IPC accepts: all the actions victi-config can bind
+/// and metator's own.
 pub fn names() -> Vec<&'static str> {
     let mut names: Vec<&str> = SIMPLE_ACTIONS.iter().map(|(n, _)| *n).collect();
     names.extend(["focus-workspace", "spawn"]);
+    names.extend(OWN_ACTIONS.iter().map(|(n, _)| *n));
+    names.push("set-layout");
     names
 }
 
+/// The name of one of metator's own actions (without its arguments).
+pub fn own_name(action: &Own) -> Option<&'static str> {
+    if let Own::SetLayout(_) = action {
+        return Some("set-layout");
+    }
+    OWN_ACTIONS.iter().find(|(_, a)| a == action).map(|(n, _)| *n)
+}
+
 /// Parses an action name and its arguments, as the IPC gets them:
-/// `spawn PROGRAM ARGS...`, `focus-workspace N` (from 1), every other action
-/// without arguments.
-pub fn parse(name: &str, args: &[String]) -> Result<Action, String> {
+/// `spawn PROGRAM ARGS...`, `focus-workspace N` (from 1), `set-layout
+/// NAME`, every other action without arguments.
+pub fn parse(name: &str, args: &[String]) -> Result<WmAction, String> {
     if let Some((_, action)) = SIMPLE_ACTIONS.iter().find(|(n, _)| *n == name) {
         return if args.is_empty() {
-            Ok(action.clone())
+            Ok(action.clone().into())
+        } else {
+            Err(format!("action \"{name}\" takes no arguments"))
+        };
+    }
+    if let Some((_, action)) = OWN_ACTIONS.iter().find(|(n, _)| *n == name) {
+        return if args.is_empty() {
+            Ok(action.clone().into())
         } else {
             Err(format!("action \"{name}\" takes no arguments"))
         };
     }
     match name {
-        "spawn" if !args.is_empty() && !args[0].is_empty() => Ok(Action::Spawn { command: args.to_vec() }),
+        "spawn" if !args.is_empty() && !args[0].is_empty() => Ok(Action::Spawn { command: args.to_vec() }.into()),
         "spawn" => Err("action \"spawn\" needs a program: spawn PROGRAM [ARGS...]".into()),
         "focus-workspace" => match args {
             [n] => match n.parse::<u32>() {
-                Ok(workspace) if workspace >= 1 => Ok(Action::FocusWorkspace { workspace }),
+                Ok(workspace) if workspace >= 1 => Ok(Action::FocusWorkspace { workspace }.into()),
                 _ => Err(format!("focus-workspace wants a number from 1, got \"{n}\"")),
             },
             _ => Err("action \"focus-workspace\" needs one number: focus-workspace N".into()),
+        },
+        "set-layout" => match args {
+            [layout] => Kind::from_name(layout)
+                .map(|k| Own::SetLayout(k).into())
+                .ok_or_else(|| {
+                    format!(
+                        "unknown layout \"{layout}\" (expected one of {})",
+                        Kind::names().join(", ")
+                    )
+                }),
+            _ => Err(format!(
+                "action \"set-layout\" needs a layout: set-layout {}",
+                Kind::names().join("|")
+            )),
         },
         _ => Err(format!("unknown action \"{name}\"")),
     }

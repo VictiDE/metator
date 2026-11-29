@@ -10,13 +10,28 @@
 //! A column holding a maximized window takes the full width; its own width
 //! is kept and comes back when the window is no longer maximized.
 //!
+//! The view follows the active column as little as it can, or keeps it in
+//! the middle (`centre`, [`Centre`]); [`Message::CentreColumn`] centres it
+//! once. [`Message::CyclePresetWidth`] steps the active column through the
+//! preset widths (a third, a half, two thirds, the full width by default).
+//!
+//! A column can be **tabbed** ([`Message::ToggleTabbed`]): its windows are
+//! all as large as the column, only the active one is shown, and its frame
+//! names all of them ([`Layout::tabs`]); focus up and down goes from tab to
+//! tab.
+//!
 //! This layout has no gaps of its own: it fills the area edge to edge. Gaps
 //! come from the [`Gaps`](super::Gaps) wrapper around it.
+
+use std::cell::Cell;
 
 use crate::geom::{PointF, Rect};
 use crate::model::WindowId;
 
-use super::{Arrangement, Direction, Hint, Horizontal, Insertion, Layout, LayoutParams, Message, Tile};
+use super::{
+    Arrangement, Centre, Direction, Hint, Horizontal, Insertion, Layout, LayoutInfo, LayoutParams, Message, Presets,
+    Tabs, Tile,
+};
 
 /// The narrowest and widest a column may be, as fractions of the usable
 /// width.
@@ -52,6 +67,8 @@ struct Column {
     width: Width,
     /// Holds a maximized window: shown at the full width.
     full: bool,
+    /// Its windows are tabs: each as large as the column, one shown.
+    tabbed: bool,
 }
 
 impl Column {
@@ -62,6 +79,7 @@ impl Column {
             active: 0,
             width: Width::Default,
             full: false,
+            tabbed: false,
         }
     }
 
@@ -86,6 +104,9 @@ impl Column {
     /// Top edge and height of each window for a column of height `h`.
     fn rows(&self, y: f64, h: f64) -> Vec<(f64, f64)> {
         let n = self.windows.len();
+        if self.tabbed {
+            return vec![(y, h); n];
+        }
         if self.weights.iter().all(|&w| w == self.weights[0]) {
             let each = h / n as f64;
             return (0..n).map(|row| (y + each * row as f64, each)).collect();
@@ -111,6 +132,10 @@ pub struct Columns {
     /// Index of the active column; meaningless while there are no columns.
     active: usize,
     default_width: f64,
+    centre: Centre,
+    presets: Presets,
+    /// The next arrangement centres the active column once.
+    centre_once: Cell<bool>,
 }
 
 impl Default for Columns {
@@ -125,6 +150,9 @@ impl Columns {
             columns: Vec::new(),
             active: 0,
             default_width: LayoutParams::default().default_width,
+            centre: Centre::default(),
+            presets: Presets::default(),
+            centre_once: Cell::new(false),
         }
     }
 
@@ -213,6 +241,58 @@ impl Columns {
         true
     }
 
+    /// Swaps the active window with the one above or below it in its
+    /// column.
+    fn move_in_column(&mut self, down: bool) -> bool {
+        let Some(column) = self.columns.get_mut(self.active) else {
+            return false;
+        };
+        let from = column.active;
+        let to = if down {
+            from + 1
+        } else {
+            match from.checked_sub(1) {
+                Some(to) => to,
+                None => return false,
+            }
+        };
+        if to >= column.windows.len() {
+            return false;
+        }
+        column.windows.swap(from, to);
+        column.weights.swap(from, to);
+        column.active = to;
+        true
+    }
+
+    /// The next (or previous) preset width after the active column's own,
+    /// round again past the last.
+    fn cycle_width(&mut self, forward: bool) -> bool {
+        let Some(column) = self.columns.get(self.active) else {
+            return false;
+        };
+        let now = self.own_fraction(column);
+        let widths = self.presets.widths();
+        let next = if forward {
+            widths
+                .iter()
+                .copied()
+                .find(|&w| w > now + 1e-6)
+                .or(widths.first().copied())
+        } else {
+            widths
+                .iter()
+                .rev()
+                .copied()
+                .find(|&w| w < now - 1e-6)
+                .or(widths.last().copied())
+        };
+        match next {
+            Some(w) => self.set_width(w),
+            None => false,
+        }
+    }
+
     fn set_width(&mut self, fraction: f64) -> bool {
         let Some(column) = self.columns.get(self.active) else {
             return false;
@@ -262,6 +342,10 @@ impl Columns {
 }
 
 impl Layout for Columns {
+    fn name(&self) -> &'static str {
+        "columns"
+    }
+
     fn insert(&mut self, window: WindowId) {
         if self.contains(window) {
             return;
@@ -344,20 +428,36 @@ impl Layout for Columns {
                 self.set_width(current + delta)
             }
             Message::SetColumnWidth(fraction) => self.set_width(fraction),
+            Message::SetWindowHeight(_) if self.columns[self.active].tabbed => false,
             Message::SetWindowHeight(share) => self.set_height(share),
+            Message::Swap(Direction::Left) => self.move_column(Horizontal::Left),
+            Message::Swap(Direction::Right) => self.move_column(Horizontal::Right),
+            Message::Swap(Direction::Up) => self.move_in_column(false),
+            Message::Swap(Direction::Down) => self.move_in_column(true),
+            Message::CyclePresetWidth(forward) => self.cycle_width(forward),
+            Message::ToggleTabbed => {
+                let column = &mut self.columns[self.active];
+                column.tabbed = !column.tabbed;
+                true
+            }
+            Message::CentreColumn => {
+                self.centre_once.set(true);
+                true
+            }
+            Message::MasterCount(_) | Message::Rotate => false,
         }
     }
 
     fn set_params(&mut self, params: &LayoutParams) {
         self.default_width = params.default_width.clamp(MIN_WIDTH, MAX_WIDTH);
+        self.centre = params.centre;
+        self.presets = params.presets;
     }
 
     fn arrange(&self, area: Rect, scroll: f64) -> Arrangement {
         if self.columns.is_empty() {
-            return Arrangement {
-                tiles: Vec::new(),
-                scroll: 0.0,
-            };
+            self.centre_once.set(false);
+            return Arrangement::default();
         }
 
         // Where each column starts on the strip, and how wide it is.
@@ -376,26 +476,50 @@ impl Layout for Columns {
         // empty strip beside the columns when they could fill the area.
         let active = self.active.min(self.columns.len() - 1);
         let (start, width) = (starts[active], widths[active]);
-        let mut scroll = scroll;
-        if start + width > scroll + area.w {
-            scroll = start + width - area.w;
+        let centred = start + width / 2.0 - area.w / 2.0;
+        let fits = |scroll: f64| start >= scroll - 0.5 && start + width <= scroll + area.w + 0.5;
+        let mut scroll = if self.centre == Centre::Always && width <= area.w {
+            // Kept in the middle, also at the ends of the strip.
+            centred
+        } else {
+            let mut minimal = scroll;
+            if start + width > minimal + area.w {
+                minimal = start + width - area.w;
+            }
+            if start < minimal || width > area.w {
+                minimal = start;
+            }
+            let minimal = minimal.clamp(0.0, (total - area.w).max(0.0));
+            if self.centre == Centre::OnOverflow && !fits(scroll) && width <= area.w {
+                centred.clamp(0.0, (total - area.w).max(0.0))
+            } else {
+                minimal
+            }
+        };
+        if self.centre_once.take() && width <= area.w {
+            scroll = centred.clamp(0.0, (total - area.w).max(0.0));
         }
-        if start < scroll || width > area.w {
-            scroll = start;
-        }
-        scroll = scroll.clamp(0.0, (total - area.w).max(0.0));
 
         let mut tiles = Vec::new();
+        let mut hidden = Vec::new();
         for (i, column) in self.columns.iter().enumerate() {
             let x = area.x + starts[i] - scroll;
-            for (&window, (y, h)) in column.windows.iter().zip(column.rows(area.y, area.h)) {
+            for (row, (&window, (y, h))) in column.windows.iter().zip(column.rows(area.y, area.h)).enumerate() {
                 tiles.push(Tile {
                     window,
                     rect: Rect::new(x, y, widths[i], h),
                 });
+                if column.tabbed && row != column.active {
+                    hidden.push(window);
+                }
             }
         }
-        Arrangement { tiles, scroll }
+        Arrangement {
+            tiles,
+            scroll,
+            hidden,
+            raised: Vec::new(),
+        }
     }
 
     fn set_maximized(&mut self, windows: &[WindowId]) {
@@ -485,6 +609,10 @@ impl Layout for Columns {
         if self.contains(window) {
             return;
         }
+        let at = match at {
+            Insertion::At(index) => Insertion::Column(index),
+            other => other,
+        };
         match at {
             Insertion::InColumn { column, row } if column < self.columns.len() => {
                 self.columns[column].insert(row, window);
@@ -494,11 +622,37 @@ impl Layout for Columns {
                 self.columns.push(Column::new(window));
                 self.active = self.columns.len() - 1;
             }
-            Insertion::Column(index) => {
+            Insertion::Column(index) | Insertion::At(index) => {
                 let index = index.min(self.columns.len());
                 self.columns.insert(index, Column::new(window));
                 self.active = index;
             }
+        }
+    }
+
+    fn group(&self, window: WindowId) -> Vec<WindowId> {
+        match self.find(window) {
+            Some((c, _)) => self.columns[c].windows.clone(),
+            None => vec![window],
+        }
+    }
+
+    fn tabs(&self, window: WindowId) -> Option<Tabs> {
+        let (c, _) = self.find(window)?;
+        let column = &self.columns[c];
+        column.tabbed.then(|| Tabs {
+            windows: column.windows.clone(),
+            active: column.active,
+        })
+    }
+
+    fn info(&self) -> LayoutInfo {
+        LayoutInfo {
+            name: self.name(),
+            index: self.active_column(),
+            count: self.columns.len(),
+            tabbed: self.columns.get(self.active).is_some_and(|c| c.tabbed),
+            ..LayoutInfo::default()
         }
     }
 }

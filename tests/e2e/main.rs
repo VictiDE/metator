@@ -27,6 +27,7 @@ use serde_json::Value;
 mod frames;
 mod outputs;
 mod polish;
+mod wm2;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const LAVAPIPE_ICD: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";

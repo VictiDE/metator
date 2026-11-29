@@ -38,6 +38,7 @@ fn script() -> Vec<Input> {
             default_width: 0.4,
             gap: 12.0,
             outer_gap: 4.0,
+            ..LayoutParams::default()
         }),
         Input::WindowClosed { id: w(3) },
         Input::Command(Command::SwitchWorkspace(Vertical::Up)),

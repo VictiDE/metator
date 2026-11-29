@@ -17,8 +17,10 @@ pub const VERSION: u32 = 1;
 pub struct State {
     pub version: u32,
     pub mode: &'static str,
-    /// The layout of tiled workspaces.
+    /// The layout of the focused output's shown workspace.
     pub layout: &'static str,
+    /// Every layout `set-layout` takes.
+    pub layouts: Vec<&'static str>,
     pub outputs: Vec<OutputState>,
     pub focus: Option<FocusState>,
     /// The windows that ask for attention (urgent, or rang the bell while
@@ -66,6 +68,44 @@ pub struct WorkspaceState {
     /// Holds the focused window.
     pub focused: bool,
     pub windows: usize,
+    /// Its layout's name.
+    pub layout: &'static str,
+    /// What its layout says about itself.
+    pub layout_state: LayoutState,
+}
+
+/// What a workspace's layout says about itself (`Layout::info`): the
+/// fields a layout has no notion of are left out.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LayoutState {
+    /// The active window's place in the layout, from 1 (for columns: the
+    /// active column's); monocle shows window `index` of `count`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    /// Windows in the layout (for columns: columns).
+    pub count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ratio: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub masters: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub orientation: Option<&'static str>,
+    /// The active column shows its windows as tabs.
+    pub tabbed: bool,
+}
+
+impl LayoutState {
+    pub fn of(info: &crate::layout::LayoutInfo) -> LayoutState {
+        LayoutState {
+            index: info.index.map(|i| i + 1),
+            count: info.count,
+            // Two decimals are what a bar shows.
+            ratio: info.ratio.map(|r| (r * 100.0).round() / 100.0),
+            masters: info.masters,
+            orientation: info.orientation.map(|o| o.name()),
+            tabbed: info.tabbed,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -106,6 +146,8 @@ pub fn snapshot(model: &Model) -> State {
                     urgent: ws.windows.iter().any(|w| model.window(*w).is_some_and(|w| w.urgent)),
                     focused: focused_ws == Some(ws.id),
                     windows: ws.windows.len(),
+                    layout: ws.layout().name(),
+                    layout_state: LayoutState::of(&ws.layout().info()),
                 })
                 .collect(),
         })
@@ -153,7 +195,14 @@ pub fn snapshot(model: &Model) -> State {
             Mode::Tiling => "tiling",
             Mode::Stacking => "stacking",
         },
-        layout: "columns",
+        layout: model
+            .outputs()
+            .iter()
+            .find(|o| Some(o.id) == model.focused_output())
+            .or(model.outputs().first())
+            .and_then(|o| o.active_workspace())
+            .map_or(model.default_layout().name(), |w| w.layout().name()),
+        layouts: crate::layout::Kind::names(),
         outputs,
         focus,
         attention,

@@ -62,7 +62,7 @@ pub enum Request {
     State,
     Version,
     Subscribe,
-    Action(victi_config::Action),
+    Action(crate::bindings::actions::WmAction),
     /// An action on a named output (`focus-workspace N OUTPUT`,
     /// `focus-output NAME`).
     OnOutput(crate::inbox::OutputRequest),
@@ -389,23 +389,36 @@ mod tests {
         assert!(parse("state now").is_err());
         assert_eq!(
             parse("action toggle-fullscreen"),
-            Ok(Request::Action(victi_config::Action::ToggleFullscreen))
+            Ok(Request::Action(victi_config::Action::ToggleFullscreen.into()))
         );
         assert_eq!(
             parse("action focus-workspace 3"),
-            Ok(Request::Action(victi_config::Action::FocusWorkspace { workspace: 3 }))
+            Ok(Request::Action(
+                victi_config::Action::FocusWorkspace { workspace: 3 }.into()
+            ))
         );
         assert_eq!(
             parse("action spawn foot -e top"),
-            Ok(Request::Action(victi_config::Action::Spawn {
-                command: vec!["foot".into(), "-e".into(), "top".into()],
-            }))
+            Ok(Request::Action(
+                victi_config::Action::Spawn {
+                    command: vec!["foot".into(), "-e".into(), "top".into()],
+                }
+                .into()
+            ))
         );
+        assert_eq!(
+            parse("action set-layout master-stack"),
+            Ok(Request::Action(
+                crate::bindings::actions::Own::SetLayout(crate::layout::Kind::MasterStack).into()
+            ))
+        );
+        assert!(parse("action set-layout tabs").is_err());
+        assert!(parse("action next-layout").is_ok());
         assert!(parse("action spawn").is_err());
         assert!(parse("action close-window now").is_err());
         assert_eq!(
             parse("action switcher-next"),
-            Ok(Request::Action(victi_config::Action::SwitcherNext))
+            Ok(Request::Action(victi_config::Action::SwitcherNext.into()))
         );
         assert_eq!(
             parse("action focus-workspace 2 DP-1"),

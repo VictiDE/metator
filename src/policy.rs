@@ -10,10 +10,18 @@
 //! The schema is documented in victi-config (`docs/architecture.md`, "Window
 //! rules, pointer bindings and focus in `metator.toml`") and in the
 //! defaults file `victi-config defaults metator` prints.
+//!
+//! [`Seam`] is the other half: the settings metator has that victi-config
+//! has no schema for yet (layouts, metator's own actions and their chords,
+//! ...). They are Rust values with built-in defaults until victi-config
+//! takes them; `docs/architecture.md` ("Settings victi-config does not have
+//! yet") lists the TOML they are meant to have.
 
-use victi_config::{MetatorConfig, Modifiers};
+use victi_config::{Chord, MetatorConfig, Modifiers};
 
+use crate::bindings::actions::Own;
 use crate::geom::{Point, Size};
+use crate::layout::{Centre, Direction, Kind, Orientation};
 use crate::model::{Activation, FocusPolicy, PointerAction};
 use crate::rules::{Pattern, Position, Rule};
 
@@ -55,6 +63,62 @@ pub fn default_pointer_bindings() -> Vec<PointerBinding> {
         .pointer_bindings
         .iter()
         .map(Into::into)
+        .collect()
+}
+
+/// The settings victi-config has no schema for yet, with their defaults.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Seam {
+    /// `[layout] default`: the layout new workspaces get.
+    pub default_layout: Kind,
+    /// `[layout] cycle`: what `next-layout` goes through (empty: all).
+    pub layout_cycle: Vec<Kind>,
+    /// `[columns] centre`.
+    pub centre: Centre,
+    /// `[columns] presets`.
+    pub presets: Vec<f64>,
+    /// `[layout.master_stack] ratio`, `masters`, `orientation`.
+    pub master_ratio: f64,
+    pub masters: usize,
+    pub orientation: Orientation,
+    /// `[layout.spiral] ratio` (spiral and dwindle).
+    pub split_ratio: f64,
+    /// Built-in chords of metator's own actions (registered when the
+    /// configured `[[bindings]]` do not use the chord).
+    pub own_bindings: Vec<(&'static str, Own)>,
+}
+
+impl Default for Seam {
+    fn default() -> Self {
+        let p = crate::layout::LayoutParams::default();
+        Seam {
+            default_layout: Kind::Columns,
+            layout_cycle: Kind::ALL.to_vec(),
+            centre: Centre::Never,
+            presets: p.presets.widths().to_vec(),
+            master_ratio: p.master_ratio,
+            masters: p.masters,
+            orientation: p.orientation,
+            split_ratio: p.split_ratio,
+            own_bindings: vec![
+                ("Super+Shift+Space", Own::CycleLayout(true)),
+                ("Super+Ctrl+Space", Own::CycleLayout(false)),
+                ("Super+Shift+Up", Own::Swap(Direction::Up)),
+                ("Super+Shift+Down", Own::Swap(Direction::Down)),
+                ("Super+I", Own::MasterCount(1)),
+                ("Super+Shift+I", Own::MasterCount(-1)),
+                ("Super+O", Own::RotateLayout),
+            ],
+        }
+    }
+}
+
+/// The built-in chords of metator's own actions.
+pub fn own_bindings() -> Vec<(Chord, Own)> {
+    Seam::default()
+        .own_bindings
+        .into_iter()
+        .map(|(chord, action)| (chord.parse().expect("built-in chord is valid"), action))
         .collect()
 }
 

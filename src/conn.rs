@@ -45,7 +45,7 @@ use limen_protocols::window_management::client::limen_shell_surface_v1::LimenShe
 use limen_protocols::window_management::client::limen_window_manager_v1::{self, LimenWindowManagerV1};
 use limen_protocols::window_management::client::limen_window_v1::LimenWindowV1;
 use rustix::event::{PollFd, PollFlags, poll};
-use victi_config::{Action, ConfigEvent, MetatorConfig};
+use victi_config::{ConfigEvent, MetatorConfig};
 use wayland_client::backend::WaylandError;
 use wayland_client::globals::{BindError, GlobalError, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry;
@@ -132,7 +132,7 @@ impl std::error::Error for Error {}
 #[derive(Debug, Clone)]
 pub enum Pending {
     Input(Input),
-    Action(Action),
+    Action(actions::WmAction),
 }
 
 /// The window manager's state on one connection.
@@ -171,6 +171,8 @@ impl Wm {
         wire: impl FnOnce(&mut Model) -> io::Result<Wire>,
     ) -> io::Result<Wm> {
         let mut model = Model::new(config::start_mode(&config), config::layout_params(&config.columns));
+        let seam = crate::policy::Seam::default();
+        model.set_layouts(seam.default_layout, &seam.layout_cycle);
         let wire = wire(&mut model)?;
         Ok(Wm {
             manager,

@@ -8,12 +8,20 @@ use victi_config::{ColumnsConfig, MetatorConfig};
 use crate::layout::LayoutParams;
 use crate::model::Mode;
 
-/// The layout parameters of a configuration.
+/// The layout parameters of a configuration, with the settings of the seam
+/// (`policy::Seam`) for what victi-config does not have yet.
 pub fn layout_params(columns: &ColumnsConfig) -> LayoutParams {
+    let seam = crate::policy::Seam::default();
     LayoutParams {
         default_width: columns.default_width,
         gap: columns.gap,
         outer_gap: columns.outer_gap,
+        centre: seam.centre,
+        presets: crate::layout::Presets::new(&seam.presets),
+        master_ratio: seam.master_ratio,
+        masters: seam.masters,
+        orientation: seam.orientation,
+        split_ratio: seam.split_ratio,
     }
 }
 
