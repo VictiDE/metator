@@ -272,7 +272,11 @@ The defaults are Alt+Tab, Alt+Shift+Tab and Super+Tab. The same three actions ru
 - **limen**: input regions in hit testing. A frame's reach (8 px round it) takes clicks meant for what is below it.
 - **limen**: popup grabs, so the window menu could be an `xdg_popup` of the decoration (`get_popup`) with keyboard and click-away dismissal by the compositor. A click on the bare desktop does not close the menu today (layers report no interaction to the window manager).
 - **Protocol**: a way to show a window's content a second time (a thumbnail in the switcher); `set_scale` moves the window itself, which suits the overview but not a switcher drawn over the windows.
-- **scaena**: one glyph cache for all instances; a frame costs a few MB each (below).
+- **scaena**: one glyph cache and atlas for all instances (each instance has its own, from 2 MB).
+
+### What it costs
+
+Measured on the test machine (a dev build with optimized dependencies, headless limen 1280 × 720, stub windows), metator's resident memory: 15 MB without scenes, whatever the number of windows. With frames on the GPU (RTX 4060, NVIDIA's driver; buffers in video memory, not counted here): 181 MB with one framed window (the driver, the device and scaena's pipelines, once per process), 190 MB with 5, 192 MB with 10, 197 MB with 20, so under 1 MB of resident memory per further frame, and two threads per frame (its render and its workshop). On lavapipe (software Vulkan, buffers in system memory): 159, 205, 257 and 364 MB, about 11 MB per further frame. A frame's first picture comes 71 ms after its instance starts for the first one in the process on the GPU (350 ms on lavapipe), then 5 to 10 ms (7 to 110 ms on lavapipe). A redraw at a new size is committed 2 to 50 ms after it is asked for on the GPU, 10 to 90 ms on lavapipe, which under heavy load sometimes misses limen's 300 ms hold.
 
 ## What the shell learns
 
