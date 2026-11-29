@@ -1516,8 +1516,16 @@ impl Model {
 
     /// The workspaces named in the settings; the ones not made yet are made
     /// on their output (or the first one) when it is there.
+    /// Workspaces that were named and are not any more (a settings change)
+    /// are ordinary ones again, and go when they are empty.
     pub fn set_named_workspaces(&mut self, named: Vec<NamedWorkspace>) {
         self.named = named;
+        let keep: Vec<String> = self.named.iter().map(|n| n.name.clone()).collect();
+        for ws in self.workspaces_mut() {
+            if ws.name.as_ref().is_some_and(|n| !keep.contains(n)) {
+                ws.name = None;
+            }
+        }
         self.ensure_named();
         self.normalize_all();
     }

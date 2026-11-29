@@ -11,21 +11,15 @@
 //! rules, pointer bindings and focus in `metator.toml`") and in the
 //! defaults file `victi-config defaults metator` prints.
 //!
-//! [`Seam`] is the other half: the settings metator has that victi-config
-//! has no schema for yet (layouts, metator's own actions and their chords,
-//! ...). They are Rust values with built-in defaults until victi-config
-//! takes them; `docs/architecture.md` ("Settings victi-config does not have
-//! yet") lists the TOML they are meant to have.
+//! The other settings (`[layout]`, `[columns]`, `[stacking]`, `[[workspaces]]`
+//! and the key bindings) are turned into what the model and the bindings take
+//! in `config.rs` and `bindings/`.
 
-use victi_config::{Chord, MetatorConfig, Modifiers};
+use victi_config::{MetatorConfig, Modifiers};
 
-use crate::bindings::actions::Own;
 use crate::geom::{Point, Size};
-use crate::layout::{Centre, Direction, Horizontal, Kind, Orientation};
-use crate::model::NamedWorkspace;
-use crate::model::{Activation, FocusPolicy, PointerAction, Vertical};
+use crate::model::{Activation, FocusPolicy, PointerAction};
 use crate::rules::{Pattern, Position, Rule};
-use crate::stack::snap::SnapSettings;
 
 /// Linux input event codes of the pointer buttons (`BTN_*`), as victi-config
 /// gives them (`PointerButton::code`).
@@ -66,98 +60,6 @@ pub fn default_pointer_bindings() -> Vec<PointerBinding> {
         .iter()
         .map(Into::into)
         .collect()
-}
-
-/// The settings victi-config has no schema for yet, with their defaults.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Seam {
-    /// `[layout] default`: the layout new workspaces get.
-    pub default_layout: Kind,
-    /// `[layout] cycle`: what `next-layout` goes through (empty: all).
-    pub layout_cycle: Vec<Kind>,
-    /// `[columns] centre`.
-    pub centre: Centre,
-    /// `[columns] presets`.
-    pub presets: Vec<f64>,
-    /// `[layout.master_stack] ratio`, `masters`, `orientation`.
-    pub master_ratio: f64,
-    pub masters: usize,
-    pub orientation: Orientation,
-    /// `[layout.spiral] ratio` (spiral and dwindle).
-    pub split_ratio: f64,
-    /// Built-in chords of metator's own actions (registered when the
-    /// configured `[[bindings]]` do not use the chord).
-    pub own_bindings: Vec<(&'static str, Own)>,
-    /// `[stacking] snap`, `snap_edge`, `snap_corner`, `magnet`.
-    pub snap: SnapSettings,
-    /// `[stacking] remember`: sizes and places kept per app id.
-    pub remember_geometry: bool,
-    /// `[stacking] state_file`: where they are kept between runs (none:
-    /// only in memory). `METATOR_STATE_FILE` names one too.
-    pub state_file: Option<std::path::PathBuf>,
-    /// `[[workspaces]]`: named workspaces, which stay when empty.
-    pub workspaces: Vec<NamedWorkspace>,
-}
-
-impl Default for Seam {
-    fn default() -> Self {
-        let p = crate::layout::LayoutParams::default();
-        Seam {
-            default_layout: Kind::Columns,
-            layout_cycle: Kind::ALL.to_vec(),
-            centre: Centre::Never,
-            presets: p.presets.widths().to_vec(),
-            master_ratio: p.master_ratio,
-            masters: p.masters,
-            orientation: p.orientation,
-            split_ratio: p.split_ratio,
-            own_bindings: vec![
-                ("Super+Shift+Space", Own::CycleLayout(true)),
-                ("Super+Ctrl+Space", Own::CycleLayout(false)),
-                ("Super+Shift+Up", Own::Swap(Direction::Up)),
-                ("Super+Shift+Down", Own::Swap(Direction::Down)),
-                ("Super+I", Own::MasterCount(1)),
-                ("Super+Shift+I", Own::MasterCount(-1)),
-                ("Super+O", Own::RotateLayout),
-                ("Super+R", Own::CycleColumnWidth(true)),
-                ("Super+Shift+R", Own::CycleColumnWidth(false)),
-                ("Super+W", Own::ToggleTabbed),
-                ("Super+C", Own::CentreColumn),
-                ("Super+Ctrl+Page_Up", Own::MoveColumnToWorkspace(Vertical::Up)),
-                ("Super+Ctrl+Page_Down", Own::MoveColumnToWorkspace(Vertical::Down)),
-                ("Super+Alt+Left", Own::Snap(Direction::Left)),
-                ("Super+Alt+Right", Own::Snap(Direction::Right)),
-                ("Super+Alt+Up", Own::Snap(Direction::Up)),
-                ("Super+Alt+Down", Own::Snap(Direction::Down)),
-                ("Super+Shift+T", Own::ToggleOnTop),
-                ("Super+Shift+A", Own::ToggleSticky),
-                ("Super+Alt+Shift+Left", Own::MoveWorkspaceToOutput(Horizontal::Left)),
-                ("Super+Alt+Shift+Right", Own::MoveWorkspaceToOutput(Horizontal::Right)),
-                ("Super+grave", Own::FocusWorkspacePrevious),
-                ("Super+Shift+minus", Own::MoveToScratchpad),
-                ("Super+S", Own::ToggleScratchpad),
-            ],
-            workspaces: Vec::new(),
-            snap: SnapSettings::default(),
-            remember_geometry: true,
-            state_file: None,
-        }
-    }
-}
-
-impl Seam {
-    /// The chords of metator's own actions.
-    pub fn chords(&self) -> Vec<(Chord, Own)> {
-        self.own_bindings
-            .iter()
-            .map(|(chord, action)| (chord.parse().expect("built-in chord is valid"), action.clone()))
-            .collect()
-    }
-}
-
-/// The built-in chords of metator's own actions.
-pub fn own_bindings() -> Vec<(Chord, Own)> {
-    Seam::default().chords()
 }
 
 /// Everything metator takes from settings beyond layout and key bindings.
@@ -221,12 +123,10 @@ fn rule(rule: &victi_config::Rule) -> Result<Rule, String> {
         maximized: rule.maximized,
         focus: rule.focus,
         opacity: rule.opacity,
-        // victi-config's rules have no such keys yet (the seam): see
-        // docs/architecture.md, "Settings victi-config does not have yet".
-        layout: None,
-        always_on_top: None,
-        all_workspaces: None,
-        snap: None,
+        layout: rule.layout.map(Into::into),
+        always_on_top: rule.always_on_top,
+        all_workspaces: rule.all_workspaces,
+        snap: rule.snap.map(Into::into),
     })
 }
 
@@ -317,6 +217,30 @@ mod tests {
         assert_eq!(r.opacity, Some(0.5));
         assert_eq!(rules[1].position, Some(Position::Centre));
         assert_eq!(rules[1].app_id, None);
+        assert_eq!(
+            (r.layout, r.always_on_top, r.all_workspaces, r.snap),
+            (None, None, None, None)
+        );
+    }
+
+    #[test]
+    fn the_rules_of_layout_stacking_and_workspaces_become_model_rules() {
+        use crate::layout::Kind;
+        use crate::stack::snap::Zone;
+        let c = config(
+            "[[rules]]\napp_id = \"vault\"\nlayout = \"monocle\"\nalways_on_top = true\n\
+             all_workspaces = true\nsnap = \"bottom-left\"\n\
+             [[rules]]\napp_id = \"x\"\nalways_on_top = false\nsnap = \"maximize\"\nlayout = \"dwindle\"\n",
+        );
+        let rules = Policy::from_config(&c).unwrap().rules;
+        let r = &rules[0];
+        assert_eq!(r.layout, Some(Kind::Monocle));
+        assert_eq!(r.always_on_top, Some(true));
+        assert_eq!(r.all_workspaces, Some(true));
+        assert_eq!(r.snap, Some(Zone::BottomLeft));
+        assert_eq!(rules[1].always_on_top, Some(false));
+        assert_eq!(rules[1].snap, Some(Zone::Maximize));
+        assert_eq!(rules[1].layout, Some(Kind::Dwindle));
     }
 
     #[test]

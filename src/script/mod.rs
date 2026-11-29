@@ -41,12 +41,13 @@ use std::time::Instant;
 
 use serde_json::{Value, json};
 
-use crate::bindings::actions::WmAction;
+use crate::bindings::Bound;
+use crate::bindings::actions;
 use crate::layout::Kind;
 use crate::model::{ScriptCommand, WindowId, WindowInfo};
 use crate::rules::Resolved;
 
-use engine::{Bound, Called, Matcher, RuleProps, Script, Status};
+use engine::{Bind, Called, Matcher, RuleProps, Script, Status};
 pub use settings::Settings;
 
 /// The type definitions shipped for editors (`luau-lsp`).
@@ -58,7 +59,7 @@ pub enum Order {
     /// A command addressed to a window or workspace.
     Model(ScriptCommand),
     /// An action, as a binding runs it (on the focused window).
-    Action(WmAction),
+    Run(Bound),
 }
 
 /// A script's action or binding, as bindings and the socket name it.
@@ -68,6 +69,28 @@ pub enum Call {
     Action { name: String, args: Vec<String> },
     /// `metator.bind(chord, fn)`, by its chord.
     Binding { chord: String },
+    /// `set-layout NAME` of a scripted layout, which victi-config's
+    /// `Action::SetLayout` cannot name (its `LayoutKind` is closed).
+    SetLayout { name: String },
+}
+
+/// An action by name and words, as bindings, `metator.run` and the socket
+/// name them: one of victi-config's, else `set-layout` of a scripted layout
+/// or a script's action (looked up when it runs).
+pub fn parse_action(name: &str, args: &[String]) -> Result<Bound, String> {
+    match actions::parse(name, args) {
+        Ok(action) => Ok(Bound::Action(action)),
+        Err(e) => match (name, args) {
+            ("set-layout", [layout]) if engine::valid_name(layout) && Kind::builtin(layout).is_none() => {
+                Ok(Bound::Script(Call::SetLayout { name: layout.clone() }))
+            }
+            _ if e.starts_with("unknown action") && engine::valid_name(name) => Ok(Bound::Script(Call::Action {
+                name: name.to_owned(),
+                args: args.to_vec(),
+            })),
+            _ => Err(e),
+        },
+    }
 }
 
 /// How much a notice matters.
@@ -779,18 +802,18 @@ impl Scripts {
     /// The key bindings the scripts define: a function's runs it
     /// ([`Call::Binding`]), an action's runs that action. For a chord bound
     /// by two scripts, the later one.
-    pub fn bindings(&self) -> Vec<(victi_config::Chord, WmAction)> {
+    pub fn bindings(&self) -> Vec<(victi_config::Chord, Bound)> {
         self.with(|h| {
-            let mut out: Vec<(victi_config::Chord, WmAction)> = Vec::new();
+            let mut out: Vec<(victi_config::Chord, Bound)> = Vec::new();
             for s in h.scripts.iter().filter(|s| s.running()) {
                 s.with_registry(|r| {
                     for (chord, bound) in &r.binds {
                         out.retain(|(c, _)| c != chord);
                         let action = match bound {
-                            Bound::Function(_) => WmAction::Script(Call::Binding {
+                            Bind::Function(_) => Bound::Script(Call::Binding {
                                 chord: chord.to_string(),
                             }),
-                            Bound::Action(a) => a.clone(),
+                            Bind::Run(a) => a.clone(),
                         };
                         out.push((chord.clone(), action));
                     }
@@ -830,6 +853,7 @@ impl Scripts {
                         .ok_or_else(|| format!("no script binds {chord}"))?,
                     vec![json!(chord)],
                 ),
+                Call::SetLayout { name } => return Err(format!("set-layout {name} is not a script's call")),
             };
             h.dirty_store = true;
             let called = h.call_with(
@@ -842,10 +866,11 @@ impl Scripts {
                             .iter()
                             .find(|(c, _)| c.to_string() == *chord)
                             .and_then(|(_, b)| match b {
-                                Bound::Function(f) => Some(f.clone()),
-                                Bound::Action(_) => None,
+                                Bind::Function(f) => Some(f.clone()),
+                                Bind::Run(_) => None,
                             })
                     }
+                    Call::SetLayout { .. } => None,
                 },
                 args,
             );

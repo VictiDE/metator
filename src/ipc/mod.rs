@@ -62,7 +62,7 @@ pub enum Request {
     State,
     Version,
     Subscribe,
-    Action(crate::bindings::actions::WmAction),
+    Action(victi_config::Action),
     /// An action on a named output (`focus-workspace N OUTPUT`,
     /// `focus-output NAME`).
     OnOutput(crate::inbox::OutputRequest),
@@ -155,16 +155,16 @@ pub fn parse(line: &str) -> Result<Request, String> {
                 }
                 _ => {}
             }
-            match actions::parse(name, args) {
-                Ok(action) => Ok(Request::Action(action)),
-                // Perhaps a script's: the main loop knows.
-                Err(e) if e.starts_with("unknown action") && crate::script::engine::valid_name(name) => {
-                    Ok(Request::Script(crate::inbox::ScriptRequest::Action {
-                        name: name.clone(),
-                        args: args.to_vec(),
-                    }))
-                }
-                Err(e) => Err(e),
+            // victi-config's actions; else perhaps a script's action or a
+            // scripted layout, which the main loop knows.
+            use crate::bindings::Bound;
+            use crate::inbox::ScriptRequest;
+            use crate::script::Call;
+            match crate::script::parse_action(name, args)? {
+                Bound::Action(action) => Ok(Request::Action(action)),
+                Bound::Script(Call::SetLayout { name }) => Ok(Request::Script(ScriptRequest::SetLayout(name))),
+                Bound::Script(Call::Action { name, args }) => Ok(Request::Script(ScriptRequest::Action { name, args })),
+                Bound::Script(Call::Binding { .. }) => Err(format!("unknown action \"{name}\"")),
             }
         }
         "script" => {
@@ -438,36 +438,37 @@ mod tests {
         assert!(parse("state now").is_err());
         assert_eq!(
             parse("action toggle-fullscreen"),
-            Ok(Request::Action(victi_config::Action::ToggleFullscreen.into()))
+            Ok(Request::Action(victi_config::Action::ToggleFullscreen))
         );
         assert_eq!(
             parse("action focus-workspace 3"),
-            Ok(Request::Action(
-                victi_config::Action::FocusWorkspace { workspace: 3 }.into()
-            ))
+            Ok(Request::Action(victi_config::Action::FocusWorkspace { workspace: 3 }))
         );
         assert_eq!(
             parse("action spawn foot -e top"),
-            Ok(Request::Action(
-                victi_config::Action::Spawn {
-                    command: vec!["foot".into(), "-e".into(), "top".into()],
-                }
-                .into()
-            ))
+            Ok(Request::Action(victi_config::Action::Spawn {
+                command: vec!["foot".into(), "-e".into(), "top".into()],
+            }))
         );
         assert_eq!(
             parse("action set-layout master-stack"),
-            Ok(Request::Action(
-                crate::bindings::actions::Own::SetLayout(crate::layout::Kind::MasterStack).into()
-            ))
+            Ok(Request::Action(victi_config::Action::SetLayout {
+                layout: victi_config::LayoutKind::MasterStack
+            }))
         );
-        assert!(parse("action set-layout tabs").is_err());
+        // A name that is no built-in layout may be a scripted one: the
+        // main loop knows (and refuses it if no script defines it).
+        assert_eq!(
+            parse("action set-layout tabs"),
+            Ok(Request::Script(crate::inbox::ScriptRequest::SetLayout("tabs".into())))
+        );
+        assert!(parse("action set-layout Tabs!").is_err());
         assert!(parse("action next-layout").is_ok());
         assert!(parse("action spawn").is_err());
         assert!(parse("action close-window now").is_err());
         assert_eq!(
             parse("action switcher-next"),
-            Ok(Request::Action(victi_config::Action::SwitcherNext.into()))
+            Ok(Request::Action(victi_config::Action::SwitcherNext))
         );
         assert_eq!(
             parse("action focus-workspace 2 DP-1"),

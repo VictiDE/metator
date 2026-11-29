@@ -7,8 +7,8 @@
 //!
 //! Key bindings: `metator.toml`'s `[[bindings]]` win over a script's
 //! binding of the same chord (the script's is not registered, and the log
-//! and the socket say so); a script's binding wins over a built-in chord of
-//! metator's own actions; of two scripts the later one wins.
+//! and the socket say so; victi-config's default list counts); of two
+//! scripts the later one wins.
 
 use std::sync::mpsc::Sender;
 use std::time::Instant;
@@ -16,9 +16,10 @@ use std::time::Instant;
 use serde_json::{Value, json};
 use wayland_client::QueueHandle;
 
-use crate::bindings::actions::WmAction;
+use crate::bindings::Bound;
 use crate::conn::Wm;
 use crate::inbox::{Inbound, ScriptRequest};
+use victi_config::Action;
 
 use super::events::{self, Digest};
 use super::watch::{Timer, Watch};
@@ -136,9 +137,10 @@ impl Wm {
         }
     }
 
-    /// Says which script bindings the configuration or the built-in chords
-    /// take precedence over or give way to.
-    fn check_conflicts(&mut self, wanted: &[(victi_config::Chord, WmAction)], configured: &[victi_config::Chord]) {
+    /// Says which script bindings the configuration takes precedence over
+    /// (its defaults included: victi-config's default `[[bindings]]` carry
+    /// metator's own chords).
+    fn check_conflicts(&mut self, wanted: &[(victi_config::Chord, Bound)], configured: &[victi_config::Chord]) {
         for (chord, _) in wanted {
             if configured.contains(chord) {
                 let message =
@@ -149,8 +151,6 @@ impl Wm {
                     level: Level::Warning,
                     message,
                 });
-            } else if self.bindings.own().iter().any(|(c, _)| c == chord) {
-                tracing::info!("scripts: {chord} replaces metator's built-in chord for it");
             }
         }
     }
@@ -203,6 +203,18 @@ impl Wm {
                     };
                     let _ = reply.send(answer);
                     true
+                }
+                // A scripted layout: run like a binding's, in the next update.
+                ScriptRequest::SetLayout(name) => {
+                    if scripts.layouts().iter().any(|(n, _)| *n == name) {
+                        self.pending
+                            .push(crate::conn::Pending::Script(Call::SetLayout { name }));
+                        let _ = reply.send(json!({ "ok": true }));
+                        true
+                    } else {
+                        let _ = reply.send(json!({ "ok": false, "error": format!("unknown layout \"{name}\"") }));
+                        false
+                    }
                 }
                 ScriptRequest::Action { name, .. } if !scripts.actions().contains(&name) => {
                     let _ = reply.send(json!({ "ok": false, "error": format!("unknown action \"{name}\"") }));
@@ -261,11 +273,11 @@ impl Wm {
                     Err(e) => json!({ "ok": false, "error": e }),
                 }
             }
-            ScriptRequest::List | ScriptRequest::Disable(_) => json!({ "ok": true }),
+            ScriptRequest::List | ScriptRequest::Disable(_) | ScriptRequest::SetLayout(_) => json!({ "ok": true }),
         }
     }
 
-    fn run_outside(&mut self, actions: Vec<WmAction>) {
+    fn run_outside(&mut self, actions: Vec<Action>) {
         for action in actions {
             self.run_action(action);
         }

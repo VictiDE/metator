@@ -186,7 +186,7 @@ fn main() -> ExitCode {
         }
     };
 
-    // What metator draws: the scenes, the seam's settings and the theme.
+    // What metator draws: the scenes, the frames' settings and the theme.
     if let Some(root) = scene_root(&args) {
         options.chrome.stage = Some(metator::chrome::scaena(root));
     }

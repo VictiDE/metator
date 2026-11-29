@@ -46,7 +46,8 @@ metator/
       snap.rs          snap zones, the arrows between them, magnetic edges
     transition.rs      targets for a mode switch (later: for the overview)
     rules.rs           window rules: matching and merging
-    policy.rs          the settings victi-config has no schema for yet (the seam)
+    config.rs          what the parts take from `MetatorConfig`: layout parameters, snapping, named workspaces
+    policy.rs          rules, focus and pointer bindings from `MetatorConfig`
     bindings/
       mod.rs  keys.rs  actions.rs  pointer.rs     (later: gestures.rs)
     ipc/               the shell's socket: server, `metator msg`
@@ -90,7 +91,7 @@ metator/
 
 A layout holds the arrangement of the tiled windows of one workspace and turns it, with the usable area, into rectangles, plus a set of messages it understands (move column, consume into or expel from a column, resize column, swap, ratio, master count, rotate). Layouts know nothing about animation, focus history or floating windows: they return where things should be, and the compositor gets them there. `docs/layouts.md` says how to write one.
 
-Each workspace has its own layout, by name (`layout::Kind`): `columns`, `master-stack`, `monocle`, `grid`, `spiral`, `dwindle`. New workspaces get the default one (`columns`; the setting is in the seam, below), `set-layout NAME` gives the focused workspace (the focused window's, else the focused output's shown one) another, and `next-layout` / `previous-layout` go round the cycle (all six by default). A workspace that changes layout hands its tiled windows over in their order with the same active window (`layout::convert`). The layout it leaves is kept with the workspace (`Workspace::stash`, one per name, with its scroll offset), so going back to a layout finds what only that layout knew (columns and their widths, tabs, a ratio changed by hand) again, brought up to date with the windows that came and went meanwhile (`layout::reconcile`: the ones gone are removed, the new ones inserted after their neighbour in the order, the active window kept).
+Each workspace has its own layout, by name (`layout::Kind`): `columns`, `master-stack`, `monocle`, `grid`, `spiral`, `dwindle`. New workspaces get the default one (`[layout] default`, `columns`), `set-layout NAME` gives the focused workspace (the focused window's, else the focused output's shown one) another, and `next-layout` / `previous-layout` go round the cycle (`[layout] cycle`, all six by default). A workspace that changes layout hands its tiled windows over in their order with the same active window (`layout::convert`). The layout it leaves is kept with the workspace (`Workspace::stash`, one per name, with its scroll offset), so going back to a layout finds what only that layout knew (columns and their widths, tabs, a ratio changed by hand) again, brought up to date with the windows that came and went meanwhile (`layout::reconcile`: the ones gone are removed, the new ones inserted after their neighbour in the order, the active window kept).
 
 As built (`src/layout/mod.rs`), the trait is stateful, one instance per workspace:
 
@@ -132,10 +133,10 @@ The model keeps `hidden` and `raised` of each workspace's last arrangement: hidd
 
 Scrolling columns is the first (and the default). The strip is wider than the screen; `arrange` also returns the scroll offset, which the workspace keeps and passes back, so the view moves only as far as needed to show the active column whole. There is no strip node in the protocol, so the scroll reaches the compositor as new position targets for the windows. Columns have a width that follows `default_width` until a column is resized; windows in a column share its height.
 
-- **Centring.** `[columns] centre` (seam): `never` (default) scrolls as little as possible; `always` keeps the active column in the middle, also at the strip's ends (niri's "always"); `on-overflow` centres it only when it would not be shown whole, as near the middle as the strip allows. `centre-column` centres the active column once.
+- **Centring.** `[columns] centre`: `never` (default) scrolls as little as possible; `always` keeps the active column in the middle, also at the strip's ends (niri's "always"); `on-overflow` centres it only when it would not be shown whole, as near the middle as the strip allows. `centre-column` centres the active column once.
 - **Preset widths.** `cycle-column-width` / `-back` step the active column through `[columns] presets` (a third, a half, two thirds, the full width); past the last it starts again.
 - **Consume and expel.** `consume-into-column-left` / `-right` put the focused window at the bottom of the neighbouring column, `expel-from-column` takes it out into a new column on the right (these were there).
-- **Tabbed columns.** `toggle-tabbed-column` makes the active column's windows tabs: each as large as the column, only the active one shown (the others are `Arrangement::hidden`), focus up and down from tab to tab. The shown window's frame gets a title bar (as `tiled = "title"`, whatever `[frames] tiled` says) naming every tab (`Layout::tabs`; facts `frame.tabs`, `frame.tab_sel`, `frame.tab.N`), and a press on a tab (the scene's `wm_tab(N)`) shows and focuses that window. The frame scene that draws tabs is proposed in `scenes-proposed/wm/frame/frame.scn`; the tab facts are only sent to a frame scene that declares `frame.tabs` (`Stage::declares`, `chrome::Can`), so victi-shell's current scene shows a tabbed column's window with an ordinary title bar.
+- **Tabbed columns.** `toggle-tabbed-column` makes the active column's windows tabs: each as large as the column, only the active one shown (the others are `Arrangement::hidden`), focus up and down from tab to tab. The shown window's frame gets a title bar (as `tiled = "title"`, whatever `[frames] tiled` says) naming every tab (`Layout::tabs`; facts `frame.tabs`, `frame.tab_sel`, `frame.tab.N`), and a press on a tab (the scene's `wm_tab(N)`) shows and focuses that window. victi-shell's `wm/frame/frame.scn` draws the tabs; the tab facts are only sent to a frame scene that declares `frame.tabs` (`Stage::declares`, `chrome::Can`), so a frame scene without them shows a tabbed column's window with an ordinary title bar.
 - **Whole columns elsewhere.** `move-column-to-workspace-up` / `-down` and `move-column-to-output-left` / `-right` move the focused window's column (`Layout::group`) next to the active column there, in order, tabbed if it was; the view and focus follow. In the list layouts the group is the window alone.
 - **Touchpad scrolling.** Not built: the window manager gets no gestures. `limen_window_management_v1` has key and pointer bindings but no swipe events, and limen-protocols lists "touchpad gestures (swipe, pinch)" with direct mode for them as deferred (`docs/window-management.md`). Needed: a gesture binding on `limen_seat_v1` (`get_gesture_binding(kind: swipe, fingers: 3, modifiers)`) with `begin`, `update(dx, dy)` and `end(cancelled)` events, delivered while the binding holds the gesture (the client under the pointer gets nothing); the strip would follow `update` with every window's node in direct mode (or, better, one direct offset for a group of nodes, which the protocol does not have either) and settle on a column with the release velocity at `end`.
 
@@ -158,11 +159,11 @@ New windows always get a slot in the layout, also in stacking mode, so they have
 
 What stacking mode (and floating windows) do beyond a place and a size (`stack/snap.rs`, `model/stacking.rs`, `model/grab.rs`):
 
-- **Snapping.** A free window dragged so the pointer comes within 8 px of its output's left or right edge takes that half of the usable area, in the top or bottom quarter of the edge's height a quarter (a corner), at the top edge (or within 8 px of the usable area's top, below a bar) the whole of it: maximized. While the pointer is in a zone the drop hint shows it (`Grab::snap`, `Grab::preview`; the hint scene draws the whole zone, lighter where it knows `hint.area`, proposed in `scenes-proposed/wm/hint/hint.scn`). A snapped window keeps the rectangle it had (`Window::snapped`); dragged away it takes that size back under the pointer, as a maximized one does. When its output's usable area changes it takes its zone of the new one.
+- **Snapping.** A free window dragged so the pointer comes within 8 px of its output's left or right edge takes that half of the usable area, in the top or bottom quarter of the edge's height a quarter (a corner), at the top edge (or within 8 px of the usable area's top, below a bar) the whole of it: maximized. While the pointer is in a zone the drop hint shows it (`Grab::snap`, `Grab::preview`; the hint scene draws the whole zone, lighter where it knows `hint.area`: victi-shell's `wm/hint/hint.scn`). A snapped window keeps the rectangle it had (`Window::snapped`); dragged away it takes that size back under the pointer, as a maximized one does. When its output's usable area changes it takes its zone of the new one.
 - **The keyboard.** `snap-left`, `snap-right`, `snap-up`, `snap-down` (built-in Super+Alt+arrows; victi-config binds Super+arrows to focus) go between the zones as Windows does: left or right halves, up from a half to its top quarter and from nothing to maximized, down from a top quarter to the half and from maximized back, the arrow away from the side it is on back to the rectangle it had (`snap::keyboard`).
 - **Magnetic edges.** While a free window is moved, an edge within 12 px of the usable area's edge, or of another shown free window's edge beside it, sticks to it (`snap::magnet_move`; the direct position and the landing place both); while it is resized, the dragged edges do (`snap::magnet_resize`). Not while a snap zone is shown.
 - **Cascade.** A new free window is placed by `stack/place.rs`: the first centred, each further one 32 px down and right of a taken corner (there before; tested in `tests/model/stacking.rs`).
-- **Remembered sizes and places.** When a free window with an app id closes (not a dialog, not maximized or fullscreen; a snapped one as it was before), its size and its place from the usable area's corner are kept by app id (`Model::remembered`); the next window of that app opens there, kept inside the usable area, unless a rule says where. With a state file (`METATOR_STATE_FILE`, or `Options::state_file`; the seam's `state_file`) they are read at start and written after an update that changed them (`state_file.rs`, JSON, written through a temporary file).
+- **Remembered sizes and places.** When a free window with an app id closes (not a dialog, not maximized or fullscreen; a snapped one as it was before), its size and its place from the usable area's corner are kept by app id (`Model::remembered`); the next window of that app opens there, kept inside the usable area, unless a rule says where. With a state file (`[stacking] state_file`, else `METATOR_STATE_FILE`) they are read at start and written after an update that changed them (`state_file.rs`, JSON, written through a temporary file).
 - **Keeping windows on screen.** When an output's usable area changes (a resolution, a bar), free windows no longer wholly on it are moved back onto it, and shrunk if larger; windows of an output that goes away were already carried over and kept inside (see Outputs).
 - **On top.** `toggle-always-on-top` (and the window menu's "Always on top"): the window is stacked above every other window, fullscreen ones excepted (and its dialogs above it).
 - **On all workspaces.** `toggle-on-all-workspaces` (the menu's "On all workspaces"): the window goes along to whichever workspace of its output is shown (`Model::carry_sticky`, at the start of every `targets`); such a window is free (it is taken out of the tiled layout in tiling mode). Tiling it again ends it.
@@ -232,7 +233,7 @@ focus = true                     # take focus when it opens
 opacity = 0.95                   # 0 to 1
 ```
 
-Four rule keys are metator's before victi-config has them (the seam, below; `rules::Rule` has them, `policy.rs` leaves them unset until victi-config reads them):
+Four more rule keys (`rules::Rule` has them, `policy.rs` takes them from victi-config's `Rule`):
 
 ```toml
 layout = "monocle"               # the layout of the workspace it opens on, when it is the first window there
@@ -247,63 +248,20 @@ Rules apply once, when a window opens, with the app id and title it has then (li
 
 `toggle-maximize`, `toggle-fullscreen`, `move-window-to-output-left`, `move-window-to-output-right` and `focus-workspace` are bindable actions of `metator.toml` like the others (`focus-workspace` takes `workspace = N`, from 1, as `spawn` takes `command`), and run from the shell's socket too. Default chords: `Super+M` maximize, `Super+Shift+F` fullscreen, `Super+Ctrl+Shift+Left|Right` move the window to the output on that side (beside `Super+Ctrl+Left|Right`, which focus it), `Super+1` to `Super+9` show workspace 1 to 9.
 
-## Settings victi-config does not have yet
+## Layouts, stacking, named workspaces and their actions
 
-victi-config's schema for `metator.toml` refuses keys it does not know (`deny_unknown_fields`), so a setting metator has before victi-config has it cannot be read from the file. Such settings live in `policy::Seam`: Rust values with built-in defaults, used as if they had been read. When victi-config takes them, `Seam` is filled from `MetatorConfig` like `Policy` is and nothing else changes. The TOML they are meant to have:
+These are tables and actions of `metator.toml` like the rest, defined by victi-config (its `docs/architecture.md`, "Layouts, stacking and named workspaces in `metator.toml`", has the schema, the ranges and the defaults; `victi-config defaults metator` prints the commented file). `config.rs` turns them into what the model takes (`layout_params`, `layouts`, `snap_settings`, `named_workspaces`, `state_file`), at start and again whenever the watcher delivers a changed file:
 
-```toml
-[layout]
-default = "columns"              # the layout new workspaces get
-cycle = ["columns", "master-stack", "monocle", "grid", "spiral", "dwindle"]   # next-layout / previous-layout
+| Setting | Taken by | A live change |
+|---|---|---|
+| `[columns]`, `[layout.master_stack]`, `[layout.spiral]` | `LayoutParams` of the model (`Input::Params`) | every workspace's layout takes the new parameters |
+| `[layout] default`, `cycle` | `Model::set_layouts` | the empty workspace at the end of each output takes the new default; workspaces that exist keep their layout |
+| `[stacking] snap`, `snap_edge`, `snap_corner`, `magnet`, `remember` | `Model::set_snap`, `set_remember` | applies to the next drag |
+| `[stacking] state_file` | `Wm::state_file` (else `METATOR_STATE_FILE`) | the new file is read when it exists and written from the next change; none stops writing |
+| `[[workspaces]]` | `Model::set_named_workspaces` | new names are made; a workspace whose name went from the file is an ordinary one again (and goes when empty) |
+| `[[rules]]` `layout`, `always_on_top`, `all_workspaces`, `snap` | `rules::Rule` (`policy.rs`) | applies to the windows that open after |
 
-[layout.master_stack]
-ratio = 0.55                     # 0.1 to 0.9
-masters = 1
-orientation = "left"             # "left" | "top" | "right" | "bottom"
-
-[layout.spiral]                  # spiral and dwindle
-ratio = 0.5                      # 0.1 to 0.9
-
-[stacking]
-snap = true                      # snapping by dragging against an output's edge
-snap_edge = 8                    # how near the edge the pointer must be, px
-snap_corner = 0.25               # the part of a side edge's height that makes a quarter
-magnet = 12                      # magnetic edges, px; 0: off
-remember = true                  # sizes and places per app id
-state_file = "~/.local/state/victi/metator-windows.json"   # optional; none by default
-
-[[workspaces]]                   # named workspaces, at the top of their output, kept when empty
-name = "web"
-output = "DP-1"                  # optional: the first output
-layout = "monocle"               # optional: the default layout
-
-[columns]                        # beside victi-config's default_width, gap, outer_gap
-centre = "never"                 # "never" | "always" | "on-overflow"
-presets = [0.33333, 0.5, 0.66667, 1.0]   # cycle-column-width, 0.1 to 1, at most 8
-```
-
-metator's own actions (`bindings::actions::Own`) have no name in victi-config's `Action` either, so `[[bindings]]` cannot bind them; they run from the shell's socket by name (`docs/ipc.md`) and have built-in chords, each registered only when the configured `[[bindings]]` do not use its chord (`KeyBindings::effective`). With victi-config's `Action` extended they become ordinary `[[bindings]]` entries:
-
-| Action | Built-in chord |
-|---|---|
-| `next-layout`, `previous-layout` | Super+Shift+Space, Super+Ctrl+Space |
-| `set-layout NAME` | none (`[[bindings]] action = "set-layout"`, `layout = "grid"`) |
-| `swap-up`, `swap-down` | Super+Shift+Up, Super+Shift+Down (left and right are `move-column-left` / `-right`, Super+Shift+Left / Right, which swap in the list layouts) |
-| `swap-left`, `swap-right` | none |
-| `increase-masters`, `decrease-masters` | Super+I, Super+Shift+I |
-| `rotate-layout` | Super+O |
-| `cycle-column-width`, `cycle-column-width-back` | Super+R, Super+Shift+R |
-| `toggle-tabbed-column` | Super+W |
-| `centre-column` | Super+C |
-| `move-column-to-workspace-up`, `-down` | Super+Ctrl+Page_Up, Super+Ctrl+Page_Down |
-| `move-column-to-output-left`, `-right` | none |
-| `snap-left`, `snap-right`, `snap-up`, `snap-down` | Super+Alt+Left, Right, Up, Down |
-| `toggle-always-on-top` | Super+Shift+T |
-| `toggle-on-all-workspaces` | Super+Shift+A |
-| `move-workspace-to-output-left`, `-right` | Super+Alt+Shift+Left, Super+Alt+Shift+Right |
-| `focus-workspace-previous` | Super+grave |
-| `move-to-scratchpad`, `toggle-scratchpad` | Super+Shift+minus, Super+S |
-| `focus-workspace NAME` | none (victi-config's `focus-workspace` takes a number; `workspace = "web"` would be the extension) |
+The actions are `victi_config::Action` variants: `bindings::actions::dispatch` maps each to a model command, a program, one of the chrome's (switcher, overview) or a workspace by name, and `bindings::actions::parse` gives the same names to the shell's socket (`docs/ipc.md`). Their default chords are victi-config's (`Super+Shift+Space` and `Super+Ctrl+Space` for `next-layout` and `previous-layout`, `Super+Shift+Up` and `Down` for `swap-up` and `-down` since left and right are `move-column-left` and `-right`, `Super+I`, `Super+Shift+I`, `Super+O`, `Super+R`, `Super+Shift+R`, `Super+W`, `Super+C`, `Super+Ctrl+Page_Up` and `Page_Down`, `Super+Alt` and an arrow for the four snaps, `Super+Shift+T`, `Super+Shift+A`, `Super+Alt+Shift+Left` and `Right`, `Super+grave`, `Super+Shift+minus`, `Super+S`); `swap-left`, `swap-right`, `move-column-to-output-left` and `-right` have none, and `set-layout` takes `layout = "grid"` and `focus-workspace` a number or `workspace = "web"`. A `[[bindings]]` list in the file replaces all of them, as it replaces the others; metator adds no chord of its own.
 
 ## Starting programs
 
@@ -327,7 +285,7 @@ A started `metator msg` finds metator's socket from `WAYLAND_DISPLAY`, as the sh
 
 Workspaces are dynamic per output (above, "The model"). Besides:
 
-- **Named workspaces** (`[[workspaces]]` in the seam, below): made when their output appears (by connector name, the first output without one), at the top of it in the order named, with their own layout if given. They stay when empty; the empty one at the end is never a named one. A named workspace goes with its output's windows when the output goes and comes back with them. `focus-workspace NAME` (a word that is not a number) shows it wherever it is; the shell sees `name`.
+- **Named workspaces** (`[[workspaces]]`, below): made when their output appears (by connector name, the first output without one), at the top of it in the order named, with their own layout if given. They stay when empty; the empty one at the end is never a named one. A named workspace goes with its output's windows when the output goes and comes back with them. `focus-workspace NAME` (a word that is not a number) shows it wherever it is; the shell sees `name`.
 - **Moving a workspace to another output**: `move-workspace-to-output-left` / `-right` take the focused output's shown workspace (not the empty one at the end) to the output on that side, before its empty one, and show it there; free geometry moves along, focus stays on its window.
 - **Back and forth**: each output remembers the workspace it showed before the one it shows (`Output::previous`, noted at every update); `focus-workspace-previous` (Super+grave) shows that one, so pressing it again comes back.
 
@@ -389,7 +347,7 @@ They are `limen_shell_surface_v1`s; metator places their nodes (no motion), give
 - **Dragging a window to another workspace.** A window pressed and dragged more than 8 px follows the pointer (its node moves with its cell's offset, drawn above the other windows); over a workspace of the strip that pill lights (`ws.drop`), and let go there the window moves to that workspace (`Command::MoveWindowTo`, without following it: the overview stays on its workspace and lays out again). Let go anywhere else it goes back to its cell.
 - **Typing to filter.** Text typed on the overlay (from xkbcommon, with the keymap limen sends on metator's own `wl_keyboard`: `chrome/text.rs`) filters the grid to the windows whose title or app id has it, ignoring case (`overview::matches`); the others are hidden while it lasts. Backspace takes a character back; Escape clears the filter first and leaves only when there is none; while something is typed, digits and Space are text, not workspaces and picks. The scene shows the filter (`ov.filter`, `ov.filtering`).
 - **Closing from the overview.** A middle click on a window, or Delete for the selected one, asks it to close; the grid closes the gap when it goes.
-- The overview's new facts (`ov.filter`, `ov.filtering`, `ws.drop`, `ws.K.name`, `ws.K.named`) are only sent to an overview scene that declares them (`chrome::Can`); the scene that has them is proposed in `scenes-proposed/wm/overview/overview.scn`, with a workspace's name in its pill instead of its number.
+- The overview's new facts (`ov.filter`, `ov.filtering`, `ws.drop`, `ws.K.name`, `ws.K.named`) are only sent to an overview scene that declares them (`chrome::Can`); victi-shell's `wm/overview/overview.scn` has them, with a workspace's name in its pill instead of its number.
 - **What is above the overview.** The overview is the whole output: while it is open the output's top-layer surfaces (the bar) are hidden, as under a fullscreen window (`Targets::cover`, `limen_layer_v1.hide`; the protocol has no request to stack a layer below a shell surface, so hiding is what it offers), and the grid uses the output's whole geometry. Overlay-layer surfaces (notifications) stay above it: they are short-lived and may matter now. Leaving shows exactly what the overview hid (a bar hidden for a fullscreen window stays hidden). The bar goes in the update that opens the overview and comes back in the one that leaves it, at once with or without reduced motion: limen cannot fade a layer surface.
 - **Drop hint**: while a tiled window is dragged, a glass bar where the layout would put it, on an output-sized shell surface stacked just below the dragged window; it springs from place to place in the scene (at once with reduced motion) and fades out on release.
 
@@ -442,7 +400,7 @@ The bar needs the list of workspaces (with their layouts and names), the focused
 - `tests/compositor/frames.rs` runs metator with a scene runtime that draws nothing (it commits the surfaces itself) against the fake, which then also serves `wl_compositor`, decorations, shell surfaces and views and posts `no_commit` for a `sync_next_commit` without a commit before `update_finish`: decoration mode, decoration offset, the redraw in step, the clip, a frame's requests (maximize, close, minimize), frames going with their windows, the switcher's and the overview's shell surfaces, the switcher's thumbnails, focus and scales. `tests/compositor/main.rs` also checks the tags metator keeps with windows and a restart that puts windows back by them. And what the first full session showed wrong: a new window whose frame's first picture is late stays hidden until it is drawn (never hidden when it is in time); a frame or the overview's backdrop whose scene stops is made again (the frame in step, its old decoration until then, a pause after a second failure); the overview hides the bar and not the notifications, and leaves a bar hidden for a fullscreen window hidden; a tiled window smaller than its slot is centred and one larger is clipped, with the frame round what shows; a window that draws its own decorations gets the tiled border; the switcher's icons (pictures written as a PNG, names, the letter); the bell flashing the frame; a modal dialog keeping the focus.
 - `tests/e2e` runs metator against the real headless limen with stub clients, driven through limen's debug socket: the shell's state and events, a rule-floated window, a tiled window dragged to another column, a free window moved and resized with Super + drag, fullscreen hiding the bar, maximize, a program spawned from the shell's socket that opens its window on the client socket and gets none of metator's variables. It takes `VICTI_LIMEN` and `VICTI_STUB_CLIENT` from the environment and skips (with the reason printed) without them. `tests/e2e/frames.rs` also needs `VICTI_SCENES` (a victi-shell checkout) and draws the real scenes: pictures of two framed windows (focused and not) tiled and stacked, a resize during which every state read from limen has the frame at its window's size, a drag on the title bar (through limen's pointer operation, landing exactly as far as the pointer went), the resize cursor on a frame edge, a resize from the left edge, a double click that maximizes, the window menu as a popup of the frame (Escape closes it, a click on the desktop dismisses it), Alt+Tab with a live thumbnail per row, the overview and a pick, the close button. `VICTI_SCENARIO_GPU=hardware` runs it on the GPU, with limen's explicit sync on; the default is lavapipe, where a frame redraw sometimes takes longer than metator's wait under the test's load (see "What it costs"), so the resize check there only allows frames out of step after a redraw metator logged as late. `tests/e2e/outputs.rs` runs limen with several headless outputs (`--outputs`, two and three of different sizes and scales) and plugs them in and out through the debug socket (`output-add`, `output-remove`): workspaces per output, focus and windows moved between outputs, fullscreen on its own output, an unplugged monitor's windows moved over and back (by connector name, and by identity on another connector, not to another monitor on the old one), windows dragged across outputs in tiling and stacking mode; `frames.rs` has frames on two outputs (one at scale 1.5) and the switcher and the overview on the focused one. `tests/e2e/polish.rs`: every frame limen draws while three windows open (`record-frames`) has the window with its frame (it failed on lavapipe before the hold: 1 or 2 frames each run); the first frame's scene and the overview's first backdrop broken on purpose (`METATOR_TEST_BREAK`) come back; the overview hides a top layer and not an overlay one, and gives the bar back.
 - `tests/compositor/wm2.rs`: layouts from the socket and a binding with the shell's view of them, a window snapped by a drag and back by the keyboard with its place written to a state file and read by the next metator, named workspaces with back and forth and a workspace moved to another output; `frames.rs` a tabbed column's frame (tab facts, a press on a tab) and the framed window's box and content on the socket.
-- `tests/e2e/wm2.rs` (real limen, real scenes): every layout with 1, 3 and 6 windows (pictures, nothing overlapping or off the screen) and a drag in a grid, the socket's windows matching what limen draws; a tabbed column and a press on its tab; snapping by dragging to the left edge and the top edge with the preview on screen, the keyboard's quarter and back, a window kept on top; the overview: a window dragged onto the strip, typing to filter (xkbcommon with limen's keymap), Escape, a middle click that closes. With `VICTI_SCENES` pointing at victi-shell with `scenes-proposed/` laid over it the tabs, the lighter snap preview and the overview's filter and drop target are drawn; with victi-shell alone the same tests pass without them.
+- `tests/e2e/wm2.rs` (real limen, real scenes): every layout with 1, 3 and 6 windows (pictures, nothing overlapping or off the screen) and a drag in a grid, the socket's windows matching what limen draws; a tabbed column and a press on its tab; snapping by dragging to the left edge and the top edge with the preview on screen, the keyboard's quarter and back, a window kept on top; the overview: a window dragged onto the strip, typing to filter (xkbcommon with limen's keymap), Escape, a middle click that closes. With `VICTI_SCENES` pointing at victi-shell the tabs, the lighter snap preview and the overview's filter and drop target are drawn.
 - Wider scenarios run against headless `limen` in `limen/tests` and `victi-session/tests`.
 
 ## First milestone
@@ -468,5 +426,4 @@ The protocol revision of 2026-11-29 added what metator asked for; metator receiv
 - A restarted metator places windows by their current node position, which with frames is the content's: a framed window then moves by its insets once.
 - A restarted metator learns where nodes are, the stacking order, the focused window and each window's workspace (its tag), but not the rest of the previous arrangement (column order, free geometry): windows go into columns in the order they are announced, which is their stacking order. The tag could carry more of it.
 - Rules apply once, at open; rules that follow a later title change (a browser tab) would need a policy for windows already placed.
-- Settings victi-config does not have yet live in `policy::Seam` with their defaults (see that section); the actions there have built-in chords only.
 - Touchpad scrolling of the strip and window swallowing wait for the protocol (gesture bindings; a window's process id).

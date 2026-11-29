@@ -33,7 +33,7 @@ use std::time::{Duration, Instant};
 use mlua::{Function, Lua, LuaOptions, MultiValue, StdLib, Table, Value as LuaValue, VmState};
 use serde_json::Value;
 
-use crate::bindings::actions::{self, WmAction};
+use crate::bindings::actions;
 use crate::geom::{Point, Size};
 use crate::layout::Kind;
 use crate::model::{ScriptCommand, Target, WindowId, WorkspaceId};
@@ -199,9 +199,11 @@ pub(crate) struct RuleDef {
 }
 
 /// What a key binding of a script runs.
-pub(crate) enum Bound {
+pub(crate) enum Bind {
     Function(Function),
-    Action(WmAction),
+    /// An action by its name (a built-in one, a script's, `set-layout` of
+    /// a scripted layout).
+    Run(crate::bindings::Bound),
 }
 
 pub(crate) struct Timer {
@@ -217,7 +219,7 @@ pub(crate) struct Registry {
     pub layouts: Vec<(String, LayoutDef)>,
     pub hooks: Vec<(&'static str, Function)>,
     pub rules: Vec<RuleDef>,
-    pub binds: Vec<(victi_config::Chord, Bound)>,
+    pub binds: Vec<(victi_config::Chord, Bind)>,
     pub actions: Vec<(String, Function)>,
     pub timers: Vec<Timer>,
     next_timer: u32,
@@ -630,10 +632,10 @@ fn install(lua: &Lua, name: &str, store: Option<&Value>) -> mlua::Result<()> {
         lua.create_function(|lua, (chord, what, args): (String, LuaValue, mlua::Variadic<String>)| {
             let chord = victi_config::Chord::from_str(&chord).map_err(|e| rt(format!("chord \"{chord}\": {e}")))?;
             let bound = match what {
-                LuaValue::Function(f) => Bound::Function(f),
+                LuaValue::Function(f) => Bind::Function(f),
                 LuaValue::String(s) => {
                     let name = s.to_string_lossy();
-                    Bound::Action(actions::parse(&name, &args).map_err(rt)?)
+                    Bind::Run(super::parse_action(&name, &args).map_err(rt)?)
                 }
                 other => {
                     return Err(rt(format!(
@@ -888,26 +890,15 @@ fn install(lua: &Lua, name: &str, store: Option<&Value>) -> mlua::Result<()> {
                 }
             }
             let action = actions::parse("spawn", &words).map_err(rt)?;
-            order(lua, Order::Action(action))
+            order(lua, Order::Run(crate::bindings::Bound::Action(action)))
         })?,
     )?;
     m.set(
         "run",
         lua.create_function(|lua, (name, args): (String, mlua::Variadic<String>)| {
-            let action = actions::parse(&name, &args)
-                .or_else(|e| {
-                    if valid_name(&name) && e.starts_with("unknown action") {
-                        // Another script's action, looked up when it runs.
-                        Ok(WmAction::Script(super::Call::Action {
-                            name: name.clone(),
-                            args: args.to_vec(),
-                        }))
-                    } else {
-                        Err(e)
-                    }
-                })
-                .map_err(rt)?;
-            order(lua, Order::Action(action))
+            // A script's action is looked up when it runs.
+            let action = super::parse_action(&name, &args).map_err(rt)?;
+            order(lua, Order::Run(action))
         })?,
     )?;
 

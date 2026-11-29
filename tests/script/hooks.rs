@@ -7,13 +7,14 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use metator::bindings::actions::{Own, WmAction};
+use metator::bindings::Bound;
 use metator::geom::IRect;
 use metator::layout::Kind;
 use metator::model::{Command, Input, Model, WindowInfo};
 use metator::rules::{Pattern, Rule};
 use metator::script::events::digest;
 use metator::script::{Call, Scripts, run};
+use victi_config::{Action, LayoutKind};
 
 use super::{model, scripts, settings, w};
 
@@ -30,7 +31,7 @@ fn open(model: &mut Model, n: u64, app_id: &str, title: &str) {
 }
 
 /// Applies inputs as an update does, then the hooks.
-fn update(model: &mut Model, scripts: &Scripts, inputs: impl FnOnce(&mut Model)) -> Vec<WmAction> {
+fn update(model: &mut Model, scripts: &Scripts, inputs: impl FnOnce(&mut Model)) -> Vec<Action> {
     let before = digest(model);
     inputs(model);
     run::hooks(model, scripts, &before)
@@ -275,9 +276,9 @@ metator.bind("Super+J", function() metator.run("everything-floats") end)
     .unwrap();
     assert_eq!(
         outside,
-        [WmAction::Config(victi_config::Action::Spawn {
+        [Action::Spawn {
             command: vec!["foot".into(), "-e".into(), "top".into()],
-        })]
+        }]
     );
 
     let bindings = s.bindings();
@@ -289,16 +290,18 @@ metator.bind("Super+J", function() metator.run("everything-floats") end)
     };
     assert_eq!(
         chord("Super+H"),
-        Some(WmAction::Own(Own::SetLayout(Kind::Monocle))),
+        Some(Bound::Action(Action::SetLayout {
+            layout: LayoutKind::Monocle
+        })),
         "an action's name binds that action"
     );
-    let Some(WmAction::Script(call)) = chord("Super+G") else {
+    let Some(Bound::Script(call)) = chord("Super+G") else {
         panic!("{bindings:?}");
     };
     run::call(&mut m, &s, &call).unwrap();
     assert_eq!(m.outputs()[0].workspaces[0].layout().name(), "grid");
     // A binding that runs a script action.
-    let Some(WmAction::Script(call)) = chord("Super+J") else {
+    let Some(Bound::Script(call)) = chord("Super+J") else {
         panic!("{bindings:?}");
     };
     run::call(&mut m, &s, &call).unwrap();

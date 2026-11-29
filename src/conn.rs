@@ -77,9 +77,6 @@ pub struct Options {
     /// Frames, the switcher and the overview (`crate::chrome`); nothing is
     /// drawn without a scene runtime.
     pub chrome: ChromeOptions,
-    /// The settings victi-config has no schema for yet (`policy::Seam`):
-    /// their built-in defaults unless set here.
-    pub seam: crate::policy::Seam,
     /// The user's scripts (`crate::script`): where they are and how they
     /// run. Without a folder, none (but those of `script_texts`).
     pub scripts: crate::script::Settings,
@@ -97,7 +94,6 @@ impl Options {
             spawn: Box::new(actions::spawn),
             ipc_socket: None,
             chrome: ChromeOptions::default(),
-            seam: crate::policy::Seam::default(),
             scripts: crate::script::Settings::default(),
             script_texts: Vec::new(),
         }
@@ -143,7 +139,9 @@ impl std::error::Error for Error {}
 #[derive(Debug, Clone)]
 pub enum Pending {
     Input(Input),
-    Action(actions::WmAction),
+    Action(victi_config::Action),
+    /// A script's binding or action (`crate::script`).
+    Script(crate::script::Call),
 }
 
 /// The window manager's state on one connection.
@@ -184,21 +182,17 @@ impl Wm {
         config: MetatorConfig,
         spawn: Spawner,
         chrome: Chrome,
-        seam: crate::policy::Seam,
         scripts: (crate::script::Settings, Vec<(String, String)>),
         wire: impl FnOnce(&mut Model) -> io::Result<Wire>,
     ) -> io::Result<Wm> {
-        let mut model = Model::new(config::start_mode(&config), config::layout_params(&config.columns));
-        model.set_layouts(seam.default_layout, &seam.layout_cycle);
-        model.set_snap(seam.snap);
-        model.set_named_workspaces(seam.workspaces.clone());
-        model.set_remember(seam.remember_geometry);
-        // The seam's file, else the one the environment names.
-        let state_file = seam.state_file.clone().or_else(|| {
-            std::env::var_os("METATOR_STATE_FILE")
-                .filter(|p| !p.is_empty())
-                .map(PathBuf::from)
-        });
+        let mut model = Model::new(config::start_mode(&config), config::layout_params(&config));
+        let (default_layout, cycle) = config::layouts(&config);
+        model.set_layouts(default_layout, &cycle);
+        model.set_snap(config::snap_settings(&config.stacking));
+        model.set_named_workspaces(config::named_workspaces(&config.workspaces));
+        model.set_remember(config.stacking.remember);
+        // `[stacking] state_file`, else the one the environment names.
+        let state_file = config::state_file(&config.stacking);
         if let Some(path) = &state_file {
             model.set_remembered(crate::state_file::load(path));
             tracing::info!("sizes and places of free windows kept in {}", path.display());
@@ -221,7 +215,7 @@ impl Wm {
             manager,
             mirror: Mirror::default(),
             model,
-            bindings: KeyBindings::with_own(config.bindings.clone(), seam.chords()),
+            bindings: KeyBindings::new(config.bindings.clone()),
             pending: Vec::new(),
             wire,
             chrome,
@@ -292,6 +286,7 @@ impl Wm {
                     }
                 }
                 Pending::Action(action) => self.run_action(action),
+                Pending::Script(call) => self.scripts_call(&call),
             }
         }
         // The scripts' hooks for what this update changed; their bindings.
@@ -324,7 +319,7 @@ impl Wm {
     }
 
     /// Runs an action (a binding's, the socket's, a script's).
-    pub(crate) fn run_action(&mut self, action: actions::WmAction) {
+    pub(crate) fn run_action(&mut self, action: victi_config::Action) {
         match actions::dispatch(&action) {
             actions::Dispatch::Model(command) => self.model.apply(Input::Command(command)),
             actions::Dispatch::Spawn(command) => (self.spawn)(&command),
@@ -338,7 +333,6 @@ impl Wm {
                     })),
                 None => tracing::info!("focus-workspace {name}: no workspace of that name"),
             },
-            actions::Dispatch::Script(call) => self.scripts_call(&call),
         }
     }
 
@@ -359,8 +353,33 @@ impl Wm {
     }
 
     fn apply_config(&mut self, config: MetatorConfig, qh: &QueueHandle<Wm>) {
-        if config.columns != self.config.columns {
-            self.model.apply(Input::Params(config::layout_params(&config.columns)));
+        if config.columns != self.config.columns || config.layout != self.config.layout {
+            self.model.apply(Input::Params(config::layout_params(&config)));
+        }
+        if config.layout.default != self.config.layout.default || config.layout.cycle != self.config.layout.cycle {
+            let (default_layout, cycle) = config::layouts(&config);
+            self.model.set_layouts(default_layout, &cycle);
+        }
+        if config.stacking != self.config.stacking {
+            self.model.set_snap(config::snap_settings(&config.stacking));
+            self.model.set_remember(config.stacking.remember);
+            let file = config::state_file(&config.stacking);
+            if file != self.state_file.as_ref().map(|(path, _)| path.clone()) {
+                if let Some(path) = &file {
+                    // What is there is what to remember; what is not is
+                    // written to it with the next change.
+                    let kept = crate::state_file::load(path);
+                    if !kept.is_empty() {
+                        self.model.set_remembered(kept);
+                    }
+                    tracing::info!("sizes and places of free windows kept in {}", path.display());
+                }
+                self.state_file = file.map(|path| (path, (0, 0)));
+            }
+        }
+        if config.workspaces != self.config.workspaces {
+            self.model
+                .set_named_workspaces(config::named_workspaces(&config.workspaces));
         }
         if config.bindings != self.config.bindings {
             let seats = self.mirror.seats.iter().map(|(&id, seat)| (id, &seat.proxy));
@@ -619,15 +638,9 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
     };
     let chrome = Chrome::new(&globals, &qh, &conn, options.chrome);
     let scripts = (options.scripts, options.script_texts);
-    let mut wm = Wm::new(
-        manager,
-        options.config,
-        options.spawn,
-        chrome,
-        options.seam,
-        scripts,
-        |model| Wire::new(globals, wire_options, model),
-    )
+    let mut wm = Wm::new(manager, options.config, options.spawn, chrome, scripts, |model| {
+        Wire::new(globals, wire_options, model)
+    })
     .map_err(Error::Io)?;
     wm.chrome_start_watchers();
     if let Some(scripts) = wm.model.scripts().cloned() {

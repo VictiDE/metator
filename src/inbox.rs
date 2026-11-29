@@ -8,13 +8,11 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use crate::bindings::actions::WmAction;
-
 /// One message for the main loop.
 #[derive(Debug, Clone)]
 pub enum Inbound {
     /// Run an action (from the IPC).
-    Action(WmAction),
+    Action(victi_config::Action),
     /// An IPC request that names an output (by its connector name).
     OnOutput(OutputRequest),
     /// For what metator draws: its settings and theme changed, or one of
@@ -37,6 +35,8 @@ pub enum ScriptRequest {
     Disable(String),
     Enable(String),
     Eval(String),
+    /// `action set-layout NAME` for a scripted layout.
+    SetLayout(String),
     /// `action NAME ARGS...` for a name no built-in action has.
     Action {
         name: String,

@@ -8,8 +8,11 @@
 //! keep answering each other cannot hold an update.
 
 use serde_json::Value;
+use victi_config::Action;
 
-use crate::bindings::actions::{self, Dispatch, WmAction};
+use crate::bindings::Bound;
+use crate::bindings::actions::{self, Dispatch};
+use crate::layout::Kind;
 use crate::model::{Command, Input, Model};
 
 use super::events::{self, Digest};
@@ -21,22 +24,27 @@ pub const ROUNDS: usize = 4;
 const DEPTH: usize = 4;
 
 /// Applies what a script asked for; returns what only the connection runs.
-pub fn apply(model: &mut Model, scripts: &Scripts, orders: Vec<Order>) -> Vec<WmAction> {
+pub fn apply(model: &mut Model, scripts: &Scripts, orders: Vec<Order>) -> Vec<Action> {
     let mut outside = Vec::new();
     apply_at(model, scripts, orders, 0, &mut outside);
     outside
 }
 
-fn apply_at(model: &mut Model, scripts: &Scripts, orders: Vec<Order>, depth: usize, outside: &mut Vec<WmAction>) {
+fn apply_at(model: &mut Model, scripts: &Scripts, orders: Vec<Order>, depth: usize, outside: &mut Vec<Action>) {
     for order in orders {
         match order {
             Order::Model(command) => model.script_command(command),
-            Order::Action(action) => action_at(model, scripts, action, depth, outside),
+            Order::Run(Bound::Action(action)) => action_at(model, action, outside),
+            Order::Run(Bound::Script(call)) => {
+                if let Err(e) = call_at(model, scripts, &call, depth, outside) {
+                    tracing::info!("scripts: {e}");
+                }
+            }
         }
     }
 }
 
-fn action_at(model: &mut Model, scripts: &Scripts, action: WmAction, depth: usize, outside: &mut Vec<WmAction>) {
+fn action_at(model: &mut Model, action: Action, outside: &mut Vec<Action>) {
     match actions::dispatch(&action) {
         Dispatch::Model(command) => model.apply(Input::Command(command)),
         Dispatch::Named(name) => {
@@ -47,28 +55,40 @@ fn action_at(model: &mut Model, scripts: &Scripts, action: WmAction, depth: usiz
                 }));
             }
         }
-        Dispatch::Script(call) => {
-            if depth >= DEPTH {
-                tracing::warn!("scripts: {call:?} not run: actions nested {DEPTH} deep");
-                return;
-            }
-            match scripts.run_call(&call, &snapshot::of(model)) {
-                Ok(orders) => apply_at(model, scripts, orders, depth + 1, outside),
-                Err(e) => tracing::info!("scripts: {e}"),
-            }
-        }
         Dispatch::Spawn(_) | Dispatch::Chrome(_) => outside.push(action),
     }
 }
 
-/// A script's action or binding, pressed or asked for.
-pub fn call(model: &mut Model, scripts: &Scripts, call: &Call) -> Result<Vec<WmAction>, String> {
+fn call_at(
+    model: &mut Model,
+    scripts: &Scripts,
+    call: &Call,
+    depth: usize,
+    outside: &mut Vec<Action>,
+) -> Result<(), String> {
+    if let Call::SetLayout { name } = call {
+        let kind = Kind::from_name(name).ok_or_else(|| format!("unknown layout \"{name}\""))?;
+        model.apply(Input::Command(Command::SetLayout(kind)));
+        return Ok(());
+    }
+    if depth >= DEPTH {
+        return Err(format!("{call:?} not run: actions nested {DEPTH} deep"));
+    }
     let orders = scripts.run_call(call, &snapshot::of(model))?;
-    Ok(apply(model, scripts, orders))
+    apply_at(model, scripts, orders, depth + 1, outside);
+    Ok(())
+}
+
+/// A script's action or binding, pressed or asked for, or `set-layout` of a
+/// scripted layout.
+pub fn call(model: &mut Model, scripts: &Scripts, call: &Call) -> Result<Vec<Action>, String> {
+    let mut outside = Vec::new();
+    call_at(model, scripts, call, 0, &mut outside)?;
+    Ok(outside)
 }
 
 /// The hooks for what changed since `before`, in rounds.
-pub fn hooks(model: &mut Model, scripts: &Scripts, before: &Digest) -> Vec<WmAction> {
+pub fn hooks(model: &mut Model, scripts: &Scripts, before: &Digest) -> Vec<Action> {
     let mut outside = Vec::new();
     let mut before = before.clone();
     for round in 0..ROUNDS {
@@ -92,13 +112,13 @@ pub fn hooks(model: &mut Model, scripts: &Scripts, before: &Digest) -> Vec<WmAct
 }
 
 /// The timers due at `now`.
-pub fn timers(model: &mut Model, scripts: &Scripts, now: std::time::Instant) -> Vec<WmAction> {
+pub fn timers(model: &mut Model, scripts: &Scripts, now: std::time::Instant) -> Vec<Action> {
     let orders = scripts.run_due(now, &snapshot::of(model));
     apply(model, scripts, orders)
 }
 
 /// An `eval` with the model as it is: its value and what it asked for.
-pub fn eval(model: &mut Model, scripts: &Scripts, code: &str) -> Result<(Value, Vec<WmAction>), String> {
+pub fn eval(model: &mut Model, scripts: &Scripts, code: &str) -> Result<(Value, Vec<Action>), String> {
     let (value, orders) = scripts.eval(code, &snapshot::of(model))?;
     Ok((value, apply(model, scripts, orders)))
 }

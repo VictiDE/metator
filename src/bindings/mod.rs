@@ -4,10 +4,8 @@
 //! Every binding is created on every seat. When the configuration changes,
 //! all bindings are destroyed and created again from the new list.
 //!
-//! Besides the configured list, metator's own actions (which victi-config
-//! cannot bind yet, `actions::Own`) have built-in chords (`policy.rs`); one
-//! is registered only when the configured list does not use its chord.
-//! Pointer bindings are in `pointer.rs`; gestures are not built yet.
+//! The list is `[[bindings]]` of `metator.toml`, whose defaults include the
+//! chords of metator's own actions. Pointer bindings are in `pointer.rs`; gestures are not built yet.
 
 pub mod actions;
 pub mod keys;
@@ -17,18 +15,25 @@ use std::collections::HashMap;
 
 use limen_protocols::window_management::client::limen_key_binding_v1::{self, LimenKeyBindingV1};
 use limen_protocols::window_management::client::limen_seat_v1::{LimenSeatV1, Modifiers};
-use victi_config::{Binding, Chord};
+use victi_config::{Action, Binding, Chord};
 use wayland_client::backend::ObjectId;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 
 use crate::conn::{Pending, Wm};
 use crate::mirror::SeatId;
 
-use actions::{Own, WmAction};
+/// What a key binding runs: one of victi-config's actions, or a script's
+/// (`crate::script`: `metator.bind` with a function, a script's action, a
+/// scripted layout).
+#[derive(Debug, Clone, PartialEq)]
+pub enum Bound {
+    Action(Action),
+    Script(crate::script::Call),
+}
 
 struct Registered {
     proxy: LimenKeyBindingV1,
-    action: WmAction,
+    action: Bound,
     seat: SeatId,
     /// The chord's modifiers, as the protocol's mask.
     modifiers: u32,
@@ -37,45 +42,31 @@ struct Registered {
 /// The bindings registered with the compositor.
 pub struct KeyBindings {
     list: Vec<Binding>,
-    /// metator's own actions with their built-in chords.
-    own: Vec<(Chord, Own)>,
-    /// The scripts' bindings (`metator.bind`, `crate::script`).
-    scripted: Vec<(Chord, WmAction)>,
+    /// The scripts' bindings (`metator.bind`).
+    scripted: Vec<(Chord, Bound)>,
     registered: HashMap<ObjectId, Registered>,
 }
 
 impl KeyBindings {
     pub fn new(list: Vec<Binding>) -> KeyBindings {
-        KeyBindings::with_own(list, crate::policy::own_bindings())
-    }
-
-    pub fn with_own(list: Vec<Binding>, own: Vec<(Chord, Own)>) -> KeyBindings {
         KeyBindings {
             list,
-            own,
             scripted: Vec::new(),
             registered: HashMap::new(),
         }
     }
 
-    /// Every binding that is registered: the configured ones, then the
-    /// scripts' whose chord the list does not use (`metator.toml` wins),
-    /// then the built-in chords of metator's own actions whose chord
-    /// neither uses.
-    pub fn effective(&self) -> Vec<(Chord, WmAction)> {
-        let mut out: Vec<(Chord, WmAction)> = self
+    /// Every binding that is registered: the configured list, then the
+    /// scripts' whose chord the list does not use (`metator.toml` wins).
+    pub fn effective(&self) -> Vec<(Chord, Bound)> {
+        let mut out: Vec<(Chord, Bound)> = self
             .list
             .iter()
-            .map(|b| (b.chord.clone(), WmAction::Config(b.action.clone())))
+            .map(|b| (b.chord.clone(), Bound::Action(b.action.clone())))
             .collect();
-        for (chord, action) in &self.scripted {
+        for (chord, bound) in &self.scripted {
             if !out.iter().any(|(c, _)| c == chord) {
-                out.push((chord.clone(), action.clone()));
-            }
-        }
-        for (chord, action) in &self.own {
-            if !out.iter().any(|(c, _)| c == chord) {
-                out.push((chord.clone(), WmAction::Own(action.clone())));
+                out.push((chord.clone(), bound.clone()));
             }
         }
         out
@@ -86,13 +77,8 @@ impl KeyBindings {
         &self.list
     }
 
-    /// The built-in chords of metator's own actions.
-    pub fn own(&self) -> &[(Chord, Own)] {
-        &self.own
-    }
-
     /// The scripts' bindings.
-    pub fn scripted(&self) -> &[(Chord, WmAction)] {
+    pub fn scripted(&self) -> &[(Chord, Bound)] {
         &self.scripted
     }
 
@@ -100,7 +86,7 @@ impl KeyBindings {
     /// them again on the given seats (inside an update).
     pub fn set_scripted<'a>(
         &mut self,
-        scripted: Vec<(Chord, WmAction)>,
+        scripted: Vec<(Chord, Bound)>,
         seats: impl IntoIterator<Item = (SeatId, &'a LimenSeatV1)>,
         qh: &QueueHandle<Wm>,
     ) {
@@ -178,13 +164,20 @@ impl Dispatch<LimenKeyBindingV1, ()> for Wm {
             && let Some(r) = wm.bindings.registered.get(&proxy.id())
         {
             tracing::debug!("binding pressed: {:?}", r.action);
-            match crate::chrome::settings::ChromeAction::of(&r.action) {
-                // The switcher stays open while the chord's modifiers are held.
-                Some(action) => {
-                    let mask = r.modifiers;
-                    wm.chrome_action(action, Some(mask));
+            let action = match &r.action {
+                Bound::Action(action) => action,
+                Bound::Script(call) => {
+                    wm.pending.push(Pending::Script(call.clone()));
+                    return;
                 }
-                None => wm.pending.push(Pending::Action(r.action.clone())),
+            };
+            match crate::chrome::settings::ChromeAction::of(action) {
+                // The switcher stays open while the chord's modifiers are held.
+                Some(chrome) => {
+                    let mask = r.modifiers;
+                    wm.chrome_action(chrome, Some(mask));
+                }
+                None => wm.pending.push(Pending::Action(action.clone())),
             }
         }
     }

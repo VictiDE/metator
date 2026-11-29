@@ -1,5 +1,5 @@
 //! The scripts' settings: Rust values with built-in defaults until
-//! victi-config has a schema for them (as `policy::Seam` is for the rest).
+//! victi-config has a schema for them (`[scripts]` of `metator.toml`).
 //! The TOML they are meant to have, in `metator.toml`:
 //!
 //! ```toml
