@@ -570,6 +570,64 @@ fn a_window_opening_under_the_overview_does_not_take_the_keyboard() {
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 
+/// Four fingers up open the overview, down close it; three fingers do
+/// nothing while it is open (the strip is not shown as such there).
+#[test]
+fn four_fingers_open_and_close_the_overview() {
+    let (mut h, stage) = Harness::with_stage();
+    h.add_window("w1");
+    h.add_window("w2");
+    h.update();
+    h.resize("w1", 944, 1020);
+    h.resize("w2", 944, 1020);
+    h.update();
+    let overviews = |stage: &Shared| stage.kinds().iter().filter(|k| **k == Kind::Overview).count();
+    // Down while it is closed: nothing.
+    h.swipe_begin(4);
+    h.swipe_move(4, 0.0, 200.0);
+    h.update();
+    h.swipe_end(4, false, 0.0, 0.0);
+    h.update();
+    assert_eq!(overviews(&stage), 0);
+    h.swipe_begin(4);
+    h.swipe_move(4, 5.0, -150.0);
+    h.update();
+    h.swipe_end(4, false, 0.0, -800.0);
+    // The release is read in this update; the overview opens in the next,
+    // which metator asks for.
+    let dirty = h.fake.dirty_requests;
+    h.update();
+    assert!(h.fake.dirty_requests > dirty);
+    let log = h.update();
+    assert_eq!(overviews(&stage), 2, "backdrop and overlay");
+    assert!(
+        log.iter()
+            .any(|r| matches!(r, Req::Scale(w, s) if w == "w1" && *s < 1.0)),
+        "the windows are scaled down: {log:?}"
+    );
+    // Three fingers across while it is open: no strip moves, focus stays.
+    h.swipe_begin(3);
+    h.swipe_move(3, 400.0, 0.0);
+    let log = h.update();
+    assert!(
+        !log.iter()
+            .any(|r| matches!(r, Req::BeginDirect(g) if g.starts_with("group"))),
+        "{log:?}"
+    );
+    h.swipe_end(3, false, 0.0, 0.0);
+    let log = h.update();
+    assert!(!log.iter().any(|r| matches!(r, Req::Focus(_))), "{log:?}");
+    // Down: closed, the windows back at scale 1.
+    h.swipe_begin(4);
+    h.swipe_move(4, 0.0, 150.0);
+    h.update();
+    h.swipe_end(4, false, 0.0, 0.0);
+    h.update();
+    let log = h.update();
+    assert!(log.contains(&Req::Scale(s("w1"), 1.0)), "{log:?}");
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
 /// A window that closes leaves the switcher in the update that says so,
 /// not one later.
 #[test]

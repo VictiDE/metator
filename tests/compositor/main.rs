@@ -7,6 +7,7 @@
 mod fake;
 mod features;
 mod frames;
+mod gestures;
 mod script;
 mod takeover;
 mod wm2;

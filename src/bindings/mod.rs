@@ -5,9 +5,11 @@
 //! all bindings are destroyed and created again from the new list.
 //!
 //! The list is `[[bindings]]` of `metator.toml`, whose defaults include the
-//! chords of metator's own actions. Pointer bindings are in `pointer.rs`; gestures are not built yet.
+//! chords of metator's own actions. Pointer bindings are in `pointer.rs`, the touchpad's
+//! gestures in `gesture.rs`.
 
 pub mod actions;
+pub mod gesture;
 pub mod keys;
 pub mod pointer;
 

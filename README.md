@@ -18,6 +18,7 @@ Tested against an in-process fake compositor, and end to end against headless li
 - Maximize and fullscreen (actions, window requests, rules), restoring the previous geometry; fullscreen hides the bar's layer.
 - Dialogs and windows that cannot be resized float centred over their parent; floating windows stay above tiled ones.
 - Window rules by app id and title (glob or regex): floating, size, position, workspace, output, column width, fullscreen, maximized, focus, opacity. Rules, the focus options and the pointer bindings are `[[rules]]`, `[focus]` and `[[pointer_bindings]]` in `metator.toml` (schema in victi-config's `docs/architecture.md`); they reload live with the rest of the file.
+- Touchpad gestures: three fingers across scroll the strip with the fingers and focus the column they leave in the middle, up and down switch workspaces; four fingers up and down open and close the overview (fixed, see docs/architecture.md).
 - Focus history per workspace, focus follows mouse, activation policy and urgency (the last two in the model only: the protocol does not report them yet).
 - Several outputs, known by connector name (as limen reports it): windows of an unplugged output come back when it returns; moving windows between outputs.
 - A socket for the shell with the workspaces, focus and mode, events and actions: [docs/ipc.md](docs/ipc.md), and `metator msg`.

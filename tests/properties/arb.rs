@@ -283,6 +283,7 @@ pub fn command() -> impl Strategy<Value = Command> {
         2 => Just(Command::ToggleSticky),
         1 => vertical().prop_map(Command::MoveColumnToWorkspace),
         1 => horizontal().prop_map(Command::MoveColumnToOutput),
+        2 => (-3000.0..3000.0f64).prop_map(Command::ScrollStrip),
     ]
 }
 

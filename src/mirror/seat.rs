@@ -81,6 +81,7 @@ impl Dispatch<LimenSeatV1, ()> for Wm {
                 }));
                 wm.bindings.remove_seat(id);
                 wm.wire.pointer.remove_seat(id);
+                wm.wire.gestures.remove_seat(id);
                 wm.mirror.remove_seat(id);
             }
             Event::WlSeat { name } => {

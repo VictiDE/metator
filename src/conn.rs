@@ -144,6 +144,8 @@ pub enum Pending {
     Action(victi_config::Action),
     /// A script's binding or action (`crate::script`).
     Script(crate::script::Call),
+    /// A touchpad gesture (`bindings::gesture`).
+    Gesture(crate::bindings::gesture::GestureEvent),
 }
 
 /// The window manager's state on one connection.
@@ -298,6 +300,7 @@ impl Wm {
                 }
                 Pending::Action(action) => self.run_action(action),
                 Pending::Script(call) => self.scripts_call(&call),
+                Pending::Gesture(event) => self.gesture_event(event),
             }
         }
         // The scripts' hooks for what this update changed; their bindings.
@@ -318,6 +321,7 @@ impl Wm {
         let targets = self.chrome_prepare(targets);
         self.watchdog.step("windows, stacking and focus");
         self.sync_strips(&targets, qh);
+        self.sync_gesture();
         self.sync_windows(&targets, qh);
         self.drop_strips();
         self.sync_stack(&targets);

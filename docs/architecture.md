@@ -57,7 +57,7 @@ metator/
     config.rs          what the parts take from `MetatorConfig`: layout parameters, snapping, named workspaces
     policy.rs          rules, focus and pointer bindings from `MetatorConfig`
     bindings/
-      mod.rs  keys.rs  actions.rs  pointer.rs     (later: gestures.rs)
+      mod.rs  keys.rs  actions.rs  pointer.rs  gesture.rs
     ipc/               the shell's socket: server, `metator msg`
     inbox.rs           messages from other threads to the main loop
     state_out.rs       what the shell needs to know (workspaces, focus, mode)
@@ -208,6 +208,18 @@ The model asks for `start_pointer_op` on the seat and, where the window follows 
 - **Tiled windows**: a move drags the window out of its slot while the layout keeps the slot; the drop place (`Grab::hint`) is recomputed with every motion, on the output under the pointer. On release the window moves there (another workspace or output included) and flies into its new slot with the pointer's velocity. The hint is drawn by `chrome/` (`wm/hint/hint.scn`). A resize changes the column's width (horizontal motion, as a fraction of the usable width) and the window's share of the column's height (vertical motion); no direct mode.
 
 A grab ends early, leaving the window at its target, when the mode switches, the window goes floating or fullscreen, moves to another workspace or output, or its output goes away; when the window closes, only the operation ends.
+
+## Touchpad gestures
+
+`bindings/gesture.rs`. metator makes two swipe bindings on every seat (`limen_seat_v1.get_gesture_binding`, without modifiers): three fingers and four. limen gives such a gesture to metator alone, from begin to end, as totals since the begin with the updates.
+
+| Gesture | What it does |
+|---|---|
+| three fingers left or right | the focused output's strip of scrolling columns follows the fingers: its group (see Outputs) is in direct mode and put where the fingers have moved it, held back past either end (it moves a third as far there). On release the view stays where the fingers left it, carried on by the release speed (0.12 s of it), and the column then in the middle of the view takes focus (its window that had focus last); the view then shows that column whole as it always does, and `end_direct` hands the group to its spring with the fingers' speed (`Command::ScrollStrip`). In the other layouts and in stacking mode nothing follows the fingers: a swipe of 80 px, or a shorter one released at 600 px/s or faster, focuses the window on the side the fingers bring in (fingers to the right: the one on the left) |
+| three fingers up or down | the workspace below (up: the content follows the fingers) or above, past the same thresholds |
+| four fingers up | opens the overview of the focused output; down closes it |
+
+A swipe's axis is decided once the fingers have moved 16 px, and kept. A cancelled gesture (a finger more or less) does nothing, and a strip it moved springs back. While the overview or the switcher is open, three fingers do nothing. Gestures act on the focused output, as the keys do, not on the one under the pointer. A gesture that begins while the strip is still moving starts from the strip's target, so it may jump there first. There is no place for gestures in `metator.toml` yet, so they are fixed; the thresholds are constants in `bindings/gesture.rs`.
 
 ## Window rules, pointer bindings and focus options
 
@@ -450,7 +462,7 @@ Bindings: `keys.rs` takes the keysym of a chord from victi-config (`Chord::keysy
 
 The protocol revision of 2026-11-29 added what metator asked for; metator receives it, and the logic that uses it is wired step by step.
 
-- **The fourth revision.** Used: node groups and `set_output` (each workspace's strip, see Outputs), the primary output (`limen_output_v1.primary`: the session starts on it, workspaces whose output goes move to it when no other output has focus, the socket's `outputs[].primary`), keyboard layouts (`keyboard_layouts`, `keyboard_layout_name`, `keyboard_layout`, `set_keyboard_layout`: the socket's `keyboard` state and event and `action switch-layout next|N`; no key binding yet, as victi-config has no such action). Not yet: gesture bindings (a three-finger swipe scrolling the strip through its group in direct mode) and window pids (window swallowing).
+- **The fourth revision.** Used: node groups and `set_output` (each workspace's strip, see Outputs), the primary output (`limen_output_v1.primary`: the session starts on it, workspaces whose output goes move to it when no other output has focus, the socket's `outputs[].primary`), keyboard layouts (`keyboard_layouts`, `keyboard_layout_name`, `keyboard_layout`, `set_keyboard_layout`: the socket's `keyboard` state and event, and `switch-layout`, an action of `[[bindings]]` with `keyboard_layout = "next"` or `N` and of the socket as `action switch-layout next|N`; no default chord, as xkb options already switch layouts), gesture bindings (see Touchpad gestures) and window pids (`windows[].pid` on the socket, `pid` for scripts). Not yet: window swallowing (see Free windows), pinch and hold gestures.
 
 - **Focus follows mouse.** `limen_seat_v1.set_pointer_tracking(windows)` makes limen start an update with `pointer_window` when the window under the pointer changes. The mirror keeps `pointer_window` per seat; metator does not switch tracking on yet, so focus follows mouse still acts only when something else starts an update.
 - **What is under a pointer binding.** `limen_pointer_binding_v1.pressed` carries the window under the pointer and the position, as drawn; metator still hit-tests its own targets.
@@ -463,4 +475,5 @@ The protocol revision of 2026-11-29 added what metator asked for; metator receiv
 - A restarted metator places windows by their current node position, which with frames is the content's: a framed window then moves by its insets once.
 - A restarted metator learns where nodes are, the stacking order, the focused window and each window's workspace (its tag), but not the rest of the previous arrangement (column order, free geometry): windows go into columns in the order they are announced, which is their stacking order. The tag could carry more of it.
 - Rules apply once, at open; rules that follow a later title change (a browser tab) would need a policy for windows already placed.
-- Touchpad scrolling of the strip and window swallowing wait for the protocol (gesture bindings; a window's process id).
+- Window swallowing: the protocol says a window's process now; what is missing is metator's (see Free windows).
+- Gestures are not configurable (`metator.toml` has no table for them), and act on the focused output rather than the one under the pointer.

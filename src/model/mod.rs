@@ -314,6 +314,26 @@ pub enum Command {
     /// Move the focused window's column to the shown workspace of the
     /// output to the left or right; focus follows.
     MoveColumnToOutput(Horizontal),
+    /// A swipe across the focused output's strip of columns ended: the
+    /// strip moved this many pixels (positive: to the right, as the
+    /// fingers) from where it was. The view stays where the swipe left it,
+    /// within the strip, and the column at its centre takes focus (its
+    /// window that had focus last); the view then shows that column whole.
+    /// Nothing in other layouts or in stacking mode.
+    ScrollStrip(f64),
+}
+
+/// Where the focused output's strip of columns is, for a swipe that moves
+/// it with the fingers ([`Model::strip_view`]).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct StripView {
+    pub workspace: WorkspaceId,
+    /// The strip's scroll offset (its group is at minus that).
+    pub scroll: f64,
+    /// The scroll offsets a swipe may leave it at: from the first column's
+    /// start at the centre of the view to the last one's end there.
+    pub min: f64,
+    pub max: f64,
 }
 
 /// What the model wants done that is not a target.
@@ -1519,6 +1539,7 @@ impl Model {
                 }
             }
             Command::FocusWindow(id) => self.bring(id),
+            Command::ScrollStrip(delta) => self.scroll_strip(delta),
             Command::SetLayout(kind) => self.set_layout(kind),
             Command::Snap(direction) => self.snap_focused(direction),
             Command::MoveWorkspaceToOutput(side) => self.move_workspace_to_output(side),
@@ -2465,6 +2486,93 @@ impl Model {
             return false;
         }
         matches!(self.locate(window.workspace), Some(Place::Output(o, w)) if self.outputs[o].active == w)
+    }
+
+    /// The focused output's strip of columns as a swipe moves it: `None`
+    /// in stacking mode, in other layouts and without tiled windows.
+    pub fn strip_view(&self) -> Option<StripView> {
+        let o = self.focused_output_index()?;
+        let output = &self.outputs[o];
+        let ws = output.workspaces.get(output.active)?;
+        if self.mode != Mode::Tiling || ws.layout.name() != Kind::Columns.name() {
+            return None;
+        }
+        let area = output.area.to_rect();
+        let arrangement = ws.layout.arrange(area, ws.scroll);
+        let scroll = arrangement.scroll;
+        let spans = arrangement.tiles.iter().map(|t| t.rect.x - area.x + scroll);
+        let first = spans.clone().fold(f64::INFINITY, f64::min);
+        let last = arrangement
+            .tiles
+            .iter()
+            .map(|t| t.rect.x + t.rect.w - area.x + scroll)
+            .fold(f64::NEG_INFINITY, f64::max);
+        if !first.is_finite() || !last.is_finite() {
+            return None;
+        }
+        let half = area.w / 2.0;
+        Some(StripView {
+            workspace: ws.id,
+            scroll,
+            min: first - half,
+            max: (last - half).max(first - half),
+        })
+    }
+
+    fn scroll_strip(&mut self, delta: f64) {
+        let Some(view) = self.strip_view() else {
+            return;
+        };
+        if !delta.is_finite() {
+            return;
+        }
+        let Some(o) = self.focused_output_index() else {
+            return;
+        };
+        let area = self.outputs[o].area.to_rect();
+        let scroll = (view.scroll - delta).clamp(view.min, view.max);
+        let centre = scroll + area.w / 2.0;
+        let Some(ws) = self.workspace(view.workspace) else {
+            return;
+        };
+        // The column under the centre of the view, or the nearest one.
+        let arrangement = ws.layout.arrange(area, view.scroll);
+        let distance = |t: &layout::Tile| {
+            let start = t.rect.x - area.x + view.scroll;
+            let end = start + t.rect.w;
+            if centre < start {
+                start - centre
+            } else if centre > end {
+                centre - end
+            } else {
+                0.0
+            }
+        };
+        let Some(nearest) = arrangement
+            .tiles
+            .iter()
+            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+            .map(|t| t.window)
+        else {
+            return;
+        };
+        let column = ws.layout.group(nearest);
+        let pick = match self.focus {
+            Some(f) if column.contains(&f) => f,
+            _ => ws
+                .history
+                .iter()
+                .rev()
+                .copied()
+                .find(|w| column.contains(w))
+                .unwrap_or(nearest),
+        };
+        if let Some(ws) = self.workspace_mut(view.workspace) {
+            ws.scroll = scroll;
+        }
+        if self.focus != Some(pick) {
+            self.set_focus(pick);
+        }
     }
 
     fn focused_output_index(&self) -> Option<usize> {

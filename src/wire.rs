@@ -52,6 +52,8 @@ use crate::state_out;
 /// The state of this part of the connection.
 pub struct Wire {
     pub(crate) pointer: PointerBindings,
+    /// The touchpad's gesture bindings and the gesture under way.
+    pub(crate) gestures: crate::bindings::gesture::Gestures,
     policy: Policy,
     /// A new policy, applied at the next update.
     pub(crate) pending_policy: Option<Policy>,
@@ -106,6 +108,7 @@ impl Wire {
         };
         Ok(Wire {
             pointer: PointerBindings::new(policy.pointer_bindings.clone()),
+            gestures: Default::default(),
             policy,
             pending_policy: None,
             fed_info: BTreeMap::new(),
@@ -423,6 +426,9 @@ impl Wm {
             if !self.wire.pointer.has_seat(id) {
                 self.wire.pointer.register_seat(id, &seat.proxy, qh);
             }
+            if !self.wire.gestures.has_seat(id) {
+                self.wire.gestures.register_seat(id, &seat.proxy, qh);
+            }
         }
 
         for (id, window) in &self.mirror.windows {
@@ -473,6 +479,94 @@ impl Wm {
                 window.proxy.set_tag(tag.clone());
                 window.sent_tag = Some(tag);
             }
+        }
+    }
+
+    /// A touchpad gesture's event, in the update it came before.
+    pub(crate) fn gesture_event(&mut self, event: crate::bindings::gesture::GestureEvent) {
+        use crate::bindings::gesture::{Gesture, GestureEvent, Outcome, SWIPE_FINGERS};
+        use crate::model::Command;
+        let overview = self.chrome_overview_output().is_some();
+        match event {
+            GestureEvent::Begin { fingers } => {
+                // The overview lays the windows out itself: no strip moves.
+                let strip = if overview { None } else { self.model.strip_view() };
+                self.wire.gestures.active = Some(Gesture::new(fingers, strip));
+            }
+            GestureEvent::Update { dx, dy } => {
+                if let Some(g) = &mut self.wire.gestures.active {
+                    g.moved(dx, dy);
+                }
+            }
+            GestureEvent::End { cancelled, vx, vy } => {
+                let Some(g) = self.wire.gestures.active.take() else {
+                    return;
+                };
+                if let Some((ws, _)) = self.wire.gestures.held.take() {
+                    // Handed to its spring with the fingers' speed, towards
+                    // where this update puts it.
+                    self.wire.gestures.released = Some((ws, if cancelled { 0.0 } else { vx }));
+                }
+                let outcome = g.ended(cancelled, vx, vy);
+                tracing::debug!("gesture of {} fingers: {outcome:?}", g.fingers);
+                // Over the overview or the switcher, three fingers do
+                // nothing: they would move what is under them.
+                if g.fingers == SWIPE_FINGERS && (overview || self.chrome_switcher_open()) {
+                    return;
+                }
+                let command = match outcome {
+                    Outcome::Nothing => None,
+                    // Only on the strip it moved, if that is still the one
+                    // shown on the focused output.
+                    Outcome::Scroll(delta) => (self.model.strip_view().map(|v| v.workspace)
+                        == g.strip.map(|s| s.workspace))
+                    .then_some(Command::ScrollStrip(delta)),
+                    Outcome::Focus(side) => Some(Command::Focus(side.direction())),
+                    Outcome::Workspace(side) => Some(Command::SwitchWorkspace(side)),
+                    Outcome::Overview(open) => {
+                        if open != overview {
+                            self.chrome_action(crate::chrome::settings::ChromeAction::ToggleOverview, None);
+                        }
+                        None
+                    }
+                };
+                if let Some(command) = command {
+                    self.model.apply(Input::Command(command));
+                }
+            }
+        }
+    }
+
+    /// After the strips: the strip a gesture moves follows the fingers
+    /// (its group in direct mode), and one it let go of goes on with its
+    /// spring.
+    pub(crate) fn sync_gesture(&mut self) {
+        let gestures = &mut self.wire.gestures;
+        let want = gestures.active.as_ref().and_then(|g| g.strip_scroll());
+        if let Some((ws, _)) = gestures.held
+            && want.map(|(w, _)| w) != Some(ws)
+        {
+            if let Some(group) = self.wire.groups.get(&ws) {
+                group.node.end_direct(0.0, 0.0);
+            }
+            gestures.held = None;
+        }
+        if let Some((ws, vx)) = gestures.released.take()
+            && let Some(group) = self.wire.groups.get(&ws)
+        {
+            group.node.end_direct(vx, 0.0);
+        }
+        if let Some((ws, scroll)) = want
+            && let Some(group) = self.wire.groups.get(&ws)
+        {
+            if gestures.held.is_none() {
+                group.node.begin_direct();
+            }
+            if gestures.held.map(|(_, s)| s) != Some(scroll) {
+                let y = group.offset.map_or(0, |o| o.y);
+                group.node.set_direct_position(-scroll, f64::from(y));
+            }
+            gestures.held = Some((ws, scroll));
         }
     }
 
@@ -616,6 +710,7 @@ impl Wm {
     /// Destroys this part's objects, after `finished`.
     pub(crate) fn wire_teardown(&mut self) {
         self.wire.pointer.destroy_all();
+        self.wire.gestures.destroy_all();
     }
 }
 

@@ -2952,6 +2952,11 @@ impl Wm {
 
     /// A window was clicked (`window_interaction`): menus close, the switcher
     /// gives up.
+    /// The window switcher is open.
+    pub(crate) fn chrome_switcher_open(&self) -> bool {
+        self.chrome.switcher.is_open()
+    }
+
     /// The switcher's surface lost the keyboard (something else took it):
     /// the switcher closes without choosing.
     pub(crate) fn chrome_switcher_lost_keyboard(&mut self) {

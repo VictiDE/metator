@@ -14,9 +14,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use limen_protocols::window_management::server::{
-    limen_decoration_v1, limen_key_binding_v1, limen_layer_v1, limen_node_v1, limen_output_v1,
-    limen_pointer_binding_v1, limen_seat_v1, limen_shell_surface_v1, limen_view_v1, limen_window_manager_v1,
-    limen_window_v1,
+    limen_decoration_v1, limen_gesture_binding_v1, limen_key_binding_v1, limen_layer_v1, limen_node_v1,
+    limen_output_v1, limen_pointer_binding_v1, limen_seat_v1, limen_shell_surface_v1, limen_view_v1,
+    limen_window_manager_v1, limen_window_v1,
 };
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use wayland_server::protocol::wl_compositor::{self, WlCompositor};
@@ -24,6 +24,7 @@ use wayland_server::protocol::wl_output::{self, WlOutput};
 use wayland_server::protocol::wl_surface::{self, WlSurface};
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 
+use limen_gesture_binding_v1::LimenGestureBindingV1;
 use limen_key_binding_v1::LimenKeyBindingV1;
 use limen_node_v1::LimenNodeV1;
 use limen_pointer_binding_v1::LimenPointerBindingV1;
@@ -63,6 +64,10 @@ pub enum Req {
     /// button, modifiers
     NewPointerBinding(u32, u32),
     PointerEnable(u32, u32),
+    /// kind, fingers, modifiers
+    NewGestureBinding(u32, u32, u32),
+    /// fingers
+    GestureEnable(u32),
     StartPointerOp,
     EndPointerOp,
     BeginDirect(String),
@@ -168,6 +173,20 @@ pub struct PointerBindingData {
     pub index: usize,
 }
 
+/// User data of a gesture binding: its index in [`Fake::gesture_bindings`].
+pub struct GestureBindingData {
+    pub index: usize,
+}
+
+#[derive(Debug)]
+pub struct GestureBindingState {
+    pub resource: LimenGestureBindingV1,
+    pub kind: u32,
+    pub fingers: u32,
+    pub modifiers: u32,
+    pub enabled: bool,
+}
+
 /// User data of a layer surface: its namespace.
 pub struct LayerData {
     pub namespace: String,
@@ -226,6 +245,7 @@ pub struct Fake {
     pub windows: BTreeMap<String, WindowState>,
     pub bindings: Vec<BindingState>,
     pub pointer_bindings: Vec<PointerBindingState>,
+    pub gesture_bindings: Vec<GestureBindingState>,
     /// Window nodes, to send `direct_started` on.
     pub nodes: BTreeMap<String, LimenNodeV1>,
     /// Nodes in direct mode.
@@ -322,6 +342,15 @@ impl Fake {
             .iter()
             .rev()
             .find(|b| b.enabled && b.button == button && b.modifiers == modifiers)
+    }
+
+    /// The enabled swipe binding for this many fingers (without
+    /// modifiers), the newest first, as limen picks.
+    pub fn gesture_binding(&self, fingers: u32) -> Option<&GestureBindingState> {
+        self.gesture_bindings
+            .iter()
+            .rev()
+            .find(|b| b.enabled && b.kind == 0 && b.fingers == fingers && b.modifiers == 0)
     }
 
     fn direct_error(&mut self, node: &LimenNodeV1, what: String) {
@@ -692,6 +721,25 @@ impl Dispatch<limen_seat_v1::LimenSeatV1, ()> for Fake {
                 });
                 state.record(Req::NewPointerBinding(button, modifiers));
             }
+            Request::GetGestureBinding {
+                id,
+                kind,
+                fingers,
+                modifiers,
+            } => {
+                let kind = kind.into_result().map(|k| k as u32).unwrap_or(u32::MAX);
+                let modifiers = modifiers.into_result().map(|m| m.bits()).unwrap_or(u32::MAX);
+                let index = state.gesture_bindings.len();
+                let resource = init.init(id, GestureBindingData { index });
+                state.gesture_bindings.push(GestureBindingState {
+                    resource,
+                    kind,
+                    fingers,
+                    modifiers,
+                    enabled: false,
+                });
+                state.record(Req::NewGestureBinding(kind, fingers, modifiers));
+            }
             request => {
                 if !state.update_state(&format!("seat request {request:?}")) {
                     return;
@@ -816,6 +864,36 @@ impl Dispatch<LimenPointerBindingV1, PointerBindingData> for Fake {
                     state.record(Req::Other(format!("pointer binding {request:?}")));
                 }
             }
+        }
+    }
+}
+
+impl Dispatch<LimenGestureBindingV1, GestureBindingData> for Fake {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &LimenGestureBindingV1,
+        request: limen_gesture_binding_v1::Request,
+        data: &GestureBindingData,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        use limen_gesture_binding_v1::Request;
+        let fingers = state.gesture_bindings[data.index].fingers;
+        match request {
+            Request::Destroy => state.gesture_bindings[data.index].enabled = false,
+            Request::Enable => {
+                if state.update_state("gesture binding enable") {
+                    state.gesture_bindings[data.index].enabled = true;
+                    state.record(Req::GestureEnable(fingers));
+                }
+            }
+            Request::Disable => {
+                if state.update_state("gesture binding disable") {
+                    state.gesture_bindings[data.index].enabled = false;
+                }
+            }
+            other => state.record(Req::Other(format!("gesture binding {other:?}"))),
         }
     }
 }
