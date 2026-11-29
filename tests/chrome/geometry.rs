@@ -29,10 +29,17 @@ fn looks_follow_the_window_state() {
     assert_eq!(look(tiled, TiledLook::Title), Look::Full);
     assert_eq!(look(tiled, TiledLook::None), Look::None);
     assert_eq!(
-        look(maximized, TiledLook::Title),
-        Look::None,
-        "maximized windows have no frame"
+        look(maximized, TiledLook::Border),
+        Look::Full,
+        "a maximized free window keeps its title bar"
     );
+    let tiled_maximized = LookState {
+        maximized: true,
+        tiled: true,
+        ..LookState::default()
+    };
+    assert_eq!(look(tiled_maximized, TiledLook::Title), Look::Full);
+    assert_eq!(look(tiled_maximized, TiledLook::Border), Look::Border);
     assert_eq!(look(fullscreen, TiledLook::Title), Look::None);
 }
 

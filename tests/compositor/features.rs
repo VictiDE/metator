@@ -381,15 +381,23 @@ fn maximize_and_fullscreen_cover_the_screen_and_come_back() {
     h.pointer_at(960.0, 60.0);
     h.press_button(BTN_LEFT, SUPER);
     let log = h.update();
+    // A press alone leaves it maximized (a click is not a drag).
+    assert!(!log.contains(&Req::States(s("w1"), 0)), "{log:#?}");
+    h.drag(2.0, 2.0);
+    let log = h.update();
+    assert!(!log.contains(&Req::States(s("w1"), 0)), "under 4 px: {log:#?}");
+    h.drag(0.0, 100.0);
+    let log = h.update();
     assert!(log.contains(&Req::States(s("w1"), 0)), "{log:#?}");
     assert!(log.contains(&Req::Propose(s("w1"), 800, 600)));
-    // Its own size under the pointer, at the same place across.
-    assert!(log.contains(&Req::DirectPosition(s("w1"), 560.0, 40.0)), "{log:#?}");
+    // Its own size under the pointer, at the same place across, moved
+    // as far as the pointer went.
+    assert!(log.contains(&Req::DirectPosition(s("w1"), 560.0, 140.0)), "{log:#?}");
     assert_eq!(position(&log, "w1"), Some((560, 40)));
     h.release(0.0, 0.0, Some((BTN_LEFT, SUPER)));
     let log = h.update();
     assert!(log.contains(&Req::EndDirect(s("w1"), 0.0, 0.0)));
-    assert_eq!(position(&log, "w1"), None, "it stays where it was dropped");
+    assert_eq!(position(&log, "w1"), Some((560, 140)), "it lands where it was dropped");
     assert_eq!(h.finish(), Exit::Finished);
 }
 

@@ -112,7 +112,16 @@ pub struct Grab {
     direct: bool,
     /// The direct position must be sent again.
     dirty: bool,
+    /// A maximized or snapped free window held for a move: it stays so
+    /// until the pointer has moved [`UNSTICK`] px, then comes out with this
+    /// size under the pointer. A click or a double click on its title bar
+    /// never takes it out by accident.
+    unstick: Option<Size>,
 }
+
+/// How far the pointer moves, holding a maximized or snapped window, before
+/// the window comes out of that state.
+pub const UNSTICK: f64 = 4.0;
 
 impl Grab {
     pub fn is_resize(&self) -> bool {
@@ -171,7 +180,7 @@ impl Model {
         }
         self.arrange();
         let free = self.uses_free(&self.windows[&id]);
-        let Some(mut start) = self.shown_rect(id) else {
+        let Some(start) = self.shown_rect(id) else {
             return;
         };
         let pointer = self.pointer.unwrap_or_else(|| {
@@ -188,31 +197,29 @@ impl Model {
             }
         };
 
-        // A maximized free window leaves that state: dragged, it takes its
-        // own size under the pointer; resized, it starts from the area it
-        // covers. A snapped one too, with the size it had before.
-        let mut adopt_direct_start = true;
+        // A maximized free window leaves that state: dragged (once the
+        // pointer has moved, see `unstick`), it takes its own size under the
+        // pointer; resized, it starts from the area it covers. A snapped one
+        // too, with the size it had before.
+        let adopt_direct_start = true;
+        let mut unstick = None;
         if free && let Some(snapped) = self.windows[&id].snapped {
-            let window = self.windows.get_mut(&id).expect("checked");
-            window.snapped = None;
-            if let GrabKind::Move = kind {
-                start = interact::unmaximized(start, snapped.restore.size(), pointer);
-                adopt_direct_start = false;
-                window.free = Some(start);
+            match kind {
+                GrabKind::Move => unstick = Some(snapped.restore.size()),
+                GrabKind::Resize(_) => self.windows.get_mut(&id).expect("checked").snapped = None,
             }
         }
         if free && self.windows[&id].maximized {
             let window = self.windows.get_mut(&id).expect("checked");
-            window.maximized = false;
             match kind {
                 GrabKind::Move => {
-                    let size = window.free.map(|f| f.size()).or(window.size).unwrap_or(start.size());
-                    start = interact::unmaximized(start, size, pointer);
-                    adopt_direct_start = false;
+                    unstick = Some(window.free.map(|f| f.size()).or(window.size).unwrap_or(start.size()));
                 }
-                GrabKind::Resize(_) => {}
+                GrabKind::Resize(_) => {
+                    window.maximized = false;
+                    window.free = Some(start);
+                }
             }
-            window.free = Some(start);
         }
 
         let tiled = !free;
@@ -248,6 +255,7 @@ impl Model {
             adopt_direct_start,
             direct,
             dirty: !adopt_direct_start,
+            unstick,
         });
     }
 
@@ -302,6 +310,24 @@ impl Model {
                 self.grab.as_mut().expect("grab exists").hint = hint;
             }
             (GrabKind::Move, false) => {
+                if let Some(size) = grab.unstick {
+                    if delta.x.hypot(delta.y) < UNSTICK {
+                        return;
+                    }
+                    // Far enough: out of the maximized or snapped state,
+                    // its own size under the pointer where it was pressed.
+                    let start = interact::unmaximized(grab.start, size, grab.pointer);
+                    if let Some(window) = self.windows.get_mut(&id) {
+                        window.maximized = false;
+                        window.snapped = None;
+                        window.free = Some(start);
+                    }
+                    let g = self.grab.as_mut().expect("grab exists");
+                    g.unstick = None;
+                    g.start = start;
+                    g.origin = PointF::new(start.x.into(), start.y.into());
+                    g.adopt_direct_start = false;
+                }
                 let snap = self.snap_hint(grab.pointer_now());
                 self.grab.as_mut().expect("grab exists").snap = snap;
             }
@@ -405,6 +431,10 @@ impl Model {
         let id = grab.window;
         let still = PointF::default();
         match (grab.kind, grab.tiled) {
+            // Never moved far enough: still maximized or snapped, where it was.
+            (GrabKind::Move, false) if grab.unstick.is_some() => {
+                self.effects.push(Effect::EndDirect(id, still));
+            }
             (GrabKind::Move, false) => {
                 let at = PointF::new(grab.origin.x + grab.delta.x, grab.origin.y + grab.delta.y);
                 let size = self
@@ -498,7 +528,11 @@ impl Model {
     /// The direct position of a grabbed window, once per update when it
     /// changed.
     pub(super) fn grab_effects(&mut self) {
-        let Some(grab) = self.grab.as_mut().filter(|g| g.direct && g.dirty) else {
+        let Some(grab) = self
+            .grab
+            .as_mut()
+            .filter(|g| g.direct && g.dirty && g.unstick.is_none())
+        else {
             return;
         };
         grab.dirty = false;

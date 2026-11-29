@@ -23,7 +23,7 @@ pub enum Look {
     Full,
     /// Thin borders only (tiled windows, by default).
     Border,
-    /// No frame at all (maximized and fullscreen windows, or the setting).
+    /// No frame at all (fullscreen windows, or the setting).
     None,
 }
 
@@ -59,8 +59,13 @@ pub struct LookState {
 }
 
 /// The look a window gets.
+///
+/// A maximized window keeps the frame it has (a free one its title bar):
+/// the title bar is where the mouse takes it out of the state again (a
+/// double click restores it, a drag pulls it out under the pointer). Only
+/// a fullscreen window has none.
 pub fn look(state: LookState, tiled: TiledLook) -> Look {
-    if state.fullscreen || state.maximized {
+    if state.fullscreen {
         return Look::None;
     }
     if state.tiled {

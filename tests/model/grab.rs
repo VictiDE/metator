@@ -177,24 +177,51 @@ fn a_maximized_window_leaves_its_state_when_dragged() {
     resized(&mut model, 1, 1920, 1080);
     model.targets();
     grab(&mut model, 960.0, 20.0, PointerAction::Move);
-    assert!(!model.window(w(1)).unwrap().maximized);
-    let targets = model.targets();
-    // Its own size, held at the same place across, its top at the top.
-    assert_eq!(rect(&targets, 1), IRect::new(560, 0, 800, 600));
-    assert!(
-        model
-            .take_effects()
-            .contains(&Effect::DirectPosition(w(1), at(560.0, 0.0))),
-        "it jumps under the pointer at once"
-    );
-    // limen's position at the start is not where it goes now.
+    // The press alone leaves it maximized: a click or a double click on
+    // its title bar never takes it out.
+    assert!(model.window(w(1)).unwrap().maximized);
     model.apply(Input::DirectStarted {
         id: w(1),
         at: at(0.0, 0.0),
     });
+    drag(&mut model, 2.0, 1.0);
+    let targets = model.targets();
+    assert!(model.window(w(1)).unwrap().maximized, "3 px is not a drag yet");
+    assert_eq!(rect(&targets, 1), IRect::new(0, 0, 1920, 1080));
+    assert!(
+        !model
+            .take_effects()
+            .iter()
+            .any(|e| matches!(e, Effect::DirectPosition(..))),
+        "it does not move"
+    );
+    // Past the threshold: its own size, held at the same place across,
+    // its top where the pointer took it.
     drag(&mut model, 10.0, 10.0);
-    model.targets();
+    assert!(!model.window(w(1)).unwrap().maximized);
+    let targets = model.targets();
+    assert_eq!(rect(&targets, 1), IRect::new(560, 0, 800, 600));
     assert_eq!(model.take_effects(), [Effect::DirectPosition(w(1), at(570.0, 10.0))]);
+}
+
+#[test]
+fn a_maximized_window_pressed_and_released_without_a_drag_stays_maximized() {
+    let mut model = one_free_window();
+    let before = rect(&model.targets(), 1);
+    command(&mut model, Command::ToggleMaximize);
+    resized(&mut model, 1, 1920, 1080);
+    model.targets();
+    grab(&mut model, 960.0, 20.0, PointerAction::Move);
+    drag(&mut model, 3.0, 0.0);
+    release(&mut model, 0.0, 0.0);
+    let targets = model.targets();
+    assert!(model.window(w(1)).unwrap().maximized);
+    assert_eq!(rect(&targets, 1), IRect::new(0, 0, 1920, 1080));
+    assert!(model.grab().is_none());
+    // And it still comes back where it was.
+    command(&mut model, Command::ToggleMaximize);
+    resized(&mut model, 1, before.w, before.h);
+    assert_eq!(rect(&model.targets(), 1), before);
 }
 
 #[test]

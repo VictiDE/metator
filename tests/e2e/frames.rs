@@ -301,12 +301,13 @@ fn frames_under_limen() {
     assert_eq!((after[0], after[2]), (x - 40, w + 40), "{st}");
     assert_eq!(after[1], y);
 
-    // Double click on the title bar: maximized (the frame goes), then back.
+    // Double click on the title bar: maximized (with its title bar: the
+    // way out again), then back.
     let t = title(&st, "b");
     s.click(t, BTN_LEFT);
     s.click(t, BTN_LEFT);
-    let st = s.wait_for("b maximized", |st| rect(st, "b") == [0, 0, 1280, 720]);
-    assert_eq!(frame_of(&st, "b").unwrap().1, [0, 0], "no frame on a maximized window");
+    let st = s.wait_for("b maximized", |st| rect(st, "b") == [2, 32, 1276, 686]);
+    assert_eq!(frame_of(&st, "b"), Some(full), "a maximized window keeps its title bar");
     ipc.request("action toggle-maximize");
     s.wait_for("b restored", |st| rect(st, "b") == after);
 

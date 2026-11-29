@@ -559,7 +559,8 @@ fn frame_values(
         Value::fact("frame.top", insets.top),
         Value::fact("frame.right", insets.right),
         Value::fact("frame.bottom", insets.bottom),
-        Value::fact("frame.radius", m.radius),
+        // A maximized window's frame fills its area: square corners.
+        Value::fact("frame.radius", if target.maximized { 0.0 } else { m.radius }),
         Value::fact("frame.corner", m.corner()),
         Value::fact("frame.grip", geometry::TOP_GRIP),
         Value::fact("frame.button", m.button),
@@ -1514,12 +1515,20 @@ impl Wm {
             }
             // The content's corners follow the frame's; without a frame
             // (maximized), only a window larger than its slot is clipped.
-            let clip = geometry::clip(look, &chrome.metrics, inner).or_else(|| {
-                target.clip.map(|_| Clip {
-                    size: inner,
-                    radii: [0.0; 4],
+            let clip = geometry::clip(look, &chrome.metrics, inner)
+                .map(|c| {
+                    if target.maximized {
+                        Clip { radii: [0.0; 4], ..c }
+                    } else {
+                        c
+                    }
                 })
-            });
+                .or_else(|| {
+                    target.clip.map(|_| Clip {
+                        size: inner,
+                        radii: [0.0; 4],
+                    })
+                });
             self.send_clip(id, &node, clip);
         }
     }

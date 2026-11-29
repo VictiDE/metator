@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 mod frames;
+mod maximize;
 mod outputs;
 mod polish;
 mod script;

@@ -387,7 +387,7 @@ fn windows_that_draw_their_own_get_no_frame_but_the_tiled_border() {
 }
 
 #[test]
-fn a_stacked_window_gets_a_title_bar_and_loses_it_maximized() {
+fn a_stacked_window_gets_a_title_bar_and_keeps_it_maximized() {
     let (mut h, stage) = Harness::with_stage();
     h.update(); // bindings
     h.press(super::KEY_SPACE, super::SUPER); // toggle-mode: stacking
@@ -401,7 +401,8 @@ fn a_stacked_window_gets_a_title_bar_and_loses_it_maximized() {
     assert!(log.contains(&Req::Clip(s("w1"), 400, 300, [0.0, 0.0, 10.0, 10.0])));
     let scene = stage.scene_on(surface);
 
-    // The frame asks: maximize. The window is maximized, its frame goes.
+    // The frame asks: maximize. The window is maximized and keeps its
+    // title bar (the way out again), with square corners.
     stage.send(scene, StageEvent::Maximize);
     h.settle_stage();
     let log = h.update();
@@ -410,14 +411,20 @@ fn a_stacked_window_gets_a_title_bar_and_loses_it_maximized() {
             .any(|r| matches!(r, Req::States(w, bits) if w == "w1" && bits & 1 != 0)),
         "{log:?}"
     );
-    assert!(log.contains(&Req::DecorationOffset(s("w1"), 0, 0)));
+    assert!(
+        !log.iter()
+            .any(|r| matches!(r, Req::DecorationOffset(w, 0, 0) if w == "w1")),
+        "the frame stays: {log:?}"
+    );
+    h.resize("w1", 1276, 686);
+    let log = h.update();
     assert!(
         log.contains(&Req::SyncNextCommit(s("w1"))),
-        "redrawn without a frame, in step"
+        "redrawn round the new size, in step: {log:?}"
     );
     assert!(
-        log.contains(&Req::Clip(s("w1"), 0, 0, [0.0; 4])),
-        "no clip when maximized"
+        log.contains(&Req::Clip(s("w1"), 1276, 686, [0.0; 4])),
+        "square corners when maximized: {log:?}"
     );
 
     // The frame asks: close.

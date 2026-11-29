@@ -148,8 +148,11 @@ fn a_window_dragged_against_the_left_edge_takes_the_left_half() {
     assert_eq!(model.window(w(1)).unwrap().snapped.unwrap().zone, Zone::Left);
     resized(&mut model, 1, 960, 1080);
 
-    // Dragged away it gets its size back under the pointer.
+    // Pressed, it stays snapped; dragged away (past 4 px) it gets its
+    // size back under the pointer.
     grab(&mut model, 480.0, 500.0);
+    assert!(model.window(w(1)).unwrap().snapped.is_some(), "a press is not a drag");
+    drag(&mut model, 0.0, 20.0);
     let t = model.targets();
     assert_eq!(rect(&t, 1), IRect::new(80, 200, 800, 600));
     assert_eq!(model.window(w(1)).unwrap().snapped, None);

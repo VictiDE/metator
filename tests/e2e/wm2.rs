@@ -294,7 +294,8 @@ fn snapping_under_limen() {
     s.wait_for("the hint", |st| super::frames::shells(st) >= 1);
     s.picture("snap-preview-maximize");
     s.debug(&format!("button {BTN_LEFT} release"));
-    s.wait_for("b maximized", |st| rect(st, "b") == [0, 0, 1280, 720]);
+    // Maximized, with its title bar (the way out again).
+    s.wait_for("b maximized", |st| rect(st, "b") == content([0, 0, 1280, 720]));
 
     // a kept on top: above b although b has focus.
     act(&mut s, &mut ipc, "toggle-maximize", |_| true);
