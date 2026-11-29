@@ -203,7 +203,7 @@ fn a_maximized_tiled_window_with_titles_keeps_its_title_bar() {
     // whole width (inside the outer gaps), above the others.
     double_click(&mut s, title(&st, "b"));
     let st = s.wait_for("b maximized", |st| {
-        rect(st, "b")[2] > before[2] && window(st, "b").is_some_and(|w| w["moving"] == false)
+        rect(st, "b")[2] > before[2] && window(st, "b").is_some_and(|w| w["moving"] == false) && titled(st, "b")
     });
     let [x, y, w, h] = rect(&st, "b");
     assert!(title_below_bar(&st, "b"), "{st}");
@@ -213,5 +213,5 @@ fn a_maximized_tiled_window_with_titles_keeps_its_title_bar() {
         [x, y, w, h]
     );
     double_click(&mut s, title(&st, "b"));
-    s.wait_for("b back in its column", |st| rect(st, "b") == before);
+    s.wait_for("b back in its column", |st| rect(st, "b") == before && titled(st, "b"));
 }
