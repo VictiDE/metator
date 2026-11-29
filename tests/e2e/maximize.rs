@@ -70,6 +70,11 @@ fn double_click(s: &mut Session, at: (f64, f64)) {
     }
 }
 
+/// The window's frame has its title bar (drawn round its present size).
+fn titled(st: &Value, app: &str) -> bool {
+    frame_of(st, app) == Some(expected(Look::Full))
+}
+
 /// The title bar is wholly on screen below the bar: its top edge is the
 /// usable area's.
 fn title_below_bar(st: &Value, app: &str) -> bool {
@@ -92,7 +97,9 @@ fn a_maximized_free_window_keeps_its_title_bar_below_the_bar() {
     // A double click on the title: the usable area, the title bar on it.
     double_click(&mut s, title(&st, "a"));
     let st = s.wait_for("a maximized", |st| {
-        window(st, "a").is_some_and(|w| w["moving"] == false) && rect(st, "a") != before
+        window(st, "a").is_some_and(|w| w["moving"] == false)
+            && rect(st, "a") != before
+            && (rect(st, "a") != maximized || titled(st, "a"))
     });
     eprintln!(
         "maximized: content {:?}, frame {:?}",
@@ -106,7 +113,7 @@ fn a_maximized_free_window_keeps_its_title_bar_below_the_bar() {
 
     // Again: exactly where it was.
     double_click(&mut s, title(&st, "a"));
-    let st = s.wait_for("a restored", |st| rect(st, "a") == before);
+    let st = s.wait_for("a restored", |st| rect(st, "a") == before && titled(st, "a"));
     assert!(title_below_bar(&st, "a"));
 
     // Super+M maximizes too; a drag on the title takes the window out of
@@ -115,7 +122,9 @@ fn a_maximized_free_window_keeps_its_title_bar_below_the_bar() {
     s.key(KEY_M, true);
     s.key(KEY_M, false);
     s.key(KEY_LEFTMETA, false);
-    let st = s.wait_for("a maximized by Super+M", |st| rect(st, "a") == maximized);
+    let st = s.wait_for("a maximized by Super+M", |st| {
+        rect(st, "a") == maximized && titled(st, "a")
+    });
     let from = title(&st, "a");
     let to = (from.0 + 30.0, from.1 + 200.0);
     s.drag(BTN_LEFT, from, to, 12);
@@ -131,13 +140,18 @@ fn a_maximized_free_window_keeps_its_title_bar_below_the_bar() {
     // Dragged to the top edge: maximized, below the bar.
     let from = title(&st, "a");
     s.drag(BTN_LEFT, from, (640.0, 1.0), 12);
-    let st = s.wait_for("a snapped to the top", |st| rect(st, "a") == maximized);
+    let st = s.wait_for("a snapped to the top", |st| {
+        rect(st, "a") == maximized && titled(st, "a")
+    });
     assert!(title_below_bar(&st, "a"));
 
     // Fullscreen alone covers the bar.
     let mut ipc = s.ipc();
     ipc.request("action toggle-fullscreen");
-    let st = s.wait_for("a fullscreen", |st| rect(st, "a") == [0, 0, 1280, 720]);
+    // (On software Vulkan the frame's redraw may come an update later.)
+    let st = s.wait_for("a fullscreen", |st| {
+        rect(st, "a") == [0, 0, 1280, 720] && frame_of(st, "a").map(|f| f.1) == Some([0, 0])
+    });
     assert!(bar_hidden(&st));
     assert_eq!(
         frame_of(&st, "a").map(|f| f.1),
@@ -145,7 +159,7 @@ fn a_maximized_free_window_keeps_its_title_bar_below_the_bar() {
         "no frame when fullscreen"
     );
     ipc.request("action toggle-fullscreen");
-    let st = s.wait_for("a maximized again", |st| rect(st, "a") == maximized);
+    let st = s.wait_for("a maximized again", |st| rect(st, "a") == maximized && titled(st, "a"));
     assert!(!bar_hidden(&st) && title_below_bar(&st, "a"));
 
     // The bar goes (the shell restarts it): the usable area is the whole
@@ -167,7 +181,9 @@ fn a_maximized_free_window_keeps_its_title_bar_below_the_bar() {
             "40",
         ],
     );
-    let st = s.wait_for("a under the bar again", |st| rect(st, "a") == maximized);
+    let st = s.wait_for("a under the bar again", |st| {
+        rect(st, "a") == maximized && titled(st, "a")
+    });
     assert!(title_below_bar(&st, "a"));
 }
 

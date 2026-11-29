@@ -306,7 +306,9 @@ fn frames_under_limen() {
     let t = title(&st, "b");
     s.click(t, BTN_LEFT);
     s.click(t, BTN_LEFT);
-    let st = s.wait_for("b maximized", |st| rect(st, "b") == [2, 32, 1276, 686]);
+    let st = s.wait_for("b maximized", |st| {
+        rect(st, "b") == [2, 32, 1276, 686] && frame_of(st, "b") == Some(full)
+    });
     assert_eq!(frame_of(&st, "b"), Some(full), "a maximized window keeps its title bar");
     ipc.request("action toggle-maximize");
     s.wait_for("b restored", |st| rect(st, "b") == after);
