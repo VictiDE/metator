@@ -463,7 +463,10 @@ impl Model {
                 self.effects.push(Effect::EndDirect(id, still));
             }
             (GrabKind::Move, true) => {
-                if let Some(drop) = grab.hint {
+                // Where it lands now: the workspace shown under the pointer
+                // may have changed since the last motion.
+                let hint = grab.hint.and_then(|_| self.drop_hint(id, grab.pointer_now()));
+                if let Some(drop) = hint {
                     let from = self.windows[&id].workspace;
                     if from == drop.workspace {
                         let ws = self.workspace_mut(from).expect("window's workspace exists");

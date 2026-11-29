@@ -409,3 +409,28 @@ fn a_window_resized_behind_another_stays_hidden() {
     assert!(targets.windows[&w(2)].visible);
     assert!(!targets.windows[&w(1)].visible);
 }
+
+/// the workspace shown under the pointer, and focus with it.
+#[test]
+fn a_tiled_drop_lands_where_the_pointer_is_now() {
+    let mut model = model(Mode::Tiling);
+    open(&mut model, 1);
+    open(&mut model, 2);
+    model.targets();
+    press(&mut model, 100.0, 100.0, PointerAction::Move);
+    model.apply(Input::PointerOpMotion {
+        seat: SEAT,
+        delta: PointF::new(10.0, 0.0),
+    });
+    model.targets();
+    // The other window goes down a workspace, and the view follows it.
+    command(&mut model, Command::FocusWindow(w(2)));
+    command(&mut model, Command::MoveWindowToWorkspace(Vertical::Down));
+    model.apply(Input::PointerOpReleased {
+        seat: SEAT,
+        velocity: PointF::default(),
+    });
+    let targets = model.targets();
+    let focus = targets.focus.unwrap();
+    assert!(targets.windows[&focus].visible, "focus on hidden {focus:?}");
+}
