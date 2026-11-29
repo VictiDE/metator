@@ -5,7 +5,7 @@ Statements the design implies, each checked by `tests/properties` (the `properti
 ## How the checks run
 
 - **The alphabet** (`tests/properties/arb.rs`): windows opening and closing (size hints, fixed sizes, dialogs, modal dialogs, app ids and titles that rules match, windows opened before anything is known of them), what windows commit and say about themselves later (titles, hints, parents, modality), clicks, every request a window makes (move, resize, maximize, fullscreen on an output, minimize), every command a binding or the shell can run (focus, move and swap in four directions, workspaces, outputs, layout switches and messages, tiling and stacking, floating, maximize, fullscreen, minimize, the scratchpad, on top, on all workspaces, keyboard snapping, whole columns, the end of a three-finger swipe across the strip), pointer bindings and operations (whole drags that release, end by the binding's button, are cancelled by a mode switch, floating, fullscreen, minimizing, closing, the output going or a workspace move, or are left running), outputs added (with connector names and monitor identities), removed, replugged within one update, resized, given a bar, renamed, recognised; activation, urgency and the bell; configuration reloads (layout parameters, rules, focus policy, the layout cycle, snapping, named workspaces, remembering); and a restart.
-- **The harness** (`harness.rs`) feeds them the way the connection does: an output's identity before the output, its geometry after it, a window's size after the window; motions measured from the press; a new metator learns the outputs, then every window in stacking order with the tag the old one kept (`metator ws=DP-1:2 min name=web`), its size, whether its node was shown, and the focused window.
+- **The harness** (`harness.rs`) feeds them the way the connection does: an output's identity before the output, its geometry after it, a window's size after the window; motions measured from the press; a new metator, started with the configuration as it is (not the mode the old one had), learns the outputs, then every window in stacking order with the tag the old one kept, written and read as the connection does (`wire::write_tag`, `wire::read_tag`: `metator ws=DP-1:2 v=2 on mode=stacking lay=columns col=0,1 h=1 float free=10,20,800,600 ... name=web`), its size, whether its node was shown, and the focused window.
 - **Every update**: the model's targets are computed, the effects of the update checked as a protocol, then every invariant below; then a second update without input must change nothing.
 - `METATOR_PROPTEST_CASES=N` sets the number of cases (the defaults keep the target under 30 s; 30 000 cases in release take about ten seconds a property on a laptop).
 
@@ -30,6 +30,7 @@ Statements the design implies, each checked by `tests/properties` (the `properti
 - **I-G4** Shown tiles do not overlap (a maximized window in a list layout is laid over the rest on purpose; a window moved with the pointer follows it). Without gaps, edges computed apart may round one pixel into each other.
 - **I-G5** A fullscreen window covers its whole output, and the bar's layer there is hidden while it is shown.
 - **I-G6** A free resize asks for a size within the window's hints and at least 32 × 32 (after a motion; before one it asks for the size the window has).
+- **I-G8** A free window does not run away with what it commits: a client that commits every size it is proposed times the same factor is followed for `Growth::ROUNDS` (3) rounds, then kept at the size it was proposed; a commit beyond `Growth::AREAS` (2) times its output's usable area is taken at that area (`tests/model/stacking.rs`; a soak run windows on outputs of mixed scales).
 - **I-G7** A window of a tiled strip (not fullscreen, not being moved with the pointer) is in its workspace's strip (`WindowTarget::strip`: the group confined to its output's usable area) and drawn, as far as the model knows (`drawn_rect`, which the hit test uses), only inside it: a column scrolled off its output is on no other.
 - **I-N1** No negative size, nothing that overflows, opacity between 0 and 1, finite direct positions and velocities.
 - **I-N2** No output, an output of no size, 500 windows: nothing panics, every check holds.
@@ -60,9 +61,18 @@ Statements the design implies, each checked by `tests/properties` (the `properti
 - **I-O3** After an output changes, a free window that was on it, at least partly, still is.
 - **I-L3** What is done on the focused output leaves the windows of the others where they are.
 - **I-R1** A restart puts every window back: per output the same workspaces in the same order with the same windows (named ones by name), the same windows minimized and shown, the same focus.
-- **I-R2** A tag says what was written into it.
+- **I-R2** A tag says what was written into it: the place, minimized and the name in the form an older metator wrote (still read), and the whole state in the current one.
+- **I-R3** A restart is invisible: the mode, per output the shown workspace and every workspace's layout, every window's target (where, shown, tiled, maximized, fullscreen), floating and minimized, and the focus are what they were. The tag carries what limen does not know: whether the workspace was shown, the mode, the workspace's layout, the window's column and row with the column's width, its height share, tabs and the active window and row, the strip's scroll, floating, the free geometry from the usable area's corner, a snap zone and the place before it, maximized, fullscreen, on top, on all workspaces, the scratchpad, and its place in the workspace's focus history.
 - **I-K1** Configuration reloads as victi-config gives them, at any point, keep every invariant.
 - **I-H1** The events of one update, in any order limen may send them, end in the same targets (the fake compositor, `tests/compositor/takeover.rs`).
+
+## The switcher and the overview (`tests/compositor/frames.rs`)
+
+Not generated: metator's own surfaces against the fake compositor, with a stage that draws or does not (found in a soak run).
+
+- **I-K1** The switcher and the overview's overlay get the keyboard only once their first picture is on screen; one that has not drawn within `KeyHold::FIRST_FRAME` (3 s) of being made closes (the overview leaves), and the focused window kept the keyboard meanwhile.
+- **I-K2** One that was given the keyboard and has not had it enter within `KeyHold::ENTER` (1 s) closes; one that loses it (to a lock screen, an exclusive layer) closes. Neither stays open without the keyboard where metator has a keyboard to see it with.
+- **I-K3** Closing never waits for a key release: a switcher whose modifiers were let go before it had the keyboard reads them from the modifiers that come with the keyboard's `enter`, and switches.
 
 ## Layouts on their own (`layout.rs`)
 
