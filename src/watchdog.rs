@@ -14,9 +14,9 @@
 //! dispatches (events between updates) are watched the same way: a main
 //! thread stuck there holds up the next update just as much.
 //!
-//! An update open [`DUMP_AFTER`] (1 s) also has every thread's stack
-//! written to the log, once ([`crate::stacks`]): the next stall says what
-//! held it, not only in which step.
+//! An update (or a step of the loop) open [`DUMP_AFTER`] (1 s) also has
+//! every thread's stack written to the log, once ([`crate::stacks`]): the
+//! next stall says what held it, not only in which step.
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -275,7 +275,7 @@ fn watch(shared: &Shared) {
         let dump_due = shared
             .dump
             .as_ref()
-            .filter(|_| !open.dumped && open.what == "update")
+            .filter(|_| !open.dumped)
             .map(|(after, _)| since + *after);
         let now = Instant::now();
         if let Some(at) = dump_due
@@ -375,7 +375,6 @@ mod tests {
         assert!(
             matches!(stacks[0], Report::Stacks { step, stacks, .. } if step == "the targets" && stacks == "the stacks")
         );
-        // Not for the loop's own dispatches.
         drop(seen);
     }
 

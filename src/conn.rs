@@ -910,7 +910,12 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
             };
 
             if wayland_ready {
-                match guard.read() {
+                // Reading waits for every other thread that prepared to
+                // read this connection (scaena's): watched like the rest.
+                wm.watchdog.begin("main loop", "reading the compositor's events");
+                let read = guard.read();
+                wm.watchdog.end();
+                match read {
                     Ok(_) => {}
                     Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
                     Err(e) => return closed_or_error(e),
