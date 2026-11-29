@@ -8,7 +8,6 @@ use std::path::{Path, PathBuf};
 
 use limen_protocols::window_management::server::limen_layer_v1::Layer;
 use limen_protocols::window_management::server::limen_window_v1::Edges;
-use metator::policy::ExtraConfig;
 use serde_json::Value;
 use victi_config::{MetatorConfig, Mode};
 
@@ -18,6 +17,7 @@ const BTN_LEFT: u32 = 0x110;
 const BTN_RIGHT: u32 = 0x111;
 const KEY_RIGHT: u32 = 0xff53;
 const CTRL: u32 = 4;
+const ALT: u32 = 8;
 const MAXIMIZED: u32 = 1;
 const FULLSCREEN: u32 = 2;
 const RESIZING: u32 = 4;
@@ -429,23 +429,23 @@ fn dialogs_and_fixed_size_windows_float_centred() {
 
 const RULES: &str = r#"
 [[rules]]
-app-id = "calc*"
+app_id = "calc*"
 floating = true
 size = [400, 600]
 opacity = 0.75
 
 [[rules]]
-app-id = "/^music$/"
+app_id = "/^music$/"
 workspace = 2
 focus = false
 "#;
 
 #[test]
 fn window_rules_apply_when_a_window_opens() {
-    let extra: ExtraConfig =
-        victi_config::load_str(Path::new("metator-extra.toml"), RULES).expect("the rules are valid");
+    let config: MetatorConfig =
+        victi_config::load_str(Path::new("metator.toml"), RULES).expect("the rules are valid");
     let mut h = Harness::new();
-    h.connect_with(MetatorConfig::default(), None, move |o| o.extra = extra);
+    h.connect(config, None);
     desktop(&mut h);
     h.add_window("w1");
     h.update();
@@ -466,17 +466,17 @@ fn window_rules_apply_when_a_window_opens() {
     assert!(!log.iter().any(|r| matches!(r, Req::Opacity(..))));
 
     // An invalid rule is reported by the loader.
-    let bad = victi_config::load_str::<ExtraConfig>(Path::new("x.toml"), "[[rules]]\napp-id = \"/(/\"\n");
+    let bad = victi_config::load_str::<MetatorConfig>(Path::new("x.toml"), "[[rules]]\napp_id = \"/\"\ntitle = \"//\"\n");
     assert!(bad.is_err());
     assert_eq!(h.finish(), Exit::Finished);
 }
 
 #[test]
 fn focus_follows_the_mouse_when_asked() {
-    let extra: ExtraConfig =
-        victi_config::load_str(Path::new("metator-extra.toml"), "[focus]\nfollows-mouse = true\n").unwrap();
+    let config: MetatorConfig =
+        victi_config::load_str(Path::new("metator.toml"), "[focus]\nfollows_mouse = true\n").unwrap();
     let mut h = Harness::new();
-    h.connect_with(MetatorConfig::default(), None, move |o| o.extra = extra);
+    h.connect(config, None);
     desktop(&mut h);
     h.add_window("w1");
     h.add_window("w2");
@@ -549,5 +549,148 @@ fn a_window_moves_to_another_output() {
     let state = ipc.request("state");
     assert_eq!(state["state"]["focus"]["output"], "wl_output-31");
     assert_eq!(state["state"]["outputs"][1]["focused"], true);
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+#[test]
+fn the_new_actions_run_from_their_default_keys() {
+    use metator::bindings::keys::mask::{CTRL as KCTRL, MOD4, SHIFT as KSHIFT};
+    const KEY_M: u32 = 0x6d;
+    const KEY_F: u32 = 0x66;
+    const KEY_1: u32 = 0x31;
+    const KEY_2: u32 = 0x32;
+    let mut h = Harness::new();
+    h.connect(stacking(), None);
+    h.add_output(30, (0, 0, 1920, 1080), (0, 0, 1920, 1080));
+    h.add_output(31, (1920, 0, 1280, 1024), (1920, 0, 1280, 1024));
+    h.add_seat();
+    h.add_window("w1");
+    h.resize("w1", 800, 600);
+    h.update();
+
+    // Super+M: toggle-maximize.
+    h.press(KEY_M, MOD4);
+    let log = h.update();
+    assert!(log.contains(&Req::States(s("w1"), MAXIMIZED)), "{log:#?}");
+    h.resize("w1", 1920, 1080);
+    h.update();
+    h.press(KEY_M, MOD4);
+    let log = h.update();
+    assert!(log.contains(&Req::States(s("w1"), 0)), "{log:#?}");
+    h.resize("w1", 800, 600);
+    h.update();
+
+    // Super+Shift+F: toggle-fullscreen.
+    h.press(KEY_F, MOD4 | KSHIFT);
+    let log = h.update();
+    assert!(log.contains(&Req::States(s("w1"), FULLSCREEN)), "{log:#?}");
+    h.press(KEY_F, MOD4 | KSHIFT);
+    let log = h.update();
+    assert!(log.contains(&Req::States(s("w1"), 0)), "{log:#?}");
+
+    // Super+2 shows the empty second workspace, Super+1 comes back.
+    h.press(KEY_2, MOD4);
+    let log = h.update();
+    assert!(log.contains(&Req::Hide(s("w1"))) && log.contains(&Req::ClearFocus), "{log:#?}");
+    h.press(KEY_1, MOD4);
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("w1"))), "{log:#?}");
+
+    // Super+Ctrl+Shift+Right: move-window-to-output-right.
+    h.press(0xff53, MOD4 | KCTRL | KSHIFT);
+    let log = h.update();
+    assert_eq!(position(&log, "w1"), Some((2400, 240)), "{log:#?}");
+    // And back with Super+Ctrl+Shift+Left.
+    h.press(0xff51, MOD4 | KCTRL | KSHIFT);
+    let log = h.update();
+    assert_eq!(position(&log, "w1"), Some((480, 240)), "{log:#?}");
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+#[test]
+fn a_bound_focus_workspace_goes_to_the_workspace_it_names() {
+    let config: MetatorConfig = victi_config::load_str(
+        Path::new("metator.toml"),
+        "[[bindings]]\nchord = \"Alt+X\"\naction = \"focus-workspace\"\nworkspace = 2\n",
+    )
+    .unwrap();
+    let mut h = Harness::new();
+    h.connect(config, None);
+    desktop(&mut h);
+    h.add_window("w1");
+    h.update();
+    h.press(0x78, 8);
+    let log = h.update();
+    assert!(log.contains(&Req::Hide(s("w1"))), "{log:#?}");
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+#[test]
+fn rules_pointer_bindings_and_focus_options_reload_live() {
+    let (tx, rx) = mpsc::channel();
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), Some(rx));
+    desktop(&mut h);
+    h.add_window("w1");
+    h.add_window("w2");
+    h.update();
+    assert!(h.fake.pointer_binding(BTN_LEFT, SUPER).is_some(), "the default pointer bindings");
+
+    // Nothing follows the pointer yet.
+    h.pointer_at(400.0, 400.0);
+    let log = h.update();
+    assert!(!log.iter().any(|r| matches!(r, Req::Focus(_))), "{log:#?}");
+
+    // New rules, a pointer binding on another modifier, focus follows mouse.
+    let load = |source: &str| -> MetatorConfig {
+        victi_config::load_str(Path::new("metator.toml"), source).unwrap()
+    };
+    let config = load(
+        "[focus]\nfollows_mouse = true\n\
+         [[pointer_bindings]]\nchord = \"Alt+MouseLeft\"\naction = \"move-window\"\n\
+         [[rules]]\napp_id = \"calc*\"\nfloating = true\nsize = [400, 600]\n",
+    );
+    tx.send(ConfigEvent::Updated(config.clone())).unwrap();
+    h.pump_until("update_dirty", |f| f.dirty_requests > 0);
+    let log = h.update();
+    assert!(h.fake.pointer_binding(BTN_LEFT, SUPER).is_none(), "the old binding is gone");
+    assert!(h.fake.pointer_binding(BTN_LEFT, ALT).is_some(), "Alt + left is registered");
+    assert!(!log.is_empty());
+
+    // Focus follows the mouse now: with the next update the window under it
+    // (w1) gets focus.
+    h.pointer_at(400.0, 400.0);
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("w1"))), "{log:#?}");
+
+    // The new rule applies to the next window.
+    add_window_as(&mut h, "calc", "calculator");
+    let log = h.update();
+    assert!(log.contains(&Req::Propose(s("calc"), 400, 600)), "{log:#?}");
+
+    // A configuration whose regular expression does not compile is not
+    // applied (it asks for no update); what was in force stays.
+    let mut broken = config.clone();
+    broken.rules.push(victi_config::Rule {
+        title: Some(victi_config::Pattern::Regex("(".into())),
+        floating: Some(false),
+        ..victi_config::Rule::default()
+    });
+    broken.pointer_bindings.clear();
+    tx.send(ConfigEvent::Updated(broken)).unwrap();
+    // A good change after it shows the broken one did not apply.
+    let mut next = config;
+    next.rules.clear();
+    tx.send(ConfigEvent::Updated(next)).unwrap();
+    let dirty = h.fake.dirty_requests;
+    h.pump_until("update_dirty", |f| f.dirty_requests > dirty);
+    h.update();
+    assert!(h.fake.pointer_binding(BTN_LEFT, ALT).is_some(), "the broken configuration was skipped");
+    assert_eq!(h.fake.dirty_requests, dirty + 1, "only the good one asked for an update");
+
+    // The rule is gone in the last one: a new window is not floated.
+    add_window_as(&mut h, "calc", "calculator2");
+    let log = h.update();
+    assert!(!log.contains(&Req::Propose(s("calc"), 400, 600)), "{log:#?}");
     assert_eq!(h.finish(), Exit::Finished);
 }

@@ -16,9 +16,8 @@
 //!
 //! A window without an app id or title is matched as if it were empty.
 //!
-//! The types here are plain data. Where they come from is the seam in
-//! [`crate::policy`]: today `metator-extra.toml`, later `metator.toml`
-//! through victi-config.
+//! The types here are plain data. They come from `[[rules]]` in
+//! `metator.toml` through [`crate::policy`].
 
 use std::fmt;
 
@@ -44,6 +43,14 @@ impl Pattern {
             })
         } else {
             Ok(Pattern::Glob(source.to_owned()))
+        }
+    }
+
+    /// Compiles a pattern victi-config has already checked for its shape.
+    pub fn from_config(pattern: &victi_config::Pattern) -> Result<Pattern, String> {
+        match pattern {
+            victi_config::Pattern::Glob(glob) => Ok(Pattern::Glob(glob.clone())),
+            victi_config::Pattern::Regex(_) => Pattern::parse(&pattern.source()),
         }
     }
 
@@ -123,8 +130,8 @@ pub struct Rule {
     /// The workspace on the output, from 1; past the last one the window
     /// goes to the empty workspace at the end.
     pub workspace: Option<usize>,
-    /// The output, by name (the connector name when the compositor's
-    /// wl_output tells it, see [`crate::wire`]).
+    /// The output, by name (the connector name when the compositor tells
+    /// it with `limen_output_v1.name`, see [`crate::wire`]).
     pub output: Option<String>,
     /// The width of the window's column, as a fraction of the usable width.
     pub column_width: Option<f64>,

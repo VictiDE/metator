@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use metator::policy::ExtraConfig;
+use metator::policy::Policy;
 use metator::{Exit, Options};
 use tracing_subscriber::EnvFilter;
 use victi_config::MetatorConfig;
@@ -16,7 +16,7 @@ use wayland_client::Connection;
 const USAGE: &str = "usage: metator [--config-dir DIR]
        metator msg REQUEST...
 
-  --config-dir DIR   read metator.toml and metator-extra.toml from DIR
+  --config-dir DIR   read metator.toml from DIR
                      (default: $XDG_CONFIG_HOME/victi or ~/.config/victi)
   -h, --help         show this help
   -V, --version      show the version
@@ -80,7 +80,13 @@ fn main() -> ExitCode {
     };
 
     let config = match victi_config::load_dir::<MetatorConfig>(&dir) {
-        Ok(config) => config,
+        Ok(config) => match Policy::from_config(&config) {
+            Ok(_) => config,
+            Err(e) => {
+                tracing::warn!("using the default configuration: {e}");
+                MetatorConfig::default()
+            }
+        },
         Err(e) => {
             tracing::warn!("using the default configuration: {e}");
             MetatorConfig::default()
@@ -99,20 +105,6 @@ fn main() -> ExitCode {
         }
     };
 
-    match victi_config::load_dir::<ExtraConfig>(&dir) {
-        Ok(extra) => options.extra = extra,
-        Err(e) => tracing::warn!("ignoring metator-extra.toml: {e}"),
-    }
-    let _watch_extra = match victi_config::watch_channel::<ExtraConfig>(&dir) {
-        Ok((handle, events)) => {
-            options.extra_events = Some(events);
-            Some(handle)
-        }
-        Err(e) => {
-            tracing::warn!("changes to metator-extra.toml will not apply live: {e}");
-            None
-        }
-    };
     let display = std::env::var("WAYLAND_DISPLAY").ok();
     options.ipc_socket = metator::ipc::socket_path(display.as_deref());
     if options.ipc_socket.is_none() {

@@ -30,18 +30,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::mpsc::Receiver;
-use std::thread;
 
 use limen_protocols::window_management::client::limen_layer_v1::Layer;
 use limen_protocols::window_management::client::limen_node_v1::{self, LimenNodeV1};
 use limen_protocols::window_management::client::limen_seat_v1;
 use limen_protocols::window_management::client::limen_window_v1::{self, States};
-use victi_config::ConfigEvent;
 use wayland_client::globals::GlobalList;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 
-use crate::bindings::actions::Named;
 use crate::bindings::pointer::PointerBindings;
 use crate::conn::{Pending, Wm};
 use crate::geom::{IRect, PointF};
@@ -49,7 +45,7 @@ use crate::inbox::{Inbound, Inbox};
 use crate::ipc;
 use crate::mirror::{LayerId, Mirror, MirrorWindow};
 use crate::model::{Effect, Input, Model, OutputId, Request, SeatId, Targets, WindowId, WindowInfo, WindowTarget};
-use crate::policy::{ExtraConfig, Policy};
+use crate::policy::Policy;
 use crate::stack::interact::Edges;
 use crate::state_out;
 
@@ -57,9 +53,8 @@ use crate::state_out;
 pub struct Wire {
     pub(crate) pointer: PointerBindings,
     policy: Policy,
-    extra: ExtraConfig,
     /// A new policy, applied at the next update.
-    pending_policy: Option<Policy>,
+    pub(crate) pending_policy: Option<Policy>,
     fed_info: BTreeMap<WindowId, WindowInfo>,
     fed_geometry: BTreeMap<OutputId, IRect>,
     /// The output keys (connector names) the model was given.
@@ -73,30 +68,17 @@ pub struct Wire {
 
 /// What [`Wire::new`] needs from [`crate::Options`].
 pub struct WireOptions {
-    pub extra: ExtraConfig,
-    pub extra_events: Option<Receiver<ConfigEvent<ExtraConfig>>>,
+    /// The policy of the starting configuration.
+    pub policy: Policy,
     pub ipc_socket: Option<PathBuf>,
 }
 
 impl Wire {
     pub fn new(_globals: GlobalList, options: WireOptions, model: &mut Model) -> std::io::Result<Wire> {
-        let policy = options.extra.policy().unwrap_or_else(|e| {
-            tracing::warn!("metator-extra.toml: {e}; using the defaults");
-            Policy::default()
-        });
+        let policy = options.policy;
         model.apply(Input::Rules(policy.rules.clone()));
         model.apply(Input::Focus(policy.focus));
         let inbox = Inbox::new()?;
-        if let Some(events) = options.extra_events {
-            let sender = inbox.sender()?;
-            thread::Builder::new().name("metator-extra".into()).spawn(move || {
-                for event in events {
-                    if !sender.send(Inbound::Extra(event)) {
-                        return;
-                    }
-                }
-            })?;
-        }
         let ipc = match options.ipc_socket {
             Some(path) => match ipc::Server::start(&path, inbox.sender()?, state_out::snapshot(model)) {
                 Ok(server) => Some(server),
@@ -110,7 +92,6 @@ impl Wire {
         Ok(Wire {
             pointer: PointerBindings::new(policy.pointer_bindings.clone()),
             policy,
-            extra: options.extra,
             pending_policy: None,
             fed_info: BTreeMap::new(),
             fed_geometry: BTreeMap::new(),
@@ -392,30 +373,9 @@ impl Wm {
         let mut dirty = false;
         for message in self.wire.inbox.drain() {
             match message {
-                Inbound::Action(Named::Config(action)) => {
+                Inbound::Action(action) => {
                     self.pending.push(Pending::Action(action));
                     dirty = true;
-                }
-                Inbound::Action(Named::Command(command)) => {
-                    self.pending.push(Pending::Input(Input::Command(command)));
-                    dirty = true;
-                }
-                Inbound::Extra(ConfigEvent::Updated(extra)) => {
-                    if extra == self.wire.extra {
-                        continue;
-                    }
-                    match extra.policy() {
-                        Ok(policy) => {
-                            tracing::info!("metator-extra.toml changed");
-                            self.wire.pending_policy = Some(policy);
-                            self.wire.extra = extra;
-                            dirty = true;
-                        }
-                        Err(e) => tracing::warn!("metator-extra.toml not applied: {e}"),
-                    }
-                }
-                Inbound::Extra(ConfigEvent::Failed(e)) => {
-                    tracing::warn!("metator-extra.toml not applied, keeping the last good one: {e}");
                 }
             }
         }

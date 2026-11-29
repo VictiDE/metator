@@ -62,7 +62,7 @@ pub enum Request {
     State,
     Version,
     Subscribe,
-    Action(actions::Named),
+    Action(victi_config::Action),
 }
 
 /// Splits a line into words: spaces separate, double quotes group (with
@@ -351,17 +351,17 @@ mod tests {
         assert!(parse("state now").is_err());
         assert_eq!(
             parse("action toggle-fullscreen"),
-            Ok(Request::Action(actions::Named::Command(Command::ToggleFullscreen)))
+            Ok(Request::Action(victi_config::Action::ToggleFullscreen))
         );
         assert_eq!(
             parse("action focus-workspace 3"),
-            Ok(Request::Action(actions::Named::Command(Command::FocusWorkspace(3))))
+            Ok(Request::Action(victi_config::Action::FocusWorkspace { workspace: 3 }))
         );
         assert_eq!(
             parse("action spawn foot -e top"),
-            Ok(Request::Action(actions::Named::Config(victi_config::Action::Spawn {
+            Ok(Request::Action(victi_config::Action::Spawn {
                 command: vec!["foot".into(), "-e".into(), "top".into()],
-            })))
+            }))
         );
         assert!(parse("action spawn").is_err());
         assert!(parse("action close-window now").is_err());
