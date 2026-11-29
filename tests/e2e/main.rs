@@ -460,9 +460,11 @@ fn metator_under_limen() {
     let st = s.super_drag(BTN_LEFT, (300.0, 300.0), (400.0, 350.0));
     assert_eq!(rect(&st, "b"), [108, 90, 628, 672]);
 
-    // Super + right drag near the bottom-right corner resizes from there.
+    // Super + right drag near the bottom-right corner resizes from there;
+    // the bottom edge, which ends 2 px short of the usable area's (720),
+    // sticks to it (magnetic edges).
     let st = s.super_drag(BTN_RIGHT, (600.0, 650.0), (680.0, 610.0));
-    assert_eq!(content(&st, "b"), [708, 632]);
+    assert_eq!(content(&st, "b"), [708, 630]);
     assert_eq!(&rect(&st, "b")[..2], &[108, 90]);
 
     // Fullscreen covers the output and hides the bar; leaving restores both.
@@ -470,14 +472,14 @@ fn metator_under_limen() {
     let st = s.wait_for("b fullscreen", |st| rect(st, "b") == [0, 0, 1280, 720]);
     assert!(bar_hidden(&st));
     ipc.request("action toggle-fullscreen");
-    let st = s.wait_for("b back", |st| rect(st, "b") == [108, 90, 708, 632]);
+    let st = s.wait_for("b back", |st| rect(st, "b") == [108, 90, 708, 630]);
     assert!(!bar_hidden(&st));
 
     // Maximized: the usable area.
     ipc.request("action toggle-maximize");
     s.wait_for("b maximized", |st| rect(st, "b") == [0, 32, 1280, 688]);
     ipc.request("action toggle-maximize");
-    s.wait_for("b restored", |st| rect(st, "b") == [108, 90, 708, 632]);
+    s.wait_for("b restored", |st| rect(st, "b") == [108, 90, 708, 630]);
 
     // The bar learns about focus changes.
     ipc.request("action focus-right");

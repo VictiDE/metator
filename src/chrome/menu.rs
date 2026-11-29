@@ -16,6 +16,14 @@ pub enum Item {
     Tile,
     WorkspaceUp,
     WorkspaceDown,
+    /// Keep the window above the others.
+    OnTop,
+    /// Stop keeping it above.
+    NotOnTop,
+    /// Show it on every workspace.
+    AllWorkspaces,
+    /// Show it on its workspace only.
+    OneWorkspace,
     Close,
 }
 
@@ -30,6 +38,10 @@ impl Item {
             Item::Tile => "Tile",
             Item::WorkspaceUp => "Move to workspace above",
             Item::WorkspaceDown => "Move to workspace below",
+            Item::OnTop => "Always on top",
+            Item::NotOnTop => "Not always on top",
+            Item::AllWorkspaces => "On all workspaces",
+            Item::OneWorkspace => "Only on this workspace",
             Item::Close => "Close",
         }
     }
@@ -58,6 +70,22 @@ pub fn items(maximized: bool, floating: bool, tiling: bool, above: bool, below: 
     }
     out.push(Item::Close);
     out
+}
+
+/// The menu with the window's flags too, before Close: kept on top, on
+/// every workspace.
+pub fn with_flags(mut items: Vec<Item>, on_top: bool, sticky: bool) -> Vec<Item> {
+    let at = items.iter().position(|i| *i == Item::Close).unwrap_or(items.len());
+    let flags = [
+        if on_top { Item::NotOnTop } else { Item::OnTop },
+        if sticky {
+            Item::OneWorkspace
+        } else {
+            Item::AllWorkspaces
+        },
+    ];
+    items.splice(at..at, flags);
+    items
 }
 
 /// Sizes of a list card (the menu, the switcher).

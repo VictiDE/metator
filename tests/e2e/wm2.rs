@@ -197,3 +197,102 @@ fn a_tabbed_column_under_limen() {
     act(&mut s, &mut ipc, "focus-down", |st| st["focus"]["app_id"] == "c");
     s.wait_for("c shown again", |st| visible(st, "c") && !visible(st, "b"));
 }
+
+#[test]
+fn snapping_under_limen() {
+    let Some((bin, scenes)) = setup() else {
+        return;
+    };
+    let mut s = Session::start_with(
+        &bin,
+        Setup {
+            name: "snapping",
+            outputs: None,
+            config: "mode = \"stacking\"\n",
+            scenes: Some(&scenes),
+            files: &[],
+            env: &[],
+        },
+    );
+    background(&mut s);
+    s.open_window("a", "c84040");
+    s.open_window("b", "4060c8");
+    let st = s.settle();
+    let [x, y, w, _] = rect(&st, "b");
+    // Hold b by its title bar and drag it against the left edge: the
+    // drop hint shows the left half while the pointer is there.
+    let from = (x as f64 + w as f64 / 3.0, y as f64 - 16.0);
+    s.debug(&format!("pointer {} {}", from.0, from.1));
+    s.settle();
+    s.debug(&format!("button {BTN_LEFT} press"));
+    s.settle();
+    for i in 1..=10 {
+        let t = f64::from(i) / 10.0;
+        s.debug(&format!(
+            "pointer {} {}",
+            from.0 + (1.0 - from.0) * t,
+            from.1 + (360.0 - from.1) * t
+        ));
+        s.settle();
+    }
+    s.wait_for("the hint", |st| super::frames::shells(st) >= 1);
+    s.picture("snap-preview-left");
+    s.debug(&format!("button {BTN_LEFT} release"));
+    // The frame is part of the half: the content is the half less it.
+    let content = |outer: [i64; 4]| {
+        use metator::chrome::geometry::{Insets, Look, Metrics};
+        let i = Insets::of(Look::Full, &Metrics::default());
+        let (l, t, r, b) = (
+            i64::from(i.left),
+            i64::from(i.top),
+            i64::from(i.right),
+            i64::from(i.bottom),
+        );
+        [outer[0] + l, outer[1] + t, outer[2] - l - r, outer[3] - t - b]
+    };
+    s.wait_for("b on the left half", |st| rect(st, "b") == content([0, 0, 640, 720]));
+    s.picture("snapped-left");
+
+    // Super+Alt+Up: the top left quarter.
+    let mut ipc = s.ipc();
+    act(&mut s, &mut ipc, "snap-up", |_| true);
+    s.wait_for("b in the top left quarter", |st| {
+        rect(st, "b") == content([0, 0, 640, 360])
+    });
+    s.picture("snapped-top-left");
+    // And back to where it was.
+    act(&mut s, &mut ipc, "snap-right", |_| true);
+    s.wait_for("b back", |st| rect(st, "b")[2] == w);
+
+    // The top edge: maximized, previewed as the whole usable area.
+    let st = s.settle();
+    let [x, y, w, _] = rect(&st, "b");
+    let from = (x as f64 + w as f64 / 3.0, y as f64 - 16.0);
+    s.debug(&format!("pointer {} {}", from.0, from.1));
+    s.settle();
+    s.debug(&format!("button {BTN_LEFT} press"));
+    s.settle();
+    for i in 1..=10 {
+        let t = f64::from(i) / 10.0;
+        s.debug(&format!(
+            "pointer {} {}",
+            from.0 + (640.0 - from.0) * t,
+            from.1 + (1.0 - from.1) * t
+        ));
+        s.settle();
+    }
+    s.wait_for("the hint", |st| super::frames::shells(st) >= 1);
+    s.picture("snap-preview-maximize");
+    s.debug(&format!("button {BTN_LEFT} release"));
+    s.wait_for("b maximized", |st| rect(st, "b") == [0, 0, 1280, 720]);
+
+    // a kept on top: above b although b has focus.
+    act(&mut s, &mut ipc, "toggle-maximize", |_| true);
+    act(&mut s, &mut ipc, "focus-left", |st| st["focus"]["app_id"] == "a");
+    act(&mut s, &mut ipc, "toggle-always-on-top", |_| true);
+    act(&mut s, &mut ipc, "focus-right", |st| st["focus"]["app_id"] == "b");
+    let st = s.settle();
+    let stack = |id: &str| window(&st, id).unwrap()["stack"].as_i64().unwrap();
+    assert!(stack("a") > stack("b"), "a is drawn above b: {st}");
+    s.picture("on-top");
+}

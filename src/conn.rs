@@ -77,6 +77,9 @@ pub struct Options {
     /// Frames, the switcher and the overview (`crate::chrome`); nothing is
     /// drawn without a scene runtime.
     pub chrome: ChromeOptions,
+    /// Where the sizes and places of free windows are kept between runs;
+    /// without one, `METATOR_STATE_FILE`, then the seam's setting.
+    pub state_file: Option<PathBuf>,
 }
 
 impl Options {
@@ -89,6 +92,7 @@ impl Options {
             spawn: Box::new(actions::spawn),
             ipc_socket: None,
             chrome: ChromeOptions::default(),
+            state_file: None,
         }
     }
 }
@@ -152,6 +156,8 @@ pub struct Wm {
     in_update: bool,
     /// Updates finished so far.
     updates: u64,
+    /// Where the remembered sizes and places go, and the version written.
+    state_file: Option<(PathBuf, u64)>,
     /// The mirror's stacking order may differ from the compositor's: a node
     /// was made after the first update for a window placed before metator
     /// bound, which keeps its old place in the compositor's order. The next
@@ -168,11 +174,25 @@ impl Wm {
         config: MetatorConfig,
         spawn: Spawner,
         chrome: Chrome,
+        state_file: Option<PathBuf>,
         wire: impl FnOnce(&mut Model) -> io::Result<Wire>,
     ) -> io::Result<Wm> {
         let mut model = Model::new(config::start_mode(&config), config::layout_params(&config.columns));
         let seam = crate::policy::Seam::default();
         model.set_layouts(seam.default_layout, &seam.layout_cycle);
+        model.set_snap(seam.snap);
+        model.set_remember(seam.remember_geometry);
+        let state_file = state_file
+            .or_else(|| {
+                std::env::var_os("METATOR_STATE_FILE")
+                    .filter(|p| !p.is_empty())
+                    .map(PathBuf::from)
+            })
+            .or(seam.state_file);
+        if let Some(path) = &state_file {
+            model.set_remembered(crate::state_file::load(path));
+            tracing::info!("sizes and places of free windows kept in {}", path.display());
+        }
         let wire = wire(&mut model)?;
         Ok(Wm {
             manager,
@@ -187,6 +207,7 @@ impl Wm {
             spawn,
             in_update: false,
             updates: 0,
+            state_file: state_file.map(|p| (p, 0)),
             stack_unknown: false,
             exit: None,
         })
@@ -274,6 +295,20 @@ impl Wm {
         self.in_update = false;
         self.updates += 1;
         self.publish_state();
+        self.save_state_file();
+    }
+
+    /// Writes the remembered sizes and places when they changed.
+    fn save_state_file(&mut self) {
+        let version = self.model.remembered_version();
+        if let Some((path, written)) = &mut self.state_file
+            && *written != version
+        {
+            *written = version;
+            if let Err(e) = crate::state_file::save(path, self.model.remembered()) {
+                tracing::warn!("state file {}: not written ({e})", path.display());
+            }
+        }
     }
 
     fn apply_config(&mut self, config: MetatorConfig, qh: &QueueHandle<Wm>) {
@@ -536,9 +571,14 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
         ipc_socket: options.ipc_socket,
     };
     let chrome = Chrome::new(&globals, &qh, &conn, options.chrome);
-    let mut wm = Wm::new(manager, options.config, options.spawn, chrome, |model| {
-        Wire::new(globals, wire_options, model)
-    })
+    let mut wm = Wm::new(
+        manager,
+        options.config,
+        options.spawn,
+        chrome,
+        options.state_file,
+        |model| Wire::new(globals, wire_options, model),
+    )
     .map_err(Error::Io)?;
     wm.chrome_start_watchers();
     let mut feed = options.config_events.map(feed).transpose().map_err(Error::Io)?;

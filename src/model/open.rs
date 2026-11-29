@@ -8,7 +8,9 @@
 //! 3. Floating: a rule says so, or the window is a dialog or cannot be
 //!    resized (minimum size = maximum size). Floating windows stay out of
 //!    the tiled layout and above it.
-//! 4. Free geometry: a rule's size and position, or, for a floating window
+//! 4. Free geometry: a rule's size and position; else, for an app seen
+//!    before, the size and place its last free window had (`stacking.rs`);
+//!    or, for a floating window
 //!    whose size is not known yet, centred over its parent (or its output)
 //!    once it commits its first size; it is proposed no size meanwhile, so
 //!    it picks its own. Other windows get a cascade place when they first
@@ -111,6 +113,15 @@ impl Model {
         let Some(area) = self.area_of(ws) else {
             return (None, floating);
         };
+        // An app seen before opens where its last window was, unless a rule
+        // says where (dialogs go over their parent).
+        if rule.size.is_none()
+            && rule.position.is_none()
+            && parent.is_none()
+            && let Some(rect) = self.remembered_free(info.app_id.as_deref(), area)
+        {
+            return (Some(rect), false);
+        }
         let size = rule.size.or(info.fixed_size()).map(|s| info.clamp(s));
         let over = parent.and_then(|p| self.shown_rect(p)).unwrap_or(area);
         match (rule.position, size) {

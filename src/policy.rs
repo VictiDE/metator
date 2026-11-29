@@ -24,6 +24,7 @@ use crate::geom::{Point, Size};
 use crate::layout::{Centre, Direction, Kind, Orientation};
 use crate::model::{Activation, FocusPolicy, PointerAction, Vertical};
 use crate::rules::{Pattern, Position, Rule};
+use crate::stack::snap::SnapSettings;
 
 /// Linux input event codes of the pointer buttons (`BTN_*`), as victi-config
 /// gives them (`PointerButton::code`).
@@ -86,6 +87,13 @@ pub struct Seam {
     /// Built-in chords of metator's own actions (registered when the
     /// configured `[[bindings]]` do not use the chord).
     pub own_bindings: Vec<(&'static str, Own)>,
+    /// `[stacking] snap`, `snap_edge`, `snap_corner`, `magnet`.
+    pub snap: SnapSettings,
+    /// `[stacking] remember`: sizes and places kept per app id.
+    pub remember_geometry: bool,
+    /// `[stacking] state_file`: where they are kept between runs (none:
+    /// only in memory). `METATOR_STATE_FILE` names one too.
+    pub state_file: Option<std::path::PathBuf>,
 }
 
 impl Default for Seam {
@@ -114,7 +122,16 @@ impl Default for Seam {
                 ("Super+C", Own::CentreColumn),
                 ("Super+Ctrl+Page_Up", Own::MoveColumnToWorkspace(Vertical::Up)),
                 ("Super+Ctrl+Page_Down", Own::MoveColumnToWorkspace(Vertical::Down)),
+                ("Super+Alt+Left", Own::Snap(Direction::Left)),
+                ("Super+Alt+Right", Own::Snap(Direction::Right)),
+                ("Super+Alt+Up", Own::Snap(Direction::Up)),
+                ("Super+Alt+Down", Own::Snap(Direction::Down)),
+                ("Super+Shift+T", Own::ToggleOnTop),
+                ("Super+Shift+A", Own::ToggleSticky),
             ],
+            snap: SnapSettings::default(),
+            remember_geometry: true,
+            state_file: None,
         }
     }
 }

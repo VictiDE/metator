@@ -22,7 +22,10 @@ Tested against an in-process fake compositor, and end to end against headless li
 - Several outputs, known by connector name (as limen reports it): windows of an unplugged output come back when it returns; moving windows between outputs.
 - A socket for the shell with the workspaces, focus and mode, events and actions: [docs/ipc.md](docs/ipc.md), and `metator msg`.
 
-Not built yet: snapping and edge tiling in stacking mode (docs/architecture.md, "Later"). Frames, the window menu, the switcher, the overview and the drop hint are drawn with victi-shell's `wm/` scenes (see docs/architecture.md).
+- Layouts per workspace as modules: scrolling columns (centring, preset widths, tabbed columns), master and stack, monocle, grid, spiral, dwindle ([docs/layouts.md](docs/layouts.md)).
+- Free windows snap to halves, quarters and maximized (pointer with a preview, and keyboard), have magnetic edges, open where their app's last window was, stay on screen when an output changes; windows can be kept on top or on all workspaces.
+
+Frames, the window menu, the switcher, the overview and the drop hint are drawn with victi-shell's `wm/` scenes (see docs/architecture.md).
 
 ```
 metator [--config-dir DIR]      # METATOR_LOG=debug for more logging

@@ -13,6 +13,7 @@ pub mod focus;
 pub mod grab;
 pub mod mode;
 mod open;
+mod stacking;
 pub mod window;
 pub mod workspace;
 
@@ -28,6 +29,7 @@ use crate::transition;
 pub use focus::{Activation, FocusPolicy};
 pub use grab::{DropHint, Grab, GrabKind, PointerAction};
 pub use mode::Mode;
+pub use stacking::Remembered;
 pub use window::{Window, WindowInfo};
 pub use workspace::{Output, Workspace};
 
@@ -267,6 +269,13 @@ pub enum Command {
     SetLayout(Kind),
     /// The next (true) or previous layout of the cycle on that workspace.
     CycleLayout(bool),
+    /// Snap the focused free window to the side of its output in a
+    /// direction (Super + an arrow): halves, quarters, maximized, back.
+    Snap(Direction),
+    /// Keep the focused window above the others, or not.
+    ToggleOnTop,
+    /// Show the focused window on every workspace of its output, or not.
+    ToggleSticky,
     /// Move the focused window's column (its group in the layout: the
     /// windows of its column) to the workspace above or below; the view
     /// and focus follow.
@@ -372,6 +381,12 @@ pub struct Model {
     default_layout: Kind,
     /// The layouts `next-layout` and `previous-layout` go through.
     layout_cycle: Vec<Kind>,
+    /// Snapping and magnetic edges of free windows.
+    snap: crate::stack::snap::SnapSettings,
+    /// Sizes and places are kept per app id and used.
+    remember: bool,
+    remembered: BTreeMap<String, Remembered>,
+    remembered_version: u64,
 }
 
 impl Model {
@@ -396,6 +411,10 @@ impl Model {
             identities: BTreeMap::new(),
             default_layout: Kind::Columns,
             layout_cycle: Kind::ALL.to_vec(),
+            snap: crate::stack::snap::SnapSettings::default(),
+            remember: true,
+            remembered: BTreeMap::new(),
+            remembered_version: 0,
         }
     }
 
@@ -496,8 +515,9 @@ impl Model {
         match input {
             Input::OutputAdded { id, key, area } => self.add_output(id, key, area),
             Input::OutputChanged { id, area } => {
-                if let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) {
-                    output.area = area;
+                if let Some(o) = self.outputs.iter().position(|o| o.id == id) {
+                    let old = std::mem::replace(&mut self.outputs[o].area, area);
+                    self.keep_on_output(o, old);
                 }
             }
             Input::OutputRemoved { id } => self.remove_output(id),
@@ -564,6 +584,9 @@ impl Model {
 
     /// Lays everything out and says where every window should be.
     pub fn targets(&mut self) -> Targets {
+        if self.carry_sticky() {
+            self.normalize_all();
+        }
         self.arrange();
         self.place_free_windows();
 
@@ -683,7 +706,7 @@ impl Model {
     /// below floating ones; dialogs above their parents; fullscreen windows
     /// that are shown above everything, with their dialogs.
     pub fn stacking(&self) -> Vec<WindowId> {
-        let mut order: Vec<WindowId> = match self.mode {
+        let order: Vec<WindowId> = match self.mode {
             Mode::Tiling => {
                 let (floating, mut tiled): (Vec<_>, Vec<_>) =
                     self.stack.iter().partition(|id| self.windows[*id].floating);
@@ -701,6 +724,9 @@ impl Model {
             }
             Mode::Stacking => self.stack.clone(),
         };
+        // Windows kept on top above the rest.
+        let (top, rest): (Vec<_>, Vec<_>) = order.into_iter().partition(|id| self.windows[id].on_top);
+        let mut order: Vec<WindowId> = rest.into_iter().chain(top).collect();
         self.lift_children(&mut order);
         let (fullscreen, rest): (Vec<_>, Vec<_>) = order
             .into_iter()
@@ -1027,6 +1053,7 @@ impl Model {
             let grab = self.grab.take().expect("checked");
             self.effects.push(Effect::EndPointerOp(grab.seat));
         }
+        self.remember_window(id);
         let Some(window) = self.windows.remove(&id) else {
             return;
         };
@@ -1213,6 +1240,9 @@ impl Model {
             }
             Command::FocusWindow(id) => self.bring(id),
             Command::SetLayout(kind) => self.set_layout(kind),
+            Command::Snap(direction) => self.snap_focused(direction),
+            Command::ToggleOnTop => self.toggle_on_top(),
+            Command::ToggleSticky => self.toggle_sticky(),
             Command::MoveColumnToWorkspace(direction) => {
                 let Some(focus) = self.focus else {
                     return;
@@ -1520,6 +1550,11 @@ impl Model {
         let window = self.windows.get_mut(&focus).expect("focused window exists");
         window.floating = !window.floating;
         let floating = window.floating;
+        if !floating {
+            // Tiled: on its workspace only, never snapped.
+            window.sticky = false;
+            window.snapped = None;
+        }
         if floating {
             if window.free.is_none()
                 && let Some(area) = area

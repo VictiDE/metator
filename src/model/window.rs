@@ -1,6 +1,7 @@
 //! A window's record: where it lives and its two geometries.
 
 use crate::geom::{IRect, Size};
+use crate::stack::snap::Zone;
 
 use super::{WindowId, WorkspaceId};
 
@@ -89,6 +90,23 @@ pub struct Window {
     /// its first size, it is centred again (over its parent, if it has
     /// one).
     pub centre_on_commit: bool,
+    /// Snapped to a half or a quarter of its output (free windows): its
+    /// free geometry is the zone's, and this is where it was before.
+    pub snapped: Option<Snapped>,
+    /// Kept above the other windows (below fullscreen ones).
+    pub on_top: bool,
+    /// On every workspace of its output: it goes along to whichever is
+    /// shown. Such a window is free (floating in tiling mode).
+    pub sticky: bool,
+}
+
+/// A window snapped to a part of its output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Snapped {
+    pub zone: Zone,
+    /// Its free geometry before it was snapped: a drag away gives it this
+    /// size back, the keyboard this place too.
+    pub restore: IRect,
 }
 
 impl Window {
@@ -107,6 +125,9 @@ impl Window {
             minimized: false,
             opacity: 1.0,
             centre_on_commit: false,
+            snapped: None,
+            on_top: false,
+            sticky: false,
         }
     }
 }

@@ -94,3 +94,75 @@ fn layouts_are_chosen_per_workspace_and_told_to_the_shell() {
     assert_eq!(ipc.request("action set-layout nope")["ok"], false);
     assert_eq!(h.finish(), Exit::Finished);
 }
+
+fn stacking() -> MetatorConfig {
+    MetatorConfig {
+        mode: victi_config::Mode::Stacking,
+        ..MetatorConfig::default()
+    }
+}
+
+const BTN_LEFT: u32 = 0x110;
+
+#[test]
+fn a_window_dragged_to_the_edge_snaps_and_its_place_is_kept_for_its_app() {
+    let file = std::env::temp_dir().join(format!("metator-test-{}-state.json", std::process::id()));
+    let _ = std::fs::remove_file(&file);
+    let mut h = Harness::new();
+    let path = file.clone();
+    h.connect_with(stacking(), None, move |o| o.state_file = Some(path));
+    desktop(&mut h);
+    h.add_window("w1");
+    h.resize("w1", 800, 600);
+    let log = h.update();
+    assert_eq!(position(&log, "w1"), Some((560, 260)));
+
+    // Super + drag to the left edge: the left half of the usable area.
+    h.pointer_at(600.0, 300.0);
+    h.press_button(BTN_LEFT, SUPER);
+    h.update();
+    h.direct_started("w1", 560.0, 260.0);
+    h.drag(-598.0, 0.0);
+    let log = h.update();
+    assert!(
+        log.contains(&Req::DirectPosition(s("w1"), -38.0, 260.0)),
+        "it follows the pointer: {log:?}"
+    );
+    h.release(0.0, 0.0, Some((BTN_LEFT, SUPER)));
+    let log = h.update();
+    assert_eq!(position(&log, "w1"), Some((0, 40)));
+    assert!(log.contains(&Req::Propose(s("w1"), 960, 1040)), "{log:?}");
+    h.resize("w1", 960, 1040);
+    h.update();
+
+    // The keyboard takes it back (Super+Alt+Right).
+    h.press(0xff53, SUPER | ALT);
+    let log = h.update();
+    assert_eq!(position(&log, "w1"), Some((560, 260)));
+    assert!(log.contains(&Req::Propose(s("w1"), 800, 600)));
+    h.resize("w1", 800, 600);
+    h.update();
+
+    // Closed: its size and place are written for the next one of the app.
+    h.close("w1");
+    h.update();
+    let text = std::fs::read_to_string(&file).expect("the state file");
+    let kept: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(kept["windows"]["foot"]["x"], 560, "{text}");
+    assert_eq!(kept["windows"]["foot"]["y"], 220, "from the usable area's corner");
+    assert_eq!(h.finish(), Exit::Finished);
+
+    // A new metator reads it: a foot window opens there.
+    let mut h = Harness::new();
+    let path = file.clone();
+    h.connect_with(stacking(), None, move |o| o.state_file = Some(path));
+    desktop(&mut h);
+    h.add_window("w2");
+    let log = h.update();
+    assert_eq!(position(&log, "w2"), Some((560, 260)));
+    assert!(log.contains(&Req::Propose(s("w2"), 800, 600)));
+    assert_eq!(h.finish(), Exit::Finished);
+    let _ = std::fs::remove_file(&file);
+}
+
+const ALT: u32 = 8;

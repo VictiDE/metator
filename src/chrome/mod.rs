@@ -311,12 +311,15 @@ pub struct Chrome {
 pub struct Can {
     /// The frame draws a tabbed column's tabs (`frame.tabs`).
     pub tabs: bool,
+    /// The drop hint draws a whole area lighter (`hint.area`).
+    pub hint_area: bool,
 }
 
 impl Can {
     fn read(stage: &mut dyn Stage) -> Can {
         Can {
             tabs: stage.declares(Kind::Frame, "frame.tabs"),
+            hint_area: stage.declares(Kind::Hint, "hint.area"),
         }
     }
 }
@@ -1748,12 +1751,16 @@ impl Wm {
                     .map(|i| (i > 0, i + 1 < o.workspaces.len()))
             })
             .unwrap_or((false, false));
-        let items = menu::items(
-            window.maximized,
-            window.floating,
-            self.model.mode() == Mode::Tiling,
-            above,
-            below,
+        let items = menu::with_flags(
+            menu::items(
+                window.maximized,
+                window.floating,
+                self.model.mode() == Mode::Tiling,
+                above,
+                below,
+            ),
+            window.on_top,
+            window.sticky,
         );
         let anchor = self
             .chrome
@@ -2021,6 +2028,8 @@ impl Wm {
             menu::Item::Float | menu::Item::Tile => Some(Input::Command(Command::ToggleFloating)),
             menu::Item::WorkspaceUp => Some(Input::Command(Command::MoveWindowToWorkspace(Vertical::Up))),
             menu::Item::WorkspaceDown => Some(Input::Command(Command::MoveWindowToWorkspace(Vertical::Down))),
+            menu::Item::OnTop | menu::Item::NotOnTop => Some(Input::Command(Command::ToggleOnTop)),
+            menu::Item::AllWorkspaces | menu::Item::OneWorkspace => Some(Input::Command(Command::ToggleSticky)),
             menu::Item::Close => {
                 self.chrome.closes.push(id);
                 None
@@ -2616,11 +2625,8 @@ impl Wm {
     // The drop hint -------------------------------------------------------------
 
     fn sync_hint(&mut self, qh: &QueueHandle<Wm>) {
-        let drop = self
-            .model
-            .grab()
-            .filter(|g| g.tiled && !g.is_resize())
-            .and_then(|g| g.hint.map(|h| (g.window, h)));
+        // Where a tiled window lands, or where a free one snaps.
+        let drop = self.model.grab().and_then(|g| g.preview().map(|p| (g.window, p)));
         let Some((window, drop)) = drop else {
             if self.chrome.hint.is_some() {
                 // Faded out by the scene, then gone at the next update.
@@ -2646,16 +2652,20 @@ impl Wm {
         };
         let geometry = output.geometry;
         // The layout's hint is a thin line between columns or windows; the
-        // bar is at least 16 px thick, centred on it.
-        let r = drop.hint.rect.round();
+        // bar is at least 16 px thick, centred on it. A snap zone or a
+        // list layout's place is drawn whole.
+        let r = drop.rect.round();
         let (w, h) = (r.w.max(16), r.h.max(16));
-        let values = vec![
+        let mut values = vec![
             Value::fact("hint.on", true),
             Value::fact("hint.x", r.x + r.w / 2 - w / 2 - geometry.x),
             Value::fact("hint.y", r.y + r.h / 2 - h / 2 - geometry.y),
             Value::fact("hint.w", w),
             Value::fact("hint.h", h),
         ];
+        if self.chrome.can.hint_area {
+            values.push(Value::fact("hint.area", drop.area));
+        }
         let scale = self.output_scale(drop.output);
         if self.chrome.hint.as_ref().is_some_and(|h| h.rect != geometry) {
             self.destroy_hint();

@@ -29,7 +29,9 @@ metator/
       window.rs        a window's two states, what it says about itself
       focus.rs         focus policy, choosing a free window by direction
       open.rs          where a new window goes: rules, dialogs
-      grab.rs          moving and resizing with the pointer
+      grab.rs          moving and resizing with the pointer, snapping
+      stacking.rs      free windows: keyboard snapping, remembered places,
+                       keeping on screen, on top, on all workspaces
     layout/
       mod.rs           the Layout trait: windows + area in, rectangles out;
                        the layouts by name (Kind), make, convert
@@ -40,7 +42,8 @@ metator/
       wrap.rs          wrappers: gaps
     stack/
       place.rs         where a new free window appears
-      interact.rs      the geometry of pointer moves and resizes (later: snapping)
+      interact.rs      the geometry of pointer moves and resizes
+      snap.rs          snap zones, the arrows between them, magnetic edges
     transition.rs      targets for a mode switch (later: for the overview)
     rules.rs           window rules: matching and merging
     policy.rs          the settings victi-config has no schema for yet (the seam)
@@ -49,6 +52,7 @@ metator/
     ipc/               the shell's socket: server, `metator msg`
     inbox.rs           messages from other threads to the main loop
     state_out.rs       what the shell needs to know (workspaces, focus, mode)
+    state_file.rs      the remembered places of free windows between runs
     chrome/            what metator draws, with scaena scenes from victi-shell's wm/
       mod.rs           frames, the window menu, the switcher, the overview, the
                        drop hint: their surfaces and their place in the update
@@ -150,6 +154,19 @@ Both are one update with new targets for all windows, so the change is one anima
 
 New windows always get a slot in the layout, also in stacking mode, so they have one when the mode switches; a new free window is placed by a cascade that starts at the centre of the usable area (`stack/place.rs`). While a window is free, the size it commits becomes its free size. Toggling floating in tiling mode takes the window out of the layout and applies the same rule to it alone.
 
+## Free windows
+
+What stacking mode (and floating windows) do beyond a place and a size (`stack/snap.rs`, `model/stacking.rs`, `model/grab.rs`):
+
+- **Snapping.** A free window dragged so the pointer comes within 8 px of its output's left or right edge takes that half of the usable area, in the top or bottom quarter of the edge's height a quarter (a corner), at the top edge (or within 8 px of the usable area's top, below a bar) the whole of it: maximized. While the pointer is in a zone the drop hint shows it (`Grab::snap`, `Grab::preview`; the hint scene draws the whole zone, lighter where it knows `hint.area`, proposed in `scenes-proposed/wm/hint/hint.scn`). A snapped window keeps the rectangle it had (`Window::snapped`); dragged away it takes that size back under the pointer, as a maximized one does. When its output's usable area changes it takes its zone of the new one.
+- **The keyboard.** `snap-left`, `snap-right`, `snap-up`, `snap-down` (built-in Super+Alt+arrows; victi-config binds Super+arrows to focus) go between the zones as Windows does: left or right halves, up from a half to its top quarter and from nothing to maximized, down from a top quarter to the half and from maximized back, the arrow away from the side it is on back to the rectangle it had (`snap::keyboard`).
+- **Magnetic edges.** While a free window is moved, an edge within 12 px of the usable area's edge, or of another shown free window's edge beside it, sticks to it (`snap::magnet_move`; the direct position and the landing place both); while it is resized, the dragged edges do (`snap::magnet_resize`). Not while a snap zone is shown.
+- **Cascade.** A new free window is placed by `stack/place.rs`: the first centred, each further one 32 px down and right of a taken corner (there before; tested in `tests/model/stacking.rs`).
+- **Remembered sizes and places.** When a free window with an app id closes (not a dialog, not maximized or fullscreen; a snapped one as it was before), its size and its place from the usable area's corner are kept by app id (`Model::remembered`); the next window of that app opens there, kept inside the usable area, unless a rule says where. With a state file (`METATOR_STATE_FILE`, or `Options::state_file`; the seam's `state_file`) they are read at start and written after an update that changed them (`state_file.rs`, JSON, written through a temporary file).
+- **Keeping windows on screen.** When an output's usable area changes (a resolution, a bar), free windows no longer wholly on it are moved back onto it, and shrunk if larger; windows of an output that goes away were already carried over and kept inside (see Outputs).
+- **On top.** `toggle-always-on-top` (and the window menu's "Always on top"): the window is stacked above every other window, fullscreen ones excepted (and its dialogs above it).
+- **On all workspaces.** `toggle-on-all-workspaces` (the menu's "On all workspaces"): the window goes along to whichever workspace of its output is shown (`Model::carry_sticky`, at the start of every `targets`); such a window is free (it is taken out of the tiled layout in tiling mode). Tiling it again ends it.
+
 ## Opening a window
 
 `model/open.rs`, in this order:
@@ -235,6 +252,14 @@ orientation = "left"             # "left" | "top" | "right" | "bottom"
 [layout.spiral]                  # spiral and dwindle
 ratio = 0.5                      # 0.1 to 0.9
 
+[stacking]
+snap = true                      # snapping by dragging against an output's edge
+snap_edge = 8                    # how near the edge the pointer must be, px
+snap_corner = 0.25               # the part of a side edge's height that makes a quarter
+magnet = 12                      # magnetic edges, px; 0: off
+remember = true                  # sizes and places per app id
+state_file = "~/.local/state/victi/metator-windows.json"   # optional; none by default
+
 [columns]                        # beside victi-config's default_width, gap, outer_gap
 centre = "never"                 # "never" | "always" | "on-overflow"
 presets = [0.33333, 0.5, 0.66667, 1.0]   # cycle-column-width, 0.1 to 1, at most 8
@@ -255,6 +280,9 @@ metator's own actions (`bindings::actions::Own`) have no name in victi-config's 
 | `centre-column` | Super+C |
 | `move-column-to-workspace-up`, `-down` | Super+Ctrl+Page_Up, Super+Ctrl+Page_Down |
 | `move-column-to-output-left`, `-right` | none |
+| `snap-left`, `snap-right`, `snap-up`, `snap-down` | Super+Alt+Left, Right, Up, Down |
+| `toggle-always-on-top` | Super+Shift+T |
+| `toggle-on-all-workspaces` | Super+Shift+A |
 
 ## Starting programs
 
@@ -402,7 +430,6 @@ The protocol revision of 2026-11-29 added what metator asked for; metator receiv
 
 ## Open
 
-- Snapping and edge tiling in stacking mode, with a preview (the drop hint's scene can draw it).
 - A restarted metator places windows by their current node position, which with frames is the content's: a framed window then moves by its insets once.
 - A restarted metator learns where nodes are, the stacking order, the focused window and each window's workspace (its tag), but not the rest of the previous arrangement (column order, free geometry): windows go into columns in the order they are announced, which is their stacking order. The tag could carry more of it.
 - Rules apply once, at open; rules that follow a later title change (a browser tab) would need a policy for windows already placed.

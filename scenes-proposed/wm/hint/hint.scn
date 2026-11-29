@@ -1,0 +1,60 @@
+// Where a dragged window will land: a glass bar between two columns (or
+// across a column, between two windows), or a whole area: the place a list
+// layout gives it, or the half, quarter or whole of the output a free
+// window snaps to when dropped against an edge. On a shell surface of
+// metator's as big as the output, stacked just below the dragged window.
+// metator sets where (src/model/grab.rs, `Grab::preview`); the hint springs
+// there, and fades out when the drag ends.
+//
+//   hint.on                  shown
+//   hint.x/y/w/h             where, in the output's coordinates
+//   hint.area                a whole area: lighter, so what is under it
+//                            shows (proposed by metator's second revision,
+//                            scenes-proposed/wm/hint/; only sent to a scene
+//                            that declares it)
+//
+// With reduced motion it jumps instead of sliding and appears at once.
+
+language 0.9
+import "../../lib/tokens.scn"
+import "../../lib/materials.scn"
+
+scene Hint {
+    surface { size: 1280, 720 }
+
+    include "../../lib/theme.scn"
+
+    fact hint.on = false
+    fact hint.x = 0
+    fact hint.y = 0
+    fact hint.w = 16
+    fact hint.h = 100
+    fact hint.area = false
+
+    prop x = 0 ~motion_fast
+    prop y = 0 ~motion_fast
+    prop w = 16 ~motion_fast
+    prop h = 100 ~motion_fast
+    prop on = 0 ~motion_fast
+    follow x = hint.x
+    follow y = hint.y
+    follow w = hint.w
+    follow h = hint.h
+    follow on = if(hint.on, 1, 0)
+    let x_now = if(still, hint.x, x)
+    let y_now = if(still, hint.y, y)
+    let w_now = if(still, hint.w, w)
+    let h_now = if(still, hint.h, h)
+    let on_now = if(still, if(hint.on, 1, 0), on)
+    prop fill = 55 ~motion_fast
+    follow fill = if(hint.area, 22, 55)
+    let fill_now = if(still, if(hint.area, 22, 55), fill)
+
+    group {
+        opacity: on_now
+        move: x_now, y_now
+        FloatGlass(w_now, h_now, radius_sm, 0)
+        box { from: 0, 0; size: w_now, h_now; corner: if(hint.area, radius_lg, radius_sm); color: accent; opacity: fill_now / 100 }
+        box { from: 0, 0; size: w_now, h_now; corner: if(hint.area, radius_lg, radius_sm); stroke: 1.5 + high_contrast + if(hint.area, 1, 0); color: accent }
+    }
+}

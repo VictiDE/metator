@@ -167,6 +167,12 @@ fn a_resize_keeps_to_the_size_hints() {
 #[test]
 fn a_maximized_window_leaves_its_state_when_dragged() {
     let mut model = one_free_window();
+    // The exact geometry, without magnetic edges (which would pull its top
+    // back to the screen's edge 10 px later).
+    model.set_snap(metator::stack::snap::SnapSettings {
+        magnet: 0,
+        ..Default::default()
+    });
     command(&mut model, Command::ToggleMaximize);
     resized(&mut model, 1, 1920, 1080);
     model.targets();

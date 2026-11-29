@@ -65,6 +65,13 @@ pub enum Own {
     MoveColumnToWorkspace(Vertical),
     /// `move-column-to-output-left`, `-right`.
     MoveColumnToOutput(Horizontal),
+    /// `snap-left`, `-right`, `-up`, `-down`: the focused free window to a
+    /// half, a quarter, maximized, or back.
+    Snap(Direction),
+    /// `toggle-always-on-top`.
+    ToggleOnTop,
+    /// `toggle-on-all-workspaces`.
+    ToggleSticky,
 }
 
 pub fn dispatch(action: &WmAction) -> Dispatch {
@@ -86,6 +93,9 @@ fn own_command(action: &Own) -> Command {
         Own::CentreColumn => Command::Layout(Message::CentreColumn),
         Own::MoveColumnToWorkspace(direction) => Command::MoveColumnToWorkspace(*direction),
         Own::MoveColumnToOutput(side) => Command::MoveColumnToOutput(*side),
+        Own::Snap(direction) => Command::Snap(*direction),
+        Own::ToggleOnTop => Command::ToggleOnTop,
+        Own::ToggleSticky => Command::ToggleSticky,
     }
 }
 
@@ -193,6 +203,12 @@ pub const OWN_ACTIONS: &[(&str, Own)] = &[
         "move-column-to-output-right",
         Own::MoveColumnToOutput(Horizontal::Right),
     ),
+    ("snap-left", Own::Snap(Direction::Left)),
+    ("snap-right", Own::Snap(Direction::Right)),
+    ("snap-up", Own::Snap(Direction::Up)),
+    ("snap-down", Own::Snap(Direction::Down)),
+    ("toggle-always-on-top", Own::ToggleOnTop),
+    ("toggle-on-all-workspaces", Own::ToggleSticky),
 ];
 
 /// Every action name the IPC accepts: all the actions victi-config can bind

@@ -60,6 +60,9 @@ metator's own actions, which victi-config cannot bind yet (they have built-in ch
 | `centre-column` | columns: scrolls the strip so the focused column is in the middle |
 | `move-column-to-workspace-up`, `-down` | the focused window's column (in the other layouts: the window) to the workspace above or below; the view follows |
 | `move-column-to-output-left`, `-right` | the same to the shown workspace of the output on that side; focus follows |
+| `snap-left`, `snap-right`, `snap-up`, `snap-down` | the focused free window to a half, a quarter, maximized, or back to where it was |
+| `toggle-always-on-top` | the focused window is kept above the others (below fullscreen ones), or not |
+| `toggle-on-all-workspaces` | the focused window is shown on every workspace of its output (it becomes free), or not |
 
 ## The state
 

@@ -9,6 +9,7 @@ mod grab;
 mod layouts;
 mod opening;
 mod outputs;
+mod stacking;
 mod states;
 mod transition;
 mod workspaces;

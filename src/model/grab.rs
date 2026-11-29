@@ -14,8 +14,13 @@
 //!   the window was grabbed: a third of the way in from an edge takes that
 //!   edge, the middle takes the nearest corner), within the window's size
 //!   hints; the edges that are not dragged stay put, also when the client
-//!   rounds the size it commits. Dragging a maximized window out of its
-//!   state restores its size under the pointer.
+//!   rounds the size it commits. Dragging a maximized or snapped window
+//!   out of its state restores its size under the pointer. Dragged against
+//!   an output's edge, a free window snaps to a half, a quarter or the
+//!   whole usable area ([`crate::stack::snap`]; [`Grab::snap`] says where,
+//!   and the drop hint shows it); away from the edges its edges stick to
+//!   the usable area's and the other windows' when they come near (also
+//!   while resizing).
 //! - **Tiled windows** (scrolling columns): a move drags the window out of
 //!   its slot; the layout keeps the slot meanwhile and computes where the
 //!   window would go ([`Grab::hint`]: a new column between two, or a place
@@ -24,9 +29,10 @@
 //!   velocity. A resize changes the column's width (horizontal motion) and
 //!   the window's share of the column's height (vertical motion).
 
-use crate::geom::{IRect, PointF, Size};
+use crate::geom::{IRect, PointF, Rect, Size};
 use crate::layout::{Hint, Message};
 use crate::stack::interact::{self, Edges};
+use crate::stack::snap::{self, Zone};
 
 use super::{Effect, Model, OutputId, SeatId, WindowId, WorkspaceId};
 
@@ -53,6 +59,26 @@ pub struct DropHint {
     pub hint: Hint,
 }
 
+/// Where a dragged free window would snap if dropped now.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SnapHint {
+    pub output: OutputId,
+    pub zone: Zone,
+    /// The zone's rectangle on that output (the usable area for
+    /// maximized).
+    pub rect: IRect,
+}
+
+/// What the drop hint shows during a drag: where a tiled window lands, or
+/// where a free one snaps.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Preview {
+    pub output: OutputId,
+    pub rect: Rect,
+    /// A whole area (a snap zone), not a bar between windows.
+    pub area: bool,
+}
+
 /// A pointer operation in progress.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Grab {
@@ -73,6 +99,8 @@ pub struct Grab {
     pub size: Size,
     /// For a tiled move: where the window would land.
     pub hint: Option<DropHint>,
+    /// For a free move: the zone the window would snap to.
+    pub snap: Option<SnapHint>,
     /// For a tiled resize: the column's width and the window's share of
     /// its height at the start.
     start_width: f64,
@@ -98,6 +126,22 @@ impl Grab {
     /// The pointer now.
     pub fn pointer_now(&self) -> PointF {
         PointF::new(self.pointer.x + self.delta.x, self.pointer.y + self.delta.y)
+    }
+
+    /// What the drop hint shows now, if anything.
+    pub fn preview(&self) -> Option<Preview> {
+        if let Some(drop) = self.hint.filter(|_| self.tiled && !self.is_resize()) {
+            return Some(Preview {
+                output: drop.output,
+                rect: drop.hint.rect,
+                area: matches!(drop.hint.insertion, crate::layout::Insertion::At(_)),
+            });
+        }
+        self.snap.map(|s| Preview {
+            output: s.output,
+            rect: s.rect.to_rect(),
+            area: true,
+        })
     }
 }
 
@@ -146,8 +190,17 @@ impl Model {
 
         // A maximized free window leaves that state: dragged, it takes its
         // own size under the pointer; resized, it starts from the area it
-        // covers.
+        // covers. A snapped one too, with the size it had before.
         let mut adopt_direct_start = true;
+        if free && let Some(snapped) = self.windows[&id].snapped {
+            let window = self.windows.get_mut(&id).expect("checked");
+            window.snapped = None;
+            if let GrabKind::Move = kind {
+                start = interact::unmaximized(start, snapped.restore.size(), pointer);
+                adopt_direct_start = false;
+                window.free = Some(start);
+            }
+        }
         if free && self.windows[&id].maximized {
             let window = self.windows.get_mut(&id).expect("checked");
             window.maximized = false;
@@ -189,6 +242,7 @@ impl Model {
             delta: PointF::default(),
             size: start.size(),
             hint: None,
+            snap: None,
             start_width,
             start_height,
             adopt_direct_start,
@@ -247,10 +301,20 @@ impl Model {
                 let hint = self.drop_hint(id, grab.pointer_now());
                 self.grab.as_mut().expect("grab exists").hint = hint;
             }
-            (GrabKind::Move, false) => {}
+            (GrabKind::Move, false) => {
+                let snap = self.snap_hint(grab.pointer_now());
+                self.grab.as_mut().expect("grab exists").snap = snap;
+            }
             (GrabKind::Resize(edges), false) => {
                 let info = self.windows[&id].info.clone();
-                let size = interact::resized(grab.start, edges, delta, |s| info.clamp(s));
+                let mut size = interact::resized(grab.start, edges, delta, |s| info.clamp(s));
+                // Dragged edges stick to the edges near them.
+                if let Some(area) = self.area_of(self.windows[&id].workspace) {
+                    let at = interact::anchored(grab.origin, grab.start.size(), edges, size);
+                    let rect = IRect::new(at.x.round() as i32, at.y.round() as i32, size.w, size.h);
+                    let stuck = snap::magnet_resize(rect, edges, area, &self.magnet_others(id), self.snap.magnet);
+                    size = info.clamp(stuck.size());
+                }
                 self.grab.as_mut().expect("grab exists").size = size;
             }
             (GrabKind::Resize(edges), true) => {
@@ -283,6 +347,37 @@ impl Model {
         }
     }
 
+    /// The zone a free window dragged with the pointer at `at` snaps to.
+    fn snap_hint(&self, at: PointF) -> Option<SnapHint> {
+        let output = &self.outputs[self.output_at(at)?];
+        let zone = snap::zone_at(output.geometry, output.area, at, &self.snap)?;
+        Some(SnapHint {
+            output: output.id,
+            zone,
+            rect: zone.rect(output.area),
+        })
+    }
+
+    /// Where a free window moved to `at` (its top-left corner) is put: its
+    /// edges stuck to the edges near them.
+    fn magnet_at(&self, id: WindowId, at: PointF, size: Size) -> PointF {
+        let Some(area) = self
+            .windows
+            .get(&id)
+            .and_then(|w| self.output_of(w.workspace))
+            .map(|o| o.area)
+        else {
+            return at;
+        };
+        let rect = IRect::new(at.x.round() as i32, at.y.round() as i32, size.w, size.h);
+        let stuck = snap::magnet_move(rect, area, &self.magnet_others(id), self.snap.magnet);
+        if stuck == rect {
+            at
+        } else {
+            PointF::new(stuck.x.into(), stuck.y.into())
+        }
+    }
+
     /// Where a dragged tiled window would land with the pointer at `at`.
     fn drop_hint(&self, id: WindowId, at: PointF) -> Option<DropHint> {
         let output = &self.outputs[self.output_at(at)?];
@@ -304,9 +399,35 @@ impl Model {
         match (grab.kind, grab.tiled) {
             (GrabKind::Move, false) => {
                 let at = PointF::new(grab.origin.x + grab.delta.x, grab.origin.y + grab.delta.y);
+                let size = self
+                    .windows
+                    .get(&id)
+                    .and_then(|w| w.free)
+                    .map(|f| f.size())
+                    .unwrap_or(grab.start.size());
+                let at = if grab.snap.is_some() {
+                    at
+                } else {
+                    self.magnet_at(id, at, size)
+                };
                 if let Some(window) = self.windows.get_mut(&id) {
-                    let size = window.free.map(|f| f.size()).unwrap_or(grab.start.size());
-                    window.free = Some(IRect::new(at.x.round() as i32, at.y.round() as i32, size.w, size.h));
+                    let dropped = IRect::new(at.x.round() as i32, at.y.round() as i32, size.w, size.h);
+                    window.free = Some(dropped);
+                    // Against an edge: snapped there, or maximized at the
+                    // top (where it was dropped is what it comes back to).
+                    match grab.snap {
+                        Some(SnapHint {
+                            zone: Zone::Maximize, ..
+                        }) => window.maximized = true,
+                        Some(snap) => {
+                            window.free = Some(snap.rect);
+                            window.snapped = Some(super::window::Snapped {
+                                zone: snap.zone,
+                                restore: IRect::from_parts(grab.start.origin(), size),
+                            });
+                        }
+                        None => {}
+                    }
                 }
                 // Dropped on another output: the window moves to its shown
                 // workspace, where it lies now.
@@ -370,8 +491,18 @@ impl Model {
             return;
         };
         grab.dirty = false;
+        let grab = grab.clone();
         let at = match grab.kind {
-            GrabKind::Move => PointF::new(grab.origin.x + grab.delta.x, grab.origin.y + grab.delta.y),
+            GrabKind::Move => {
+                let at = PointF::new(grab.origin.x + grab.delta.x, grab.origin.y + grab.delta.y);
+                if grab.tiled || grab.snap.is_some() {
+                    at
+                } else {
+                    let (id, size) = (grab.window, grab.start.size());
+                    let size = self.windows.get(&id).and_then(|w| w.free).map_or(size, |f| f.size());
+                    self.magnet_at(id, at, size)
+                }
+            }
             GrabKind::Resize(edges) => {
                 let committed = self
                     .windows
