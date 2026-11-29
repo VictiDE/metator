@@ -362,3 +362,28 @@ fn magnetic_edges_keep_a_window_on_the_area() {
     let moved = snap::magnet_move(IRect::new(632, 100, 300, 100), area, &[], 12);
     assert!(moved.intersects(area), "{moved:?}");
 }
+
+/// window took it) leaves the view on the focused one.
+#[test]
+fn a_tiled_resize_keeps_the_view_on_the_focused_window() {
+    let mut model = model(Mode::Tiling);
+    open(&mut model, 1);
+    model.targets();
+    model.apply(Input::Request {
+        id: w(1),
+        request: Request::Resize {
+            seat: SEAT,
+            edges: Edges::BOTTOM_RIGHT,
+        },
+    });
+    open(&mut model, 2);
+    open(&mut model, 3);
+    model.targets();
+    model.apply(Input::PointerOpMotion {
+        seat: SEAT,
+        delta: PointF::new(-10.0, 0.0),
+    });
+    model.targets();
+    let slot = model.window(w(3)).unwrap().slot.unwrap();
+    assert!(slot.x >= 0 && slot.right() <= 640, "focused w3 at {slot:?}");
+}

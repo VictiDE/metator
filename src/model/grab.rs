@@ -336,6 +336,9 @@ impl Model {
                 let sx = sign(edges.left, edges.right);
                 let sy = sign(edges.top, edges.bottom);
                 let ws = self.workspace_mut(ws_id).expect("window's workspace exists");
+                // The messages act on the active window; the view keeps
+                // following the one that is active (focused) meanwhile.
+                let active = ws.layout.active();
                 ws.layout.set_active(id);
                 if sx != 0.0 {
                     let width = grab.start_width + sx * delta.x / f64::from(area.w.max(1));
@@ -344,6 +347,9 @@ impl Model {
                 if sy != 0.0 {
                     let height = grab.start_height + sy * delta.y / f64::from(area.h.max(1));
                     ws.layout.message(Message::SetWindowHeight(height));
+                }
+                if let Some(active) = active {
+                    ws.layout.set_active(active);
                 }
             }
         }
