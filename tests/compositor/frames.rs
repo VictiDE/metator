@@ -31,6 +31,9 @@ pub struct StageLog {
     pub stopped: Vec<SceneId>,
     /// Each redraw at a new size: scene, size.
     pub resized: Vec<(SceneId, (u32, u32))>,
+    /// Whether each of them was in step (with a closure to run before its
+    /// commit) or catching up.
+    pub in_step: Vec<bool>,
     pub values: Vec<(SceneId, Value)>,
     /// Events metator fired in a scene.
     pub emitted: Vec<(SceneId, String)>,
@@ -163,7 +166,11 @@ impl Stage for TestStage {
         before_commit: Option<BeforeCommit>,
     ) -> Box<dyn Ticket> {
         self.set(id, values);
-        self.shared.log.lock().unwrap().resized.push((id, size));
+        {
+            let mut log = self.shared.log.lock().unwrap();
+            log.resized.push((id, size));
+            log.in_step.push(before_commit.is_some());
+        }
         if *self.shared.late.lock().unwrap() {
             if let Some(surface) = self.surfaces.get(&id).and_then(|s| s.get(sheet)) {
                 self.shared.pending.lock().unwrap().push((id, surface.clone(), size));
@@ -645,6 +652,47 @@ fn a_new_window_waits_for_its_frames_first_picture() {
     h.settle_stage();
     let log = h.update();
     assert!(log.contains(&Req::Show(s("w1"))), "{log:?}");
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+/// A slow renderer (lavapipe under load): a redraw misses its update and
+/// the next one catches up without waiting. While that catch-up is still
+/// drawing, further sizes are drawn out of step too: one in step would
+/// replace it and wait behind it, miss again, and so on for as long as the
+/// window changes size, every other update waiting the whole frame wait.
+/// Once the catch-up has drawn, redraws are in step again.
+#[test]
+fn a_frame_catching_up_keeps_out_of_step_until_it_has_drawn() {
+    let (mut h, stage) = Harness::with_stage();
+    h.add_window("w1");
+    h.update();
+    h.resize("w1", 944, 1020);
+    h.update();
+    let steps = |stage: &Shared| stage.log.lock().unwrap().in_step.clone();
+    assert_eq!(steps(&stage).last(), Some(&true), "in time: in step");
+
+    stage.make_late();
+    h.resize("w1", 900, 1000);
+    h.update();
+    assert_eq!(steps(&stage).last(), Some(&true), "tried in step, missed");
+    let before = steps(&stage).len();
+    h.update();
+    let now = steps(&stage);
+    assert_eq!(now.len(), before + 1, "drawn again, catching up: {now:?}");
+    assert_eq!(now.last(), Some(&false));
+    // The window goes on changing size while the catch-up draws.
+    for (i, w) in [880, 860, 840].into_iter().enumerate() {
+        h.resize("w1", w, 1000 - 10 * i as i32);
+        h.update();
+        let now = steps(&stage);
+        assert_eq!(now.last(), Some(&false), "size {w}: still catching up: {now:?}");
+    }
+    // It has drawn: back in step.
+    stage.finish_late();
+    h.update();
+    h.resize("w1", 820, 960);
+    h.update();
+    assert_eq!(steps(&stage).last(), Some(&true));
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 

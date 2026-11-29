@@ -1304,7 +1304,15 @@ impl Wm {
                 id.0,
                 (Instant::now() - (deadline - frame_wait())).as_secs_f64() * 1000.0
             );
-            let in_step = matches!(outcome, Committed::Synced | Committed::Unchanged);
+            // Unchanged: nothing was committed for this redraw, so the
+            // frame is drawn at its size only if its last picture has it
+            // (a scene that has not drawn yet must not count, or the
+            // decoration it replaces goes first and the frame flashes).
+            let in_step = match outcome {
+                Committed::Synced => true,
+                Committed::Unchanged => self.frame_presented(id),
+                _ => false,
+            };
             if let Some(f) = self.chrome.frames.get_mut(&id) {
                 if in_step {
                     f.shown = true;
