@@ -110,15 +110,17 @@ enum Group {
     Pointer,
 }
 
-/// Runs the base session, then the groups in the given order, and says
-/// where every window ended up and which had focus.
-fn session(
-    order: &[Group],
-) -> (
+/// Where every window ended up, the sizes they were proposed, and the
+/// window with focus.
+type Outcome = (
     BTreeMap<String, (i32, i32)>,
     BTreeMap<String, (i32, i32)>,
     Option<String>,
-) {
+);
+
+/// Runs the base session, then the groups in the given order, and says
+/// where every window ended up and which had focus.
+fn session(order: &[Group]) -> Outcome {
     let mut h = Harness::new();
     h.connect(MetatorConfig::default(), None);
     let output = h.add_output(30, (0, 0, 1920, 1080), (0, 40, 1920, 1040));

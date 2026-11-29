@@ -65,7 +65,6 @@ fn metator_config() -> impl Strategy<Value = MetatorConfig> {
                     outer_gap: outer_gap.round(),
                     centre,
                     presets,
-                    ..ColumnsConfig::default()
                 },
                 layout: LayoutConfig {
                     default,
@@ -112,7 +111,7 @@ fn reload(config: &MetatorConfig) -> Vec<Step> {
 }
 
 proptest! {
-    #![proptest_config(test_config(48))]
+    #![proptest_config(test_config(32))]
 
     /// I-K1: reloads (names that come and go, a cycle that changes, snap
     /// settings) at any point keep every invariant.

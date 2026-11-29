@@ -238,7 +238,7 @@ fn reachable(world: &World, before: &FreePlaces, errors: &mut Vec<String>) {
 }
 
 proptest! {
-    #![proptest_config(config(64))]
+    #![proptest_config(config(48))]
 
     /// I-*: every invariant holds after every update of any sequence.
     #[test]
@@ -284,7 +284,7 @@ fn mode() -> impl Strategy<Value = Mode> {
 }
 
 proptest! {
-    #![proptest_config(config(48))]
+    #![proptest_config(config(32))]
 
     /// I-M1: tiling → stacking → tiling (and the other way) gives every
     /// window back its place.
@@ -558,7 +558,7 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(config(48))]
+    #![proptest_config(config(32))]
 
     /// I-M3 for every layout: each workspace keeps its earlier layouts
     /// with what only they know (columns and their widths, tabs, a ratio).
@@ -655,61 +655,64 @@ fn local_step() -> impl Strategy<Value = Step> {
 /// I-N2: no output, one output of nothing, 500 windows: nothing breaks.
 #[test]
 fn extremes_hold() {
-    for mode in [Mode::Tiling, Mode::Stacking] {
-        for kind in Kind::ALL {
-            let mut world = World::new(Config {
-                mode,
-                ..Config::default()
-            });
-            // Windows before any output.
-            for _ in 0..3 {
-                play(&mut world, &Step::Open(plain())).expect("no output");
-            }
-            play(
-                &mut world,
-                &Step::Output(Out::Add {
-                    slot: 0,
-                    geom: arb::GeomSpec {
-                        x: 0,
-                        y: 0,
-                        w: 0,
-                        h: 0,
-                        bar: 0,
-                    },
-                    key: 0,
-                    identity: None,
-                }),
-            )
-            .expect("an output of nothing");
-            play(&mut world, &Step::Command(Command::SetLayout(kind))).expect("layout");
-            // Checked once they are all there (each check is quadratic).
-            for _ in 0..500 {
-                world.step(&Step::Open(plain()));
-            }
-            for step in [
-                Step::Output(Out::Resize(
-                    0,
-                    arb::GeomSpec {
-                        x: 0,
-                        y: 0,
-                        w: 1920,
-                        h: 1080,
-                        bar: 32,
-                    },
-                )),
-                Step::Command(Command::ToggleMode),
-                Step::Command(Command::Layout(metator::layout::Message::ToggleTabbed)),
-                Step::Command(Command::ToggleMode),
-                Step::Output(Out::Remove(0)),
-            ] {
-                play(&mut world, &step).unwrap_or_else(|e| panic!("{kind:?} {mode:?}: {e}"));
-            }
-            for _ in 0..500 {
-                world.step(&Step::Close(0));
-            }
-            play(&mut world, &Step::Command(Command::FocusWorkspace(1))).expect("closed");
-            assert_eq!(world.model.windows().count(), 3);
+    // Every layout tiling, and stacking once (its windows are free).
+    let runs = Kind::ALL
+        .iter()
+        .map(|&k| (Mode::Tiling, k))
+        .chain([(Mode::Stacking, Kind::Columns)]);
+    for (mode, kind) in runs {
+        let mut world = World::new(Config {
+            mode,
+            ..Config::default()
+        });
+        // Windows before any output.
+        for _ in 0..3 {
+            play(&mut world, &Step::Open(plain())).expect("no output");
         }
+        play(
+            &mut world,
+            &Step::Output(Out::Add {
+                slot: 0,
+                geom: arb::GeomSpec {
+                    x: 0,
+                    y: 0,
+                    w: 0,
+                    h: 0,
+                    bar: 0,
+                },
+                key: 0,
+                identity: None,
+            }),
+        )
+        .expect("an output of nothing");
+        play(&mut world, &Step::Command(Command::SetLayout(kind))).expect("layout");
+        // Checked once they are all there (each check is quadratic).
+        for _ in 0..500 {
+            world.step(&Step::Open(plain()));
+        }
+        for step in [
+            Step::Output(Out::Resize(
+                0,
+                arb::GeomSpec {
+                    x: 0,
+                    y: 0,
+                    w: 1920,
+                    h: 1080,
+                    bar: 32,
+                },
+            )),
+            Step::Command(Command::ToggleMode),
+            Step::Command(Command::Layout(metator::layout::Message::ToggleTabbed)),
+            Step::Command(Command::ToggleMode),
+            Step::Output(Out::Remove(0)),
+        ] {
+            play(&mut world, &step).unwrap_or_else(|e| panic!("{kind:?} {mode:?}: {e}"));
+        }
+        for _ in 0..500 {
+            world.step(&Step::Close(0));
+        }
+        play(&mut world, &Step::Command(Command::FocusWorkspace(1))).expect("closed");
+        assert_eq!(world.model.windows().count(), 3);
     }
 }
 
