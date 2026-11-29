@@ -9,7 +9,7 @@ The VictiDE window manager: a separate process that tells `limen` where windows 
 
 Tested against an in-process fake compositor, and end to end against headless limen:
 
-- Binds `limen_window_manager_v1`, mirrors windows, outputs, seats and layer surfaces, and runs the update sequence; rebuilds its state from what the compositor announces, so it can be restarted.
+- Binds `limen_window_manager_v1`, mirrors windows, outputs, seats and layer surfaces, and runs the update sequence; rebuilds its state from what the compositor announces, so it can be restarted, and takes windows over where they are (stacking, node positions and focus as limen reports them).
 - Scrolling columns (niri-like) with gaps, per-output workspaces (always one empty at the end), focus, a system-wide tiling / stacking switch with free geometry remembered per window, floating single windows.
 - Window nodes get position targets, proposed sizes, tiled states, stacking order and show / hide per workspace, moved by a critically damped spring (`src/motion.rs`).
 - Key bindings from `metator.toml` (through victi-config); configuration changes apply live. Every action victi-config defines is implemented: focus, close, move / consume / expel / grow / shrink columns, switch workspace, move the focused window to the workspace above or below (the view follows it), focus the output to the left or right (by position), mode and floating toggles, spawn. Key names and keysyms come from victi-config (`Chord::keysym`); metator only converts modifiers to the protocol's mask.
@@ -19,7 +19,7 @@ Tested against an in-process fake compositor, and end to end against headless li
 - Dialogs and windows that cannot be resized float centred over their parent; floating windows stay above tiled ones.
 - Window rules by app id and title (glob or regex): floating, size, position, workspace, output, column width, fullscreen, maximized, focus, opacity. Rules, the focus options and the pointer bindings are `[[rules]]`, `[focus]` and `[[pointer_bindings]]` in `metator.toml` (schema in victi-config's `docs/architecture.md`); they reload live with the rest of the file.
 - Focus history per workspace, focus follows mouse, activation policy and urgency (the last two in the model only: the protocol does not report them yet).
-- Several outputs, known by connector name (through wl_output): windows of an unplugged output come back when it returns; moving windows between outputs.
+- Several outputs, known by connector name (as limen reports it): windows of an unplugged output come back when it returns; moving windows between outputs.
 - A socket for the shell with the workspaces, focus and mode, events and actions: [docs/ipc.md](docs/ipc.md), and `metator msg`.
 
 Not built yet: frames and the overview (`ui/`, scaena), drawing the drop hint, snapping.

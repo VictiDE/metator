@@ -113,7 +113,9 @@ impl Dispatch<LimenPointerBindingV1, ()> for Wm {
         };
         let seat = model::SeatId(registered.seat.0);
         let input = match event {
-            limen_pointer_binding_v1::Event::Pressed => Input::PointerBinding {
+            // The window under the pointer that limen reports with the press
+            // is not used yet: the model hit-tests its own targets.
+            limen_pointer_binding_v1::Event::Pressed { .. } => Input::PointerBinding {
                 seat,
                 action: registered.action,
             },

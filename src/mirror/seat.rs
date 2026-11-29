@@ -17,6 +17,9 @@ pub struct MirrorSeat {
     pub bindings_registered: bool,
     /// The focus last sent: `None` before anything was sent.
     pub sent_focus: Option<Option<WindowId>>,
+    /// The window under the pointer, as `pointer_window` last said (only
+    /// while pointer tracking is on, which metator does not switch on yet).
+    pub pointer_window: Option<WindowId>,
 }
 
 impl Mirror {
@@ -30,6 +33,7 @@ impl Mirror {
                 wl_seat: None,
                 bindings_registered: false,
                 sent_focus: None,
+                pointer_window: None,
             },
         );
         id
@@ -71,6 +75,24 @@ impl Dispatch<LimenSeatV1, ()> for Wm {
             Event::WlSeat { name } => {
                 if let Some(seat) = wm.mirror.seats.get_mut(&id) {
                     seat.wl_seat = Some(name);
+                }
+            }
+            // Sent once, in the first update: the window that has focus.
+            // The model takes it over as if the user had picked it, and
+            // nothing needs sending while it agrees.
+            Event::FocusedWindow { window } => {
+                let focused = window.and_then(|w| wm.mirror.window_id(&w.id()));
+                if let Some(id) = focused {
+                    wm.pending.push(Pending::Input(Input::WindowClicked { id }));
+                }
+                if let Some(seat) = wm.mirror.seats.get_mut(&id) {
+                    seat.sent_focus = Some(focused);
+                }
+            }
+            Event::PointerWindow { window } => {
+                let under = window.and_then(|w| wm.mirror.window_id(&w.id()));
+                if let Some(seat) = wm.mirror.seats.get_mut(&id) {
+                    seat.pointer_window = under;
                 }
             }
             Event::WindowInteraction { window } => {

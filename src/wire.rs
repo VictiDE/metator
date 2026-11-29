@@ -13,11 +13,12 @@
 //!   (identifier, app id, title, parent, size hints), all of which limen
 //!   sends before the update that announces the window; later changes go in
 //!   as [`Input::WindowInfo`].
-//! - **Output identity.** limen names the wl_output global of each output.
-//!   metator binds that wl_output (version 4) to learn its connector name
-//!   (`DP-1`), which survives unplugging, and gives it to the model as the
-//!   output's key ([`Input::OutputKey`]); until then the key is the global's
-//!   name. The whole output's geometry goes in as [`Input::OutputGeometry`].
+//! - **Output identity.** limen tells each output's connector name (`DP-1`,
+//!   `limen_output_v1.name`), which survives unplugging; it is the output's
+//!   key from the start ([`crate::mirror::MirrorOutput::key`]), and a name
+//!   that changes later goes to the model as [`Input::OutputKey`]. Without
+//!   a name the key is the wl_output global's name. The whole output's
+//!   geometry goes in as [`Input::OutputGeometry`].
 //! - **Extra targets.** States (maximized, fullscreen, resizing, tiled),
 //!   opacity, and hiding top-layer surfaces (the bar) on outputs that show
 //!   a fullscreen window: limen draws top layers above every node, and its
@@ -35,7 +36,6 @@ use limen_protocols::window_management::client::limen_node_v1::{self, LimenNodeV
 use limen_protocols::window_management::client::limen_seat_v1;
 use limen_protocols::window_management::client::limen_window_v1::{self, States};
 use wayland_client::globals::GlobalList;
-use wayland_client::protocol::wl_output::{self, WlOutput};
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 
 use crate::bindings::pointer::PointerBindings;
@@ -49,30 +49,16 @@ use crate::policy::Policy;
 use crate::stack::interact::Edges;
 use crate::state_out;
 
-/// The highest wl_output version metator binds (4 has `name`).
-const WL_OUTPUT_VERSION: u32 = 4;
-
-/// What a bound wl_output said about itself.
-struct Identity {
-    proxy: WlOutput,
-    /// The connector name, from `wl_output.name`.
-    name: Option<String>,
-    /// The name as of the last `done`.
-    done: Option<String>,
-    /// The key last given to the model.
-    fed: Option<String>,
-}
-
 /// The state of this part of the connection.
 pub struct Wire {
-    globals: GlobalList,
     pub(crate) pointer: PointerBindings,
     policy: Policy,
     /// A new policy, applied at the next update.
     pub(crate) pending_policy: Option<Policy>,
     fed_info: BTreeMap<WindowId, WindowInfo>,
     fed_geometry: BTreeMap<OutputId, IRect>,
-    identities: BTreeMap<OutputId, Identity>,
+    /// The output keys (connector names) the model was given.
+    fed_keys: BTreeMap<OutputId, String>,
     sent_opacity: BTreeMap<WindowId, f64>,
     hidden_layers: BTreeSet<LayerId>,
     direct: BTreeSet<WindowId>,
@@ -88,7 +74,7 @@ pub struct WireOptions {
 }
 
 impl Wire {
-    pub fn new(globals: GlobalList, options: WireOptions, model: &mut Model) -> std::io::Result<Wire> {
+    pub fn new(_globals: GlobalList, options: WireOptions, model: &mut Model) -> std::io::Result<Wire> {
         let policy = options.policy;
         model.apply(Input::Rules(policy.rules.clone()));
         model.apply(Input::Focus(policy.focus));
@@ -104,13 +90,12 @@ impl Wire {
             None => None,
         };
         Ok(Wire {
-            globals,
             pointer: PointerBindings::new(policy.pointer_bindings.clone()),
             policy,
             pending_policy: None,
             fed_info: BTreeMap::new(),
             fed_geometry: BTreeMap::new(),
-            identities: BTreeMap::new(),
+            fed_keys: BTreeMap::new(),
             sent_opacity: BTreeMap::new(),
             hidden_layers: BTreeSet::new(),
             direct: BTreeSet::new(),
@@ -245,31 +230,6 @@ impl Wm {
 
         let known: BTreeSet<OutputId> = self.model.outputs().iter().map(|o| o.id).collect();
         for (&id, output) in &self.mirror.outputs {
-            if let Some(name) = output.wl_output
-                && !self.wire.identities.contains_key(&id)
-            {
-                let global = self.wire.globals.contents().with_list(|list| {
-                    list.iter()
-                        .find(|g| g.name == name && g.interface == "wl_output")
-                        .map(|g| g.version)
-                });
-                if let Some(version) = global {
-                    let proxy: WlOutput =
-                        self.wire
-                            .globals
-                            .registry()
-                            .bind(name, version.min(WL_OUTPUT_VERSION), qh, id);
-                    self.wire.identities.insert(
-                        id,
-                        Identity {
-                            proxy,
-                            name: None,
-                            done: None,
-                            fed: None,
-                        },
-                    );
-                }
-            }
             if !known.contains(&id) {
                 continue;
             }
@@ -279,27 +239,23 @@ impl Wm {
                 self.model.apply(Input::OutputGeometry { id, rect: geometry });
                 self.wire.fed_geometry.insert(id, geometry);
             }
-            if let Some(identity) = self.wire.identities.get_mut(&id)
-                && let Some(name) = identity.done.clone()
-                && identity.fed.as_ref() != Some(&name)
+            if let Some(name) = &output.name
+                && self.wire.fed_keys.get(&id) != Some(name)
             {
+                // The model already has it as the key it was added with.
                 self.model.apply(Input::OutputKey { id, key: name.clone() });
-                identity.fed = Some(name);
+                self.wire.fed_keys.insert(id, name.clone());
             }
         }
         let gone: Vec<OutputId> = self
             .wire
-            .identities
+            .fed_keys
             .keys()
             .filter(|id| !self.mirror.outputs.contains_key(id))
             .copied()
             .collect();
         for id in gone {
-            if let Some(identity) = self.wire.identities.remove(&id)
-                && identity.proxy.version() >= 3
-            {
-                identity.proxy.release();
-            }
+            self.wire.fed_keys.remove(&id);
             self.wire.fed_geometry.remove(&id);
         }
 
@@ -464,11 +420,6 @@ impl Wm {
     /// Destroys this part's objects, after `finished`.
     pub(crate) fn wire_teardown(&mut self) {
         self.wire.pointer.destroy_all();
-        for (_, identity) in std::mem::take(&mut self.wire.identities) {
-            if identity.proxy.version() >= 3 {
-                identity.proxy.release();
-            }
-        }
     }
 }
 
@@ -499,26 +450,3 @@ impl Dispatch<LimenNodeV1, ()> for Wm {
     }
 }
 
-impl Dispatch<WlOutput, OutputId> for Wm {
-    fn event(
-        wm: &mut Self,
-        _: &WlOutput,
-        event: wl_output::Event,
-        id: &OutputId,
-        _: &Connection,
-        _: &QueueHandle<Self>,
-    ) {
-        let Some(identity) = wm.wire.identities.get_mut(id) else {
-            return;
-        };
-        match event {
-            wl_output::Event::Name { name } => identity.name = Some(name),
-            wl_output::Event::Done if identity.done != identity.name => {
-                identity.done = identity.name.clone();
-                // The model learns the name in the next update.
-                wm.manager.update_dirty();
-            }
-            _ => {}
-        }
-    }
-}

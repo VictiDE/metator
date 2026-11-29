@@ -48,6 +48,8 @@ struct Harness {
     /// Globals created so far; their protocol names are 1, 2, ... in order.
     globals: u32,
     seat: Option<LimenSeatV1>,
+    /// Connector names of the wl_output globals, by their protocol name.
+    connectors: std::collections::HashMap<u32, String>,
 }
 
 impl Harness {
@@ -64,6 +66,7 @@ impl Harness {
             spawned: Arc::default(),
             globals: 1,
             seat: None,
+            connectors: Default::default(),
         }
     }
 
@@ -143,6 +146,12 @@ impl Harness {
             .unwrap();
         self.manager().output(&output);
         output.wl_output(name);
+        // The connector name, for outputs made with `add_wl_output`; a fake
+        // output without one checks the fallback key.
+        if let Some(connector) = self.connectors.get(&name) {
+            output.name(connector.clone());
+        }
+        output.identity(Some("Dell Inc.".into()), Some("DELL U2723QE".into()), None);
         output.geometry(geometry.0, geometry.1, geometry.2, geometry.3);
         output.scale(1.0);
         output.usable_area(usable.0, usable.1, usable.2, usable.3);
@@ -161,12 +170,29 @@ impl Harness {
         seat
     }
 
+    /// `focused_window` on the seat, as limen sends it in the first update
+    /// after the window events.
+    fn focused(&mut self, name: Option<&str>) {
+        self.between_updates();
+        let window = name.map(|n| self.fake.windows[n].resource.clone());
+        self.seat.as_ref().expect("a seat").focused_window(window.as_ref());
+    }
+
+    /// A window a previous window manager placed: announced with what is
+    /// kept of its node.
+    fn add_placed_window(&mut self, name: &str, position: (i32, i32), shown: bool) -> LimenWindowV1 {
+        let window = self.add_window(name);
+        window.current_node(position.0, position.1, 0, 0, 1.0, 1.0, u32::from(shown));
+        window
+    }
+
     fn seat(&self) -> LimenSeatV1 {
         self.seat.clone().expect("a seat was added")
     }
 
     /// A wl_output global with a connector name; returns its protocol name
-    /// (what `limen_output_v1.wl_output` sends) and its id.
+    /// (what `limen_output_v1.wl_output` sends) and its id. An output added
+    /// with that name reports the connector with `limen_output_v1.name`.
     fn add_wl_output(&mut self, connector: &str) -> (u32, GlobalId) {
         let id = self.handle.create_global::<Fake, WlOutput, OutputGlobal>(
             4,
@@ -175,6 +201,7 @@ impl Harness {
             },
         );
         self.globals += 1;
+        self.connectors.insert(self.globals, connector.into());
         (self.globals, id)
     }
 
@@ -216,7 +243,7 @@ impl Harness {
             .fake
             .pointer_binding(button, modifiers)
             .unwrap_or_else(|| panic!("no enabled pointer binding for {button:#x} + {modifiers}"));
-        binding.resource.pressed();
+        binding.resource.pressed(None, 0.0, 0.0);
     }
 
     /// The pointer moved by this much since the pointer operation began.
@@ -377,9 +404,10 @@ fn metator_lays_out_windows_and_follows_bindings() {
     assert_eq!(count(&log, |r| matches!(r, Req::Enable(..))), defaults);
     assert!(log.contains(&Req::Enable(KEY_SPACE, SUPER)));
     assert!(log.contains(&Req::Enable(KEY_Q, SUPER)));
-    // The first update states the whole stacking order (windows that were
-    // there before metator keep theirs in the compositor).
-    assert!(index(&log, &Req::PlaceTop(s("w1"))) < index(&log, &Req::PlaceTop(s("w2"))));
+    // Nodes are made in the order the windows were announced, which is the
+    // compositor's stacking order: nothing needs restacking.
+    assert!(index(&log, &Req::GetNode(s("w1"))) < index(&log, &Req::GetNode(s("w2"))));
+    assert_eq!(count(&log, |r| matches!(r, Req::PlaceTop(_))), 0);
     // Nothing else: the box follows the content, nodes start shown.
     assert_eq!(count(&log, |r| matches!(r, Req::Size(..) | Req::Hide(_))), 0);
 
@@ -525,17 +553,71 @@ fn a_restarted_metator_rebuilds_its_state_from_what_is_announced() {
     let first = h.update();
     assert_eq!(h.finish(), Exit::Finished);
 
-    // A new metator gets every existing object in its first update.
+    assert_eq!(position(&first, "w1"), Some((8, 48)));
+    assert_eq!(position(&first, "w2"), Some((964, 48)));
+
+    // A new metator gets every existing object in its first update, in
+    // stacking order, with where the nodes are and which window has focus
+    // (here w1, which the user focused before the restart).
+    h.connect(MetatorConfig::default(), None);
+    desktop(&mut h);
+    h.add_placed_window("w1", (8, 48), true);
+    h.add_placed_window("w2", (964, 48), true);
+    h.focused(Some("w1"));
+    let second = h.update();
+    // It takes the windows over where they are: nodes, but no position,
+    // stacking or focus request, since all of it is already so.
+    assert!(second.contains(&Req::GetNode(s("w1"))) && second.contains(&Req::GetNode(s("w2"))));
+    assert_eq!(position(&second, "w1"), None, "{second:#?}");
+    assert_eq!(position(&second, "w2"), None, "{second:#?}");
+    assert_eq!(count(&second, |r| matches!(r, Req::PlaceTop(_) | Req::Focus(_) | Req::Show(_))), 0, "{second:#?}");
+    // The focus it adopted is the model's: a new window takes it from w1.
+    h.add_window("w3");
+    let third = h.update();
+    assert!(third.contains(&Req::Focus(s("w3"))));
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+#[test]
+fn a_restarted_metator_moves_what_is_not_where_it_belongs() {
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), None);
+    desktop(&mut h);
+    // The previous window manager left w2 below w1, hidden, and w1
+    // somewhere else; focus on nothing. Windows come bottom to top, so w2
+    // is announced first and gets the first column.
+    h.add_placed_window("w2", (964, 48), false);
+    h.add_placed_window("w1", (300, 300), true);
+    h.focused(None);
+    let log = h.update();
+    assert_eq!(position(&log, "w2"), Some((8, 48)), "{log:#?}");
+    assert_eq!(position(&log, "w1"), Some((964, 48)), "{log:#?}");
+    // The stacking is already the model's; w2 is shown again by its new
+    // node without a request.
+    assert_eq!(count(&log, |r| matches!(r, Req::PlaceTop(_) | Req::Show(_))), 0, "{log:#?}");
+    // Nothing had focus: the model's choice, the newest window, is sent.
+    assert!(log.contains(&Req::Focus(s("w1"))));
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+#[test]
+fn activation_and_urgency_from_limen_reach_the_model() {
+    let mut h = Harness::new();
     h.connect(MetatorConfig::default(), None);
     desktop(&mut h);
     h.add_window("w1");
     h.add_window("w2");
-    let second = h.update();
-    assert_eq!(position(&second, "w1"), position(&first, "w1"));
-    assert_eq!(position(&second, "w2"), position(&first, "w2"));
-    assert!(second.contains(&Req::Focus(s("w2"))));
-    // The stacking the windows had is not known: it is stated in full.
-    assert!(index(&second, &Req::PlaceTop(s("w1"))) < index(&second, &Req::PlaceTop(s("w2"))));
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("w2"))));
+    // limen accepted w1's activation request: on the focused output, it is
+    // focused (the default policy).
+    h.window("w1").activation_requested(None);
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("w1"))), "{log:#?}");
+    // w2 asks for attention; nothing moves, nothing is focused.
+    h.window("w2").urgent(1);
+    let log = h.update();
+    assert_eq!(count(&log, |r| matches!(r, Req::Focus(_) | Req::Position(..))), 0, "{log:#?}");
     assert_eq!(h.finish(), Exit::Finished);
 }
 

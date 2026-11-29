@@ -130,8 +130,8 @@ pub struct Rule {
     /// The workspace on the output, from 1; past the last one the window
     /// goes to the empty workspace at the end.
     pub workspace: Option<usize>,
-    /// The output, by name (the connector name when the compositor's
-    /// wl_output tells it, see [`crate::wire`]).
+    /// The output, by name (the connector name when the compositor tells
+    /// it with `limen_output_v1.name`, see [`crate::wire`]).
     pub output: Option<String>,
     /// The width of the window's column, as a fraction of the usable width.
     pub column_width: Option<f64>,

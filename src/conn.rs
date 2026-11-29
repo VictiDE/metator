@@ -16,6 +16,12 @@
 //! 3. The model computes its [`Targets`]; only what differs from what was
 //!    last sent goes out: new nodes, positions, proposed sizes, states,
 //!    show / hide, stacking, focus. Then close requests.
+//!
+//! A metator that starts while windows exist takes them over as limen
+//! reports them: windows come in stacking order, a placed window's node
+//! keeps its place (`current_node`, so an unchanged position is not sent
+//! again), and the focused window is the model's focus. Nothing is
+//! restated that is already so.
 //! 4. `update_finish`. Every "update state" request is made between
 //!    `update_start` and `update_finish`, never outside.
 //!
@@ -48,7 +54,7 @@ use wayland_client::{Connection, DispatchError, QueueHandle};
 use crate::bindings::{KeyBindings, actions};
 use crate::chrome::{Chrome, ChromeOptions};
 use crate::config;
-use crate::mirror::{Mirror, MirrorWindow};
+use crate::mirror::{Mirror, MirrorWindow, Sent};
 use crate::model::{Input, Model, Targets};
 use crate::motion;
 use crate::policy::Policy;
@@ -144,10 +150,14 @@ pub struct Wm {
     pending_config: Option<MetatorConfig>,
     spawn: Spawner,
     in_update: bool,
-    /// Nothing has been stacked yet. The first update states the whole
-    /// order: nodes of windows that existed before this window manager
-    /// bound keep the stacking they had (`limen_window_v1.get_node`), which
-    /// the protocol does not report.
+    /// Updates finished so far.
+    updates: u64,
+    /// The mirror's stacking order may differ from the compositor's: a node
+    /// was made after the first update for a window placed before metator
+    /// bound, which keeps its old place in the compositor's order. The next
+    /// update states the whole order. (In the first update, nodes are made
+    /// in the order windows were announced, which is their stacking order,
+    /// so the mirror's order is the compositor's.)
     stack_unknown: bool,
     exit: Option<Exit>,
 }
@@ -174,7 +184,8 @@ impl Wm {
             pending_config: None,
             spawn,
             in_update: false,
-            stack_unknown: true,
+            updates: 0,
+            stack_unknown: false,
             exit: None,
         })
     }
@@ -253,6 +264,7 @@ impl Wm {
 
         self.manager.update_finish();
         self.in_update = false;
+        self.updates += 1;
         self.publish_state();
     }
 
@@ -275,6 +287,10 @@ impl Wm {
             };
             if window.node.is_none() {
                 window.node = Some(create_node(window, qh));
+                window.sent = Sent::for_new_node(window.current.as_ref());
+                if window.current.is_some() && self.updates > 0 {
+                    self.stack_unknown = true;
+                }
                 self.mirror.stack.push(*id);
             }
             let node = window.node.as_ref().expect("node was just created");
@@ -305,9 +321,8 @@ impl Wm {
     }
 
     /// Brings the compositor's stacking order to the target order: every
-    /// node from the first one out of place upwards is put on top, in order.
-    /// In the first update every node is, since metator cannot know the
-    /// order of windows that were there before it.
+    /// node from the first one out of place upwards is put on top, in order
+    /// (every node, if the order is not known; see `stack_unknown`).
     fn sync_stack(&mut self, targets: &Targets) {
         let wanted: Vec<_> = targets
             .stack
