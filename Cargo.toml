@@ -40,3 +40,7 @@ path = "tests/model/main.rs"
 [[test]]
 name = "compositor"
 path = "tests/compositor/main.rs"
+
+[[test]]
+name = "e2e"
+path = "tests/e2e/main.rs"
