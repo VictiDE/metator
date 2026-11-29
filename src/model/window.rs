@@ -77,6 +77,9 @@ pub struct Window {
     pub fullscreen: bool,
     /// Asks for attention (cleared when it gets focus).
     pub urgent: bool,
+    /// Minimized: hidden and out of the tiled layout until it is focused
+    /// again (from the switcher or the overview).
+    pub minimized: bool,
     /// Opacity of the window's node, from a window rule.
     pub opacity: f64,
     /// The free geometry is a provisional guess: once the window commits
@@ -98,6 +101,7 @@ impl Window {
             maximized: false,
             fullscreen: false,
             urgent: false,
+            minimized: false,
             opacity: 1.0,
             centre_on_commit: false,
         }

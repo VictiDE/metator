@@ -66,7 +66,7 @@ pub enum Request {
     /// Fullscreen, on the given output if it has a preference.
     Fullscreen { output: Option<OutputId> },
     ExitFullscreen,
-    /// Ignored: there is no minimized state yet.
+    /// Hide the window until it is focused again.
     Minimize,
 }
 
@@ -111,6 +111,10 @@ pub enum Input {
     PointerOpReleased { seat: SeatId, velocity: PointF },
     /// A window's node entered direct mode at this position.
     DirectStarted { id: WindowId, at: PointF },
+    /// A move of a window from its frame's title bar, started once the
+    /// pointer had moved `lead` with the button held: the window keeps the
+    /// grabbed point under the pointer.
+    FrameMove { id: WindowId, seat: SeatId, lead: PointF },
     /// A window asked to be activated (xdg-activation).
     Activation { id: WindowId },
     /// A window asks for attention, or no longer does.
@@ -147,6 +151,9 @@ pub enum Command {
     FocusWorkspace(usize),
     ToggleMaximize,
     ToggleFullscreen,
+    /// Focus this window: shows its workspace and brings it back if it is
+    /// minimized (the switcher and the overview).
+    FocusWindow(WindowId),
     /// Any other layout message.
     Layout(Message),
 }
@@ -359,6 +366,7 @@ impl Model {
             Input::PointerOpMotion { seat, delta } => self.grab_motion(seat, delta),
             Input::PointerOpReleased { seat, velocity } => self.grab_release(seat, velocity),
             Input::DirectStarted { id, at } => self.direct_started(id, at),
+            Input::FrameMove { id, seat, lead } => self.frame_move(seat, id, lead),
             Input::Activation { id } => self.activation(id),
             Input::Urgent { id, urgent } => {
                 let focused = self.focus == Some(id);
@@ -392,7 +400,9 @@ impl Model {
                 let shown = i == output.active;
                 for id in &ws.windows {
                     let window = &self.windows[id];
-                    targets.windows.insert(*id, self.window_target(window, Some(output), shown));
+                    targets
+                        .windows
+                        .insert(*id, self.window_target(window, Some(output), shown && !window.minimized));
                     if shown && window.fullscreen && !targets.cover.contains(&output.id) {
                         targets.cover.push(output.id);
                     }
@@ -778,7 +788,7 @@ impl Model {
             // free window on the workspace takes it.
             let top_free = self.stack.iter().rev().copied().find(|w| {
                 let other = &self.windows[w];
-                other.workspace == window.workspace && (mode == Mode::Stacking || other.floating)
+                other.workspace == window.workspace && !other.minimized && (mode == Mode::Stacking || other.floating)
             });
             let fallback = if mode == Mode::Tiling && !window.floating {
                 next_focus.or(top_free)
@@ -825,7 +835,7 @@ impl Model {
                 self.set_fullscreen(id, true);
             }
             Request::ExitFullscreen => self.set_fullscreen(id, false),
-            Request::Minimize => {}
+            Request::Minimize => self.minimize(id),
         }
     }
 
@@ -927,6 +937,72 @@ impl Model {
                     self.set_fullscreen(focus, on);
                 }
             }
+            Command::FocusWindow(id) => self.bring(id),
+        }
+    }
+
+    /// Minimizes a window: it is hidden and leaves the tiled layout (its
+    /// workspace keeps it); focus goes back as when it closes.
+    fn minimize(&mut self, id: WindowId) {
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        if window.minimized {
+            return;
+        }
+        let (ws_id, floating) = (window.workspace, window.floating);
+        if self.grab.as_ref().is_some_and(|g| g.window == id) {
+            self.cancel_grab();
+        }
+        self.windows.get_mut(&id).expect("checked").minimized = true;
+        let mut last_focused = None;
+        let mut next = None;
+        if let Some(ws) = self.workspace_mut(ws_id) {
+            ws.history.retain(|&w| w != id);
+            if ws.focus == Some(id) {
+                ws.focus = None;
+            }
+            if !floating {
+                ws.layout.remove(id);
+            }
+            last_focused = ws.last_focused();
+            next = ws.layout.active();
+        }
+        if self.focus == Some(id) {
+            self.focus = None;
+            let top = self.stack.iter().rev().copied().find(|w| {
+                let other = &self.windows[w];
+                other.workspace == ws_id && !other.minimized && *w != id
+            });
+            if let Some(next) = last_focused.or(next).or(top) {
+                self.set_focus(next);
+            }
+        }
+    }
+
+    /// Focuses a window wherever it is on its output: brings it back if it
+    /// is minimized and shows its workspace.
+    fn bring(&mut self, id: WindowId) {
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        let ws_id = window.workspace;
+        if window.minimized {
+            let floating = window.floating;
+            self.windows.get_mut(&id).expect("checked").minimized = false;
+            if !floating && let Some(ws) = self.workspace_mut(ws_id) {
+                ws.layout.insert(id);
+            }
+        }
+        if let Some(Place::Output(o, w)) = self.locate(ws_id)
+            && self.outputs[o].active != w
+        {
+            self.outputs[o].active = w;
+            self.focused_output = Some(self.outputs[o].id);
+            self.normalize_all();
+        }
+        if self.is_visible(id) {
+            self.set_focus(id);
         }
     }
 
@@ -965,7 +1041,7 @@ impl Model {
                 direction,
                 ws.windows
                     .iter()
-                    .filter(|&&w| w != focus)
+                    .filter(|&&w| w != focus && !self.windows[&w].minimized)
                     .filter_map(|w| Some((*w, rect_of(&self.windows[w])?))),
             )
         };
@@ -1226,7 +1302,13 @@ impl Model {
             .filter(|w| ws.windows.contains(w))
             .or_else(|| ws.last_focused())
             .or_else(|| ws.layout.active())
-            .or_else(|| self.stack.iter().rev().copied().find(|w| ws.windows.contains(w)));
+            .or_else(|| {
+                self.stack
+                    .iter()
+                    .rev()
+                    .copied()
+                    .find(|w| ws.windows.contains(w) && !self.windows[w].minimized)
+            });
         self.focus = None;
         if let Some(choice) = choice {
             self.set_focus(choice);
@@ -1248,6 +1330,9 @@ impl Model {
         let Some(window) = self.windows.get(&id) else {
             return false;
         };
+        if window.minimized {
+            return false;
+        }
         matches!(self.locate(window.workspace), Some(Place::Output(o, w)) if self.outputs[o].active == w)
     }
 
