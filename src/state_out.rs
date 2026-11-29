@@ -92,6 +92,9 @@ pub struct OutputState {
     pub name: String,
     /// The output new windows open on and keyboard focus is on.
     pub focused: bool,
+    /// The compositor's primary output (limen.toml `[[output]] primary`):
+    /// where the session starts and workspaces go when theirs leaves.
+    pub primary: bool,
     /// x, y, width, height in global logical pixels.
     pub rect: [i32; 4],
     pub usable_area: [i32; 4],
@@ -189,6 +192,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
         .map(|output| OutputState {
             name: output.key.clone(),
             focused: model.focused_output() == Some(output.id),
+            primary: model.primary() == Some(output.id),
             rect: rect(output.geometry),
             usable_area: rect(output.area),
             workspaces: output

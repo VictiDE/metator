@@ -114,6 +114,14 @@ pub enum Input {
         id: OutputId,
         identity: Option<String>,
     },
+    /// Whether an output is the primary one (`limen_output_v1.primary`,
+    /// the user's choice in limen.toml): where the first workspace and new
+    /// windows go before anything else says where, and where workspaces
+    /// go when their output leaves and no other has focus.
+    OutputPrimary {
+        id: OutputId,
+        primary: bool,
+    },
     /// A better key for an output became known (its connector name, which
     /// the connection learns some time after the output appeared).
     /// Workspaces that came from an output with that key come back.
@@ -416,6 +424,8 @@ pub struct Model {
     homeless: Vec<Workspace>,
     focus: Option<WindowId>,
     focused_output: Option<OutputId>,
+    /// The primary output ([`Input::OutputPrimary`]).
+    primary: Option<OutputId>,
     /// Every window, bottom to top.
     stack: Vec<WindowId>,
     next_workspace: u64,
@@ -464,6 +474,7 @@ impl Model {
             homeless: Vec::new(),
             focus: None,
             focused_output: None,
+            primary: None,
             stack: Vec::new(),
             next_workspace: 0,
             effects: Vec::new(),
@@ -568,6 +579,24 @@ impl Model {
         self.focused_output
     }
 
+    /// The primary output, as the compositor says.
+    pub fn primary(&self) -> Option<OutputId> {
+        self.primary.filter(|p| self.outputs.iter().any(|o| o.id == *p))
+    }
+
+    fn set_primary(&mut self, id: OutputId, primary: bool) {
+        if primary {
+            self.primary = Some(id);
+        } else if self.primary == Some(id) {
+            self.primary = None;
+        }
+        // Before any window, the session starts on the primary output:
+        // its first workspace takes the first windows.
+        if primary && self.windows.is_empty() && self.outputs.iter().any(|o| o.id == id) {
+            self.focused_output = Some(id);
+        }
+    }
+
     pub fn window(&self, id: WindowId) -> Option<&Window> {
         self.windows.get(&id)
     }
@@ -636,6 +665,7 @@ impl Model {
             }
             Input::OutputKey { id, key } => self.rekey_output(id, key),
             Input::OutputIdentity { id, identity } => self.set_output_identity(id, identity),
+            Input::OutputPrimary { id, primary } => self.set_primary(id, primary),
             Input::WindowAdded { id } => self.open_window(id, WindowInfo::default()),
             Input::WindowOpened { id, info } => self.open_window(id, info),
             Input::WindowInfo { id, mut info } => {
@@ -981,7 +1011,7 @@ impl Model {
 
         self.ensure_named();
         self.normalize_all();
-        if self.focused_output.is_none() {
+        if self.focused_output.is_none() || (self.primary == Some(id) && self.windows.is_empty()) {
             self.focused_output = Some(id);
         }
         if self.focus.is_none_or(|f| !self.is_visible(f)) {
@@ -1184,6 +1214,11 @@ impl Model {
             .focused_output
             .filter(|&f| f != id)
             .and_then(|f| self.outputs.iter().position(|o| o.id == f))
+            .or_else(|| {
+                self.primary
+                    .filter(|&p| p != id)
+                    .and_then(|p| self.outputs.iter().position(|o| o.id == p))
+            })
             .or_else(|| (!self.outputs.is_empty()).then_some(0));
         match target {
             Some(t) => {

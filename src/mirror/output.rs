@@ -24,6 +24,10 @@ pub struct MirrorOutput {
     pub geometry: Option<IRect>,
     pub scale: f64,
     pub usable_area: Option<IRect>,
+    /// The compositor's primary output (`primary`), and whether the model
+    /// has not heard it yet.
+    pub primary: bool,
+    primary_changed: bool,
     /// The model knows about this output.
     announced: bool,
     /// Geometry or usable area changed since the model last heard.
@@ -78,6 +82,8 @@ impl Mirror {
                 geometry: None,
                 scale: 1.0,
                 usable_area: None,
+                primary: false,
+                primary_changed: false,
                 announced: false,
                 changed: false,
             },
@@ -116,6 +122,12 @@ impl Mirror {
                 output.announced = true;
             } else if output.changed {
                 inputs.push(Input::OutputChanged { id, area });
+            }
+            if std::mem::take(&mut output.primary_changed) {
+                inputs.push(Input::OutputPrimary {
+                    id,
+                    primary: output.primary,
+                });
             }
             output.changed = false;
         }
@@ -161,6 +173,10 @@ impl Dispatch<LimenOutputV1, ()> for Wm {
                 output.changed = true;
             }
             Event::Scale { scale } => output.scale = scale,
+            Event::Primary { primary } => {
+                output.primary = primary != 0;
+                output.primary_changed = true;
+            }
             Event::UsableArea { x, y, width, height } => {
                 output.usable_area = Some(IRect::new(x, y, width, height));
                 output.changed = true;

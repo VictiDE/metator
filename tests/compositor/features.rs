@@ -801,3 +801,38 @@ fn a_strip_is_a_group_confined_to_its_output() {
     assert!(!h.fake.member_of.contains_key("w1"));
     assert_eq!(h.finish(), Exit::Finished);
 }
+
+/// The compositor's primary output (`limen_output_v1.primary`): the session
+/// starts there (the first window opens on it, not on the first output
+/// announced), and the shell's socket says which it is.
+#[test]
+fn the_session_starts_on_the_primary_output() {
+    let path = socket_path("primary");
+    let mut h = Harness::new();
+    let socket = path.clone();
+    h.connect_with(MetatorConfig::default(), None, move |o| o.ipc_socket = Some(socket));
+    let (left, _) = h.add_wl_output("DP-1");
+    let (right, _) = h.add_wl_output("HDMI-A-1");
+    let first = h.add_output(left, (0, 0, 1920, 1080), (0, 0, 1920, 1080));
+    let second = h.add_output(right, (1920, 0, 1920, 1080), (1920, 0, 1920, 1080));
+    first.primary(0);
+    second.primary(1);
+    h.add_seat();
+    h.update();
+    h.add_window("w1");
+    let log = h.update();
+    let at = position(&log, "w1").expect("w1 is placed");
+    assert!(at.0 >= 1920, "w1 opens on the primary output: {at:?}");
+    let mut ipc = Ipc::connect(&path);
+    let state = ipc.request("state");
+    let primary: Vec<_> = state["state"]["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["primary"] == true)
+        .map(|o| o["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(primary, ["HDMI-A-1"], "{state}");
+    assert_eq!(h.finish(), Exit::Finished);
+    let _ = std::fs::remove_file(&path);
+}
