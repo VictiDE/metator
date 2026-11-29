@@ -93,7 +93,7 @@ New windows always get a slot in the layout, also in stacking mode, so they have
 
 ## The update sequence
 
-Between updates, event handlers only record: the mirror keeps what the compositor says, and model inputs and pressed bindings are queued in arrival order. On `update_start`, a pending configuration is applied, outputs that appeared or changed are given to the model, then the queue. Bindings are registered on new seats. The model computes targets, and only what differs from what was last sent goes out: new nodes (with the spring), positions, proposed sizes, tiled states, show / hide, stacking (everything from the first node out of place upwards is put on top), focus, then close requests, then `update_finish`. No update-state request is ever made outside an update. Configuration changes from the watcher are kept and an update is asked for with `update_dirty`.
+Between updates, event handlers only record: the mirror keeps what the compositor says, and model inputs and pressed bindings are queued in arrival order. On `update_start`, a pending configuration is applied, outputs that appeared or changed are given to the model, then the queue. Bindings are registered on new seats. The model computes targets, and only what differs from what was last sent goes out: new nodes (with the spring), positions, proposed sizes, tiled states, show / hide, stacking (everything from the first node out of place upwards is put on top; in the first update every node, because windows that were there before metator keep the stacking they had and the protocol does not report it), focus, then close requests, then `update_finish`. No update-state request is ever made outside an update. Configuration changes from the watcher are kept and an update is asked for with `update_dirty`.
 
 Window boxes follow the content (`set_size` is never sent): metator proposes sizes, and limen animates the box to the size the window commits.
 
@@ -126,6 +126,6 @@ Bindings: `keys.rs` takes the keysym of a chord from victi-config (`Chord::keysy
 - How the shell gets workspace state: a small socket of metator's own, or `ext-workspace-v1` served by `limen` and fed by `metator` (`state_out.rs` is not written).
 - Whether `scaena` runs inside the `metator` process as a library, or as child processes that draw onto surfaces metator hands them.
 - Snapping and edge tiling in stacking mode.
-- A restarted metator cannot learn the previous arrangement (column order, focus, which workspace a window was on): the protocol reports neither current node boxes nor the focused window, so windows are put into columns in the order they are announced.
+- A restarted metator cannot learn the previous arrangement (column order, focus, stacking, which workspace a window was on): the protocol reports neither current node boxes, the stacking order nor the focused window, so windows are put into columns in the order they are announced and the first update states the stacking in full.
 - Outputs are keyed by their wl_output global name, which does not survive unplugging; returning workspaces to a monitor that comes back needs the connector name.
 - Free geometry is in global coordinates; workspaces moved to another output keep it unchanged.

@@ -268,9 +268,11 @@ fn metator_lays_out_windows_and_follows_bindings() {
     assert_eq!(count(&log, |r| matches!(r, Req::Enable(..))), 21);
     assert!(log.contains(&Req::Enable(KEY_SPACE, SUPER)));
     assert!(log.contains(&Req::Enable(KEY_Q, SUPER)));
-    // Nothing else: the box follows the content, nodes start shown and in
-    // creation order.
-    assert_eq!(count(&log, |r| matches!(r, Req::Size(..) | Req::Hide(_) | Req::PlaceTop(_))), 0);
+    // The first update states the whole stacking order (windows that were
+    // there before metator keep theirs in the compositor).
+    assert!(index(&log, &Req::PlaceTop(s("w1"))) < index(&log, &Req::PlaceTop(s("w2"))));
+    // Nothing else: the box follows the content, nodes start shown.
+    assert_eq!(count(&log, |r| matches!(r, Req::Size(..) | Req::Hide(_))), 0);
 
     // The windows answer with the size they were given: nothing to change.
     h.resize("w1", 948, 1024);
@@ -420,6 +422,8 @@ fn a_restarted_metator_rebuilds_its_state_from_what_is_announced() {
     assert_eq!(position(&second, "w1"), position(&first, "w1"));
     assert_eq!(position(&second, "w2"), position(&first, "w2"));
     assert!(second.contains(&Req::Focus(s("w2"))));
+    // The stacking the windows had is not known: it is stated in full.
+    assert!(index(&second, &Req::PlaceTop(s("w1"))) < index(&second, &Req::PlaceTop(s("w2"))));
     assert_eq!(h.finish(), Exit::Finished);
 }
 

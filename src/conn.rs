@@ -128,6 +128,11 @@ pub struct Wm {
     pending_config: Option<MetatorConfig>,
     spawn: Spawner,
     in_update: bool,
+    /// Nothing has been stacked yet. The first update states the whole
+    /// order: nodes of windows that existed before this window manager
+    /// bound keep the stacking they had (`limen_window_v1.get_node`), which
+    /// the protocol does not report.
+    stack_unknown: bool,
     exit: Option<Exit>,
 }
 
@@ -144,6 +149,7 @@ impl Wm {
             pending_config: None,
             spawn,
             in_update: false,
+            stack_unknown: true,
             exit: None,
         }
     }
@@ -266,6 +272,8 @@ impl Wm {
 
     /// Brings the compositor's stacking order to the target order: every
     /// node from the first one out of place upwards is put on top, in order.
+    /// In the first update every node is, since metator cannot know the
+    /// order of windows that were there before it.
     fn sync_stack(&mut self, targets: &Targets) {
         let wanted: Vec<_> = targets
             .stack
@@ -273,11 +281,15 @@ impl Wm {
             .copied()
             .filter(|id| self.mirror.stack.contains(id))
             .collect();
-        let first_wrong = wanted
-            .iter()
-            .zip(&self.mirror.stack)
-            .position(|(a, b)| a != b)
-            .unwrap_or(wanted.len().min(self.mirror.stack.len()));
+        let first_wrong = if std::mem::take(&mut self.stack_unknown) {
+            0
+        } else {
+            wanted
+                .iter()
+                .zip(&self.mirror.stack)
+                .position(|(a, b)| a != b)
+                .unwrap_or(wanted.len().min(self.mirror.stack.len()))
+        };
         for id in &wanted[first_wrong..] {
             if let Some(node) = self.mirror.windows.get(id).and_then(|w| w.node.as_ref()) {
                 node.place_top();
