@@ -443,3 +443,22 @@ fn a_collapsed_tile_stays_in_its_cell() {
     assert_eq!(r.w, 0.0);
     assert!(r.x >= cell.x && r.x <= cell.x + cell.w, "{r:?}");
 }
+
+/// With `centre = "always"`, centring the column once moves the view once.
+#[test]
+fn centring_once_in_always_mode_is_stable() {
+    let params = LayoutParams {
+        default_width: 0.1,
+        gap: 0.0,
+        outer_gap: 0.0,
+        centre: Centre::Always,
+        ..LayoutParams::default()
+    };
+    let mut layout = layout::make(Kind::Columns, &params);
+    layout.insert(w(1));
+    layout.message(Message::CentreColumn);
+    let area = Rect::new(0.0, 0.0, 640.0, 480.0);
+    let first = layout.arrange(area, 0.0);
+    let second = layout.arrange(area, first.scroll);
+    assert_eq!(first, second);
+}

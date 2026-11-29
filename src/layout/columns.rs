@@ -496,7 +496,9 @@ impl Layout for Columns {
                 minimal
             }
         };
-        if self.centre_once.take() && width <= area.w {
+        // Centring once is what `always` does anyway (unclamped, at the
+        // strip's ends too): only the other modes take it.
+        if self.centre_once.take() && width <= area.w && self.centre != Centre::Always {
             scroll = centred.clamp(0.0, (total - area.w).max(0.0));
         }
 
