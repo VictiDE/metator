@@ -1726,14 +1726,16 @@ impl Wm {
             return;
         };
         let geometry = output.geometry;
+        // The layout's hint is a thin line between columns or windows; the
+        // bar is at least 16 px thick, centred on it.
         let r = drop.hint.rect.round();
-        let width = r.w.max(16);
+        let (w, h) = (r.w.max(16), r.h.max(16));
         let values = vec![
             Value::fact("hint.on", true),
-            Value::fact("hint.x", r.x + r.w / 2 - width / 2 - geometry.x),
-            Value::fact("hint.y", r.y - geometry.y),
-            Value::fact("hint.w", width),
-            Value::fact("hint.h", r.h),
+            Value::fact("hint.x", r.x + r.w / 2 - w / 2 - geometry.x),
+            Value::fact("hint.y", r.y + r.h / 2 - h / 2 - geometry.y),
+            Value::fact("hint.w", w),
+            Value::fact("hint.h", h),
         ];
         let scale = self.output_scale(drop.output);
         if self.chrome.hint.as_ref().is_some_and(|h| h.rect != geometry) {
