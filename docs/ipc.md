@@ -33,7 +33,7 @@ $ metator msg subscribe
 
 ### Actions
 
-Every action victi-config can bind, by the name `metator.toml` uses (the same names; the actions with arguments take them as words): `close-window`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `move-column-left`, `move-column-right`, `toggle-mode`, `toggle-floating`, `switch-workspace-up`, `switch-workspace-down`, `consume-into-column-left`, `consume-into-column-right`, `expel-from-column`, `grow-column`, `shrink-column`, `move-window-to-workspace-up`, `move-window-to-workspace-down`, `focus-output-left`, `focus-output-right`, `toggle-maximize`, `toggle-fullscreen`, `move-window-to-output-left`, `move-window-to-output-right`, `focus-workspace N` and `spawn PROGRAM [ARGS...]`. `toggle-maximize` to `focus-workspace` do this:
+Every action victi-config can bind, by the name `metator.toml` uses (the same names; the actions with arguments take them as words): `close-window`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `move-column-left`, `move-column-right`, `toggle-mode`, `toggle-floating`, `switch-workspace-up`, `switch-workspace-down`, `consume-into-column-left`, `consume-into-column-right`, `expel-from-column`, `grow-column`, `shrink-column`, `move-window-to-workspace-up`, `move-window-to-workspace-down`, `focus-output-left`, `focus-output-right`, `toggle-maximize`, `toggle-fullscreen`, `move-window-to-output-left`, `move-window-to-output-right`, `switcher-next`, `switcher-previous`, `toggle-overview`, `focus-workspace N` and `spawn PROGRAM [ARGS...]`; and two that only the socket has, for outputs by name: `focus-workspace N OUTPUT` and `focus-output OUTPUT`. `toggle-maximize` and the ones after it do this:
 
 | Action | What it does |
 |---|---|
@@ -41,11 +41,8 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
 | `toggle-fullscreen` | the focused window covers its whole output, above the bar; again to restore |
 | `move-window-to-output-left`, `-right` | the focused window goes to the shown workspace of the nearest output on that side; focus follows |
 | `focus-workspace N` | shows workspace N (from 1) of the focused output; past the last, the empty one at the end |
-
-And metator's own, which victi-config cannot bind yet (they are bound in `metator-extra.toml`, see `docs/architecture.md`, "Drawing"):
-
-| Action | What it does |
-|---|---|
+| `focus-workspace N OUTPUT` | the same on the output with that connector name (`DP-1`, as `outputs[].name` says), which takes focus; an unknown name does nothing |
+| `focus-output OUTPUT` | focuses the output with that connector name and what had focus on its shown workspace |
 | `switcher-next`, `switcher-previous` | opens the window switcher, or moves its selection; from the socket no modifier is held, so it stays open until Return, Escape or a click |
 | `toggle-overview` | opens or leaves the overview of the focused output |
 
