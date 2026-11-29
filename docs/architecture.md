@@ -44,10 +44,16 @@ metator/
     ipc/               the shell's socket: server, `metator msg`
     inbox.rs           messages from other threads to the main loop
     state_out.rs       what the shell needs to know (workspaces, focus, mode)
-    ui/                (later)
-      frames.rs        one decoration surface per window
-      overview.rs  switcher.rs
-      host.rs          runs scaena scenes on metator's own connection
+    chrome/            what metator draws, with scaena scenes from victi-shell's wm/
+      mod.rs           frames, the window menu, the switcher, the overview, the
+                       drop hint: their surfaces and their place in the update
+      geometry.rs      insets, inner and outer boxes, decoration placement,
+                       clip, buttons, hit zones (plain data)
+      switcher.rs  overview.rs  menu.rs   their state and layout (plain data)
+      settings.rs      the settings seam (metator-extra.toml) and the theme
+      stage.rs         the scene runtime as a trait; scaena.rs: scaena embedded
+      input.rs         pointer and keyboard on metator's own surfaces
+      bindings.rs  keys.rs                 the seam's key bindings; keys by code
     config.rs          metator.toml values as the parts take them
     motion.rs          the spring every window node moves with
     geom.rs            points, sizes, rectangles
@@ -136,7 +142,7 @@ Both are flags of the window, set by actions (`toggle-maximize`, `toggle-fullscr
 The model asks for `start_pointer_op` on the seat and, where the window follows the pointer, `begin_direct` on its node; each update then carries the pointer's total motion (`pointer_op_motion`) and the model answers with `set_direct_position`. Releasing every button (`pointer_op_release`, or the binding's `released` if the operation never saw one) ends it: the landing target, `end_direct` and `end_pointer_op` in one update.
 
 - **Free windows**: a move follows the pointer exactly and lands where it is dropped (on the output under the pointer, whose workspace it joins), with no velocity, so it stays put. A resize takes the edges by where the window was grabbed (the outer thirds take that edge, a corner in the corners, the middle takes the nearest corner), within the size hints and at least 32 × 32. The edges that are not dragged stay put: the position is computed from the size the client commits, and since limen holds a buffer of a new size until the update that reported it is finished, the new position and the new buffer appear in the same frame. The window is told `resizing` meanwhile.
-- **Tiled windows**: a move drags the window out of its slot while the layout keeps the slot; the drop place (`Grab::hint`) is recomputed with every motion, on the output under the pointer. On release the window moves there (another workspace or output included) and flies into its new slot with the pointer's velocity. Drawing the hint comes with the frames. A resize changes the column's width (horizontal motion, as a fraction of the usable width) and the window's share of the column's height (vertical motion); no direct mode.
+- **Tiled windows**: a move drags the window out of its slot while the layout keeps the slot; the drop place (`Grab::hint`) is recomputed with every motion, on the output under the pointer. On release the window moves there (another workspace or output included) and flies into its new slot with the pointer's velocity. The hint is drawn by `chrome/` (`wm/hint/hint.scn`). A resize changes the column's width (horizontal motion, as a fraction of the usable width) and the window's share of the column's height (vertical motion); no direct mode.
 
 A grab ends early, leaving the window at its target, when the mode switches, the window goes floating or fullscreen, moves to another workspace or output, or its output goes away; when the window closes, only the operation ends.
 
@@ -209,9 +215,64 @@ Outputs carry their connector name and identity (make, model, serial number), ke
 
 ## Drawing
 
-Frames, the overview and the switcher are `scaena` scenes from `victi-shell/wm/`. `metator` links `scaena` as a library and runs those scenes on its own Wayland connection, so each frame is a surface it can attach to a window through the protocol.
+Frames, the window menu, the switcher, the overview and the drop hint of a tiled drag are `scaena` scenes from `victi-shell/wm/` (`frame/`, `menu/`, `switcher/`, `overview/`, `hint/`). metator links scaena as a library (`pleamar::embed`, scaena's `victi/library.md`) and runs them on its own Wayland connection (`chrome/`): one `Host` on the connection, one `Events` queue whose descriptor the main loop polls, each scene file compiled once, one instance per frame and per open menu, switcher, overview (two: backdrop and overlay) and drop hint. `--scenes DIR` (or `METATOR_SCENES`, or an installed victi-shell) says where the scenes are; without them (`--no-scenes`) nothing is drawn and windows keep their own decorations.
 
-The overview has no pictures of windows: `metator` sets a smaller scale and a grid position as targets for the real windows, and draws only the backdrop and labels.
+### Frames
+
+- **Who gets one.** A window whose `decoration_hint` is `prefers_server` or `no_preference` gets server-side decorations (`set_decoration_mode(server)`); `[[frames.rules]]` can force a frame on or off (never on a window that only draws its own). `[frames] enabled = false` turns them off.
+- **Looks.** A free window (stacking mode, floating) has a title bar (title, minimize, maximize, close; `buttons` chooses which and on which side) and 2 px sides; a tiled one, by default, only a 2 px border that shows focus (`tiled = "border"`; `"title"` gives it the title bar, `"none"` nothing); maximized and fullscreen windows have no frame. The title bar is `title-height` (32) high and grows with the font size. Rounded corners (12 px outside); the window's content gets a node clip with the concentric radius (10 px), square under the title bar.
+- **The box.** The frame is part of the window's box: layouts and free geometry place the outer box; `chrome_prepare` turns each target into the content box (position plus the insets, proposed size minus them, a proposed 0 stays 0), and what windows report goes the other way (committed size and size hints plus the insets, direct positions shifted by the content's offset). The model knows nothing of frames.
+- **The decoration** is a `limen_decoration_v1` below the window: the outer box plus an 8 px *reach* on every side, invisible, where the resize edges are (limen draws the content above the decoration, so the decoration only gets the pointer outside the content). Offset `(-reach - left, -reach - top)`.
+- **In step.** A frame is drawn for the size the window committed (`dimensions`): in the update that reports a new size, metator redraws the frame at that size with `before_commit(sync_next_commit)` and waits for it (250 ms at most, under limen's 300 ms hold) before `update_finish`, so limen shows the window's new buffer and its new frame in the same frame. A look change (maximize, a mode switch) redraws the frame round the current size in the update that changes it, before the client has resized. A redraw that misses its update catches up at the next one without waiting.
+- **Facts.** The scene gets every length from metator (`frame.*`, see `wm/frame/frame.scn`), the window's title, app id and states, and the theme facts of `lib/theme.scn` from victi-config's `victi.toml` (`[appearance]`: scheme, accent, font, font size, reduced motion, high contrast), live.
+- **What the frame asks** (scaena's typed `wm_*` events): close (`close`), maximize (a double click on the title bar, or the button; toggles), minimize (the window is hidden and leaves the tiled layout until the switcher or the overview brings it back), the window menu (a right click), move (a press on the title bar) and resize (a press on an edge or corner).
+- **Moves and resizes from a frame are metator's own.** The press on the frame gives it every pointer motion until the release (the implicit grab every compositor makes), so metator drives the grab from those motions (`Input::FrameGrab`, then `PointerOpMotion` / `PointerOpReleased` as from a pointer operation, direct mode as usual) and starts no pointer operation in limen. A move starts once the pointer has moved 4 px with the button held, so a double click reaches the frame as two clicks. Super + drag and windows' own move and resize requests still use limen's pointer operations.
+
+### The window menu, the switcher, the overview, the drop hint
+
+They are `limen_shell_surface_v1`s; metator places their nodes (no motion), gives them the keyboard (`focus_shell_surface`) and gives it back to the focused window when they close. metator lays them out and hit-tests pointer and keys itself (`menu.rs`, `switcher.rs`, `overview.rs`); the scenes draw what the facts say.
+
+- **Window menu** (right click on a title bar): Minimize, Maximize or Restore, Fullscreen, Float or Tile (tiling mode), Move to the workspace above or below (when there is one), Close. Up, Down, Home, End, Return, Escape; the pointer selects and clicks. It closes on Escape, a choice, a press on another of metator's surfaces or a click on a window. A card-sized shell surface at the pointer, kept on the output. Not a popup: limen has `get_popup` for decorations and shell surfaces now, but no popup grabs, so a popup could not take the keyboard nor be dismissed by a click elsewhere.
+- **Switcher** (`switcher-next`, Alt+Tab; `switcher-previous`, Alt+Shift+Tab): the windows of the focused output's shown workspace, most recently focused first (minimized ones too), the one before the focused window selected. While Alt is held, Tab and Shift+Tab move (each is the binding again); releasing the binding's modifiers focuses the selected window (it is shown again if minimized; seen through `wl_keyboard.modifiers` on the switcher's surface); Escape cancels, Return or a click picks. A centred card; rows of two lines (title, app id); icons later.
+- **Overview** (`toggle-overview`, Super+Tab): the live windows themselves. metator gives each window of the focused output's shown workspace (minimized ones too, at most 24) a position and a scale on a grid (`set_scale`; the compositor animates them, with the window spring) and shows the scene twice: a backdrop below every window (the desktop frosted and darkened) and an overlay above them (labels, the selection ring, the workspace strip). The overlay takes the pointer and the keys: arrows move the selection, Return or a click picks a window (leaves and focuses it), Escape or a click on nothing leaves, 1 to 9 or a click on the strip shows that workspace without leaving. With reduced motion the windows go to the grid and back without motion. Typing to filter is a later step (it needs xkbcommon).
+- **Drop hint**: while a tiled window is dragged, a glass bar where the layout would put it, on an output-sized shell surface stacked just below the dragged window; it springs from place to place in the scene (at once with reduced motion) and fades out on release.
+
+Keys on metator's surfaces are read by their Linux code (Escape, Return, Tab, arrows, Home, End, digits): the same on every layout, without xkbcommon.
+
+### Settings without a schema yet
+
+victi-config has no tables for these, so they are read from `metator-extra.toml` in the configuration directory, loaded and watched through victi-config's generic loader (`chrome/settings.rs`), live. Proposed for `metator.toml`:
+
+```toml
+[frames]
+enabled = true                       # server-side frames at all
+tiled = "border"                     # tiled windows: "border" | "title" | "none"
+title-height = 32                    # logical pixels; grows with the font size
+buttons = ":minimize,maximize,close" # LEFT:RIGHT, each a list of close, maximize, minimize
+
+[[frames.rules]]                     # every matching rule applies, in order
+app-id = "org.gnome.*"               # glob or /regex/, as in [[rules]]
+title = "*"
+frame = false                        # true: a frame even if the window prefers its own
+
+[[key-bindings]]                     # replaces the defaults below
+chord = "Alt+Tab"
+action = "switcher-next"             # "switcher-next" | "switcher-previous" | "toggle-overview"
+```
+
+The defaults are Alt+Tab, Alt+Shift+Tab and Super+Tab. The same three actions run from the shell's socket (`action toggle-overview`).
+
+### What drawing needs from elsewhere
+
+- **limen**: a decoration commit made after `sync_next_commit` that carries an explicit-sync acquire point (`wp_linux_drm_syncobj_surface_v1`, which scaena uses on a GPU) is applied when its fence signals, after the `update_finish` that already released the window's matching buffer: frame and window are a frame apart. limen should keep the window's buffer held until that synced commit applies. The end-to-end test runs limen with `--no-explicit-sync` on a GPU until then.
+- **limen**: a release during a pointer operation is not given to the surface that had the press, so smithay's implicit grab on it never ends: that surface keeps the pointer, in the coordinates it had (seen with a press on a frame followed by a pointer operation; any client asking `xdg_toplevel.move` from a press is affected). metator avoids it by driving frame grabs itself.
+- **limen**: starting a pointer operation sends no `wl_pointer.leave` to the surface under the pointer.
+- **Protocol**: the position where a pointer operation starts is not reported (it is the pointer when the update is applied).
+- **limen**: `wp_cursor_shape_manager_v1` on the window manager's socket. metator binds it when it is there and sets the frame's cursors (resize arrows on the edges); without it the cursor stays the compositor's.
+- **limen**: input regions in hit testing. A frame's reach (8 px round it) takes clicks meant for what is below it.
+- **limen**: popup grabs, so the window menu could be an `xdg_popup` of the decoration (`get_popup`) with keyboard and click-away dismissal by the compositor. A click on the bare desktop does not close the menu today (layers report no interaction to the window manager).
+- **Protocol**: a way to show a window's content a second time (a thumbnail in the switcher); `set_scale` moves the window itself, which suits the overview but not a switcher drawn over the windows.
+- **scaena**: one glyph cache for all instances; a frame costs a few MB each (below).
 
 ## What the shell learns
 
@@ -221,16 +282,18 @@ The bar needs the list of workspaces, the focused window and the mode. metator s
 
 - `layout` and `model` are tested as pure code (`tests/layout`, `tests/model`).
 - `tests/compositor` runs the whole of metator against a fake compositor in the test process, over a socketpair. The fake is strict about the update sequence (`sequence_order` for update state outside an update) and direct mode (`direct_state`), records every request, and reports outputs with connector names; the tests script outputs, windows, layers, key and pointer bindings, pointer operations and window requests, and check what metator sends and what the shell's socket says.
-- `tests/e2e` runs metator against the real headless limen with stub clients, driven through limen's debug socket: the shell's state and events, a rule-floated window, a tiled window dragged to another column, a free window moved and resized with Super + drag, fullscreen hiding the bar, maximize. It takes `VICTI_LIMEN` and `VICTI_STUB_CLIENT` from the environment and skips (with the reason printed) without them. limen's headless backend has one output, so several outputs are tested against the fake only.
+- `tests/chrome` tests what metator draws as plain data: frame geometry (insets, inner and outer boxes, decoration placement, clips, buttons, hit zones), the switcher's and the overview's state machines and layouts, the menu's card.
+- `tests/compositor/frames.rs` runs metator with a scene runtime that draws nothing (it commits the surfaces itself) against the fake, which then also serves `wl_compositor`, decorations and shell surfaces and posts `no_commit` for a `sync_next_commit` without a commit before `update_finish`: decoration mode, decoration offset, the redraw in step, the clip, a frame's requests (maximize, close, minimize), frames going with their windows, the switcher's and the overview's shell surfaces, focus and scales.
+- `tests/e2e` runs metator against the real headless limen with stub clients, driven through limen's debug socket: the shell's state and events, a rule-floated window, a tiled window dragged to another column, a free window moved and resized with Super + drag, fullscreen hiding the bar, maximize. It takes `VICTI_LIMEN` and `VICTI_STUB_CLIENT` from the environment and skips (with the reason printed) without them. `tests/e2e/frames.rs` also needs `VICTI_SCENES` (a victi-shell checkout) and draws the real scenes: pictures of two framed windows (focused and not) tiled and stacked, a resize during which every state read from limen has the frame at its window's size, a drag on the title bar, a resize from the left edge, a double click that maximizes, the window menu, Alt+Tab, the overview and a pick, the close button. `VICTI_SCENARIO_GPU=hardware` runs it on the GPU; the default is lavapipe, where a frame redraw sometimes takes longer than limen's hold under the test's load, so the resize check there only allows frames out of step after a redraw metator logged as late. limen's headless backend has one output, so several outputs are tested against the fake only.
 - Wider scenarios run against headless `limen` in `limen/tests` and `victi-session/tests`.
 
 ## First milestone
 
 Connect, mirror windows and one output, one workspace, the columns layout with one column, focus follows the newest window, one key binding to close a window, one frame scene per window.
 
-Built so far: all of that except the frame scene, plus more than one workspace and output, the whole default binding set (including consume / expel / grow / shrink column, moving a window to the workspace above or below, and focusing the output to the left or right), the mode switch and floating windows.
+Built so far: all of that, frames included (`chrome/`), plus the window menu, the switcher, the overview, the drop hint, minimizing, and more than one workspace and output, the whole default binding set (including consume / expel / grow / shrink column, moving a window to the workspace above or below, and focusing the output to the left or right), the mode switch and floating windows.
 
-Bindings: `keys.rs` takes the keysym of a chord from victi-config (`Chord::keysym`, one table shared by everyone) and only turns `Modifiers` into the protocol's mask. `actions.rs` maps each `Action` to a model `Command`; `grow-column` and `shrink-column` change the active column's width by 0.1 of the usable width. Moving a window to another workspace takes it out of the old layout (a floating window stays floating), puts it next to the active column of the new one, shows that workspace and focuses the window; the workspace it leaves goes away if it is now empty. Focusing an output picks the nearest one whose left edge lies left or right of the current one; with no window there, focus is empty and new windows open on that output. The frame will be created where a window's node is created (`create_node` in `conn.rs`).
+Bindings: `keys.rs` takes the keysym of a chord from victi-config (`Chord::keysym`, one table shared by everyone) and only turns `Modifiers` into the protocol's mask. `actions.rs` maps each `Action` to a model `Command`; `grow-column` and `shrink-column` change the active column's width by 0.1 of the usable width. Moving a window to another workspace takes it out of the old layout (a floating window stays floating), puts it next to the active column of the new one, shows that workspace and focuses the window; the workspace it leaves goes away if it is now empty. Focusing an output picks the nearest one whose left edge lies left or right of the current one; with no window there, focus is empty and new windows open on that output. A window's frame is made in the update that creates its node.
 
 ## Protocol support that is not used yet
 
@@ -240,11 +303,11 @@ The protocol revision of 2026-11-29 added what metator asked for; metator receiv
 - **What is under a pointer binding.** `limen_pointer_binding_v1.pressed` carries the window under the pointer and the position, as drawn; metator still hit-tests its own targets.
 - **Activation and urgency.** `activation_requested` and `urgent` on `limen_window_v1` go to the model as `Input::Activation` and `Input::Urgent`.
 - **Pointer operations started after the button is up** get `pointer_op_release` at once from limen, so a `move_requested` whose button is already up ends.
-- **Minimize** has no meaning in metator yet (`minimize_requested` is ignored); it would need a place to show minimized windows (the overview).
+- **Minimize** hides the window and takes it out of the tiled layout (`minimize_requested`, the frame's button, the window menu); the switcher and the overview list minimized windows and bring them back (`Command::FocusWindow`).
 
 ## Open
 
-- Whether `scaena` runs inside the `metator` process as a library, or as child processes that draw onto surfaces metator hands them.
-- Snapping and edge tiling in stacking mode; drawing the drop hint of a tiled drag (with the frames).
+- Snapping and edge tiling in stacking mode, with a preview (the drop hint's scene can draw it).
+- A restarted metator places windows by their current node position, which with frames is the content's: a framed window then moves by its insets once.
 - A restarted metator learns where nodes are, the stacking order and the focused window, but not the previous arrangement (column order, which workspace a window was on, free geometry): windows go into columns in the order they are announced, which is their stacking order.
 - Rules apply once, at open; rules that follow a later title change (a browser tab) would need a policy for windows already placed.

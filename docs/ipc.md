@@ -42,6 +42,13 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
 | `move-window-to-output-left`, `-right` | the focused window goes to the shown workspace of the nearest output on that side; focus follows |
 | `focus-workspace N` | shows workspace N (from 1) of the focused output; past the last, the empty one at the end |
 
+And metator's own, which victi-config cannot bind yet (they are bound in `metator-extra.toml`, see `docs/architecture.md`, "Drawing"):
+
+| Action | What it does |
+|---|---|
+| `switcher-next`, `switcher-previous` | opens the window switcher, or moves its selection; from the socket no modifier is held, so it stays open until Return, Escape or a click |
+| `toggle-overview` | opens or leaves the overview of the focused output |
+
 ## The state
 
 ```json
