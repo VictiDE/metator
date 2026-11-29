@@ -684,12 +684,16 @@ impl Model {
 
     /// Whether the layout hides a tiled window behind another (monocle, a
     /// tabbed column); never a window in direct use (floating, fullscreen,
-    /// stacking mode, being dragged).
+    /// stacking mode, being moved with the pointer). One being resized
+    /// stays in its slot, and hidden there.
     fn covered(&self, ws: &Workspace, window: &Window) -> bool {
         ws.covers(window.id)
             && !self.uses_free(window)
             && !window.fullscreen
-            && self.grab.as_ref().is_none_or(|g| g.window != window.id)
+            && self
+                .grab
+                .as_ref()
+                .is_none_or(|g| g.window != window.id || g.is_resize())
     }
 
     fn window_target(&self, window: &Window, output: Option<&Output>, visible: bool) -> WindowTarget {

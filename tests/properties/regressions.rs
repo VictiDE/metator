@@ -387,3 +387,25 @@ fn a_tiled_resize_keeps_the_view_on_the_focused_window() {
     let slot = model.window(w(3)).unwrap().slot.unwrap();
     assert!(slot.x >= 0 && slot.right() <= 640, "focused w3 at {slot:?}");
 }
+
+/// A window being resized in monocle is not shown over the one shown.
+#[test]
+fn a_window_resized_behind_another_stays_hidden() {
+    let mut model = model(Mode::Tiling);
+    command(&mut model, Command::SetLayout(Kind::Monocle));
+    open(&mut model, 1);
+    model.targets();
+    model.apply(Input::FrameGrab {
+        id: w(1),
+        seat: SEAT,
+        from: PointF::new(20.0, 10.0),
+        edges: Some(Edges {
+            top: true,
+            ..Edges::NONE
+        }),
+    });
+    open(&mut model, 2);
+    let targets = model.targets();
+    assert!(targets.windows[&w(2)].visible);
+    assert!(!targets.windows[&w(1)].visible);
+}
