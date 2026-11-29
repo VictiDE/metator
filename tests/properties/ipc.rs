@@ -1,0 +1,258 @@
+//! The shell's socket under random and hostile input (I-C1..I-C4), and the
+//! tags a restarted metator reads (I-R2).
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use metator::inbox::Inbox;
+use metator::ipc::{self, MAX_LINE, SUBSCRIBER_QUEUE, Server};
+use metator::layout::LayoutParams;
+use metator::model::{Command, Input, Mode, Model};
+use metator::state_out::snapshot;
+use metator::wire::{make_named_tag, parse_tag, tag_name};
+use proptest::prelude::*;
+
+use super::config;
+
+/// A socket path of its own in a directory of its own, removed with it.
+struct Place(PathBuf);
+
+impl Place {
+    fn new() -> Place {
+        static N: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "metator-ipc-{}-{}",
+            std::process::id(),
+            N.fetch_add(1, Ordering::SeqCst)
+        ));
+        std::fs::create_dir_all(&dir).expect("a directory for the socket");
+        Place(dir)
+    }
+
+    fn socket(&self) -> PathBuf {
+        self.0.join("metator.sock")
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn server(place: &Place) -> (Server, Inbox, Model) {
+    let inbox = Inbox::new().expect("an inbox");
+    let model = Model::new(Mode::Tiling, LayoutParams::default());
+    let server =
+        Server::start(&place.socket(), inbox.sender().expect("a sender"), snapshot(&model)).expect("listening");
+    (server, inbox, model)
+}
+
+fn connect(place: &Place) -> UnixStream {
+    let stream = UnixStream::connect(place.socket()).expect("connected");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("a timeout");
+    stream
+}
+
+/// Any text, and text made of the words requests use.
+fn line() -> impl Strategy<Value = String> {
+    let words = prop::sample::select(vec![
+        "state",
+        "subscribe",
+        "version",
+        "action",
+        "focus-workspace",
+        "focus-output",
+        "set-layout",
+        "spawn",
+        "grid",
+        "DP-1",
+        "0",
+        "1",
+        "-3",
+        "99999999999999999999",
+        "\"",
+        "\\",
+        "\"a b\"",
+        "{",
+        "}",
+        "[",
+        "\"ok\":",
+        "null",
+        "\u{0}",
+        "\u{feff}",
+        "é",
+        " ",
+        "\t",
+    ]);
+    prop_oneof![
+        any::<String>(),
+        prop::collection::vec(words, 0..8).prop_map(|w| w.join(" ")),
+        "[ -~]{0,64}",
+    ]
+}
+
+proptest! {
+    #![proptest_config(config(512))]
+
+    /// I-C1: no request line makes the parser panic.
+    #[test]
+    fn requests_never_panic(line in line()) {
+        let _ = ipc::split_words(&line);
+        let _ = ipc::parse(&line);
+    }
+
+    /// I-R2: a tag says what was written into it: the place, minimized,
+    /// and a workspace's name whatever it holds.
+    #[test]
+    fn tags_round_trip(
+        output in "[A-Za-z0-9:-]{1,12}",
+        workspace in 0..100usize,
+        minimized in any::<bool>(),
+        name in prop::option::of(prop_oneof!["[ -~]{0,16}", Just("min".to_owned()), Just("a name=b min".to_owned())]),
+    ) {
+        let tag = make_named_tag(&output, workspace, minimized, name.as_deref());
+        prop_assert_eq!(parse_tag(&tag), Some((output, workspace, minimized)));
+        prop_assert_eq!(tag_name(&tag), name);
+    }
+}
+
+proptest! {
+    #![proptest_config(config(16))]
+
+    /// I-C1 over the socket: every line gets one answer, a JSON object
+    /// with `ok`, and the connection stays usable.
+    #[test]
+    fn every_line_gets_an_answer(lines in prop::collection::vec(line(), 1..16)) {
+        let place = Place::new();
+        let (_server, _inbox, _model) = server(&place);
+        let mut stream = connect(&place);
+        let mut reader = BufReader::new(stream.try_clone().expect("a clone"));
+        for line in lines {
+            // One line each; what has a newline inside is several.
+            let line: String = line.chars().map(|c| if c == '\n' || c == '\r' { ' ' } else { c }).collect();
+            if line.trim().is_empty() || line.trim() == "subscribe" {
+                continue;
+            }
+            stream.write_all(format!("{line}\n").as_bytes()).expect("written");
+            let mut answer = String::new();
+            reader.read_line(&mut answer).expect("an answer");
+            let value: serde_json::Value = serde_json::from_str(&answer).expect("JSON");
+            prop_assert!(value.get("ok").is_some(), "{} → {}", line, answer);
+        }
+    }
+}
+
+/// I-C2: a request longer than the limit is refused and the connection
+/// closed; nothing reads it whole.
+#[test]
+fn an_oversized_request_is_refused() {
+    let place = Place::new();
+    let (_server, _inbox, _model) = server(&place);
+    let mut stream = connect(&place);
+    let mut reader = BufReader::new(stream.try_clone().expect("a clone"));
+    let writer = std::thread::spawn(move || {
+        // The server stops reading; the rest may not go out.
+        let chunk = vec![b'a'; 64 * 1024];
+        for _ in 0..64 {
+            if stream.write_all(&chunk).is_err() {
+                break;
+            }
+        }
+    });
+    let mut answer = String::new();
+    reader.read_line(&mut answer).expect("an answer");
+    assert!(answer.contains("longer than"), "{answer}");
+    let mut rest = Vec::new();
+    let _ = reader.read_to_end(&mut rest);
+    assert!(rest.is_empty(), "the connection is closed");
+    writer.join().expect("the writer");
+    // A line just under the limit is still a request (an unknown one).
+    let mut stream = connect(&place);
+    let mut reader = BufReader::new(stream.try_clone().expect("a clone"));
+    let long = "x".repeat(MAX_LINE - 1);
+    stream.write_all(format!("{long}\n").as_bytes()).expect("written");
+    let mut answer = String::new();
+    reader.read_line(&mut answer).expect("an answer");
+    assert!(
+        answer.contains("unknown request"),
+        "{}",
+        &answer[..answer.len().min(120)]
+    );
+}
+
+/// I-C3: a subscriber that never reads holds up neither publishing nor
+/// memory: it is dropped once its queue is full, and its connection ends.
+#[test]
+fn a_stuck_subscriber_never_blocks_the_window_manager() {
+    let place = Place::new();
+    let (server, _inbox, mut model) = server(&place);
+    // Windows, so every event is long and the socket's buffer fills.
+    model.apply(Input::OutputAdded {
+        id: metator::model::OutputId(1),
+        key: "DP-1".into(),
+        area: metator::geom::IRect::new(0, 0, 1920, 1080),
+    });
+    for n in 1..=40 {
+        model.apply(Input::WindowOpened {
+            id: metator::model::WindowId(n),
+            info: metator::model::WindowInfo {
+                identifier: Some(format!("window-{n}")),
+                app_id: Some("org.example.SomeLongApplicationName".into()),
+                title: Some("A long enough title for an event line to be long".into()),
+                ..Default::default()
+            },
+        });
+    }
+    model.targets();
+    let mut stuck = connect(&place);
+    stuck.write_all(b"subscribe\n").expect("subscribed");
+    // A subscriber that reads, to see that the others keep theirs.
+    let mut live = connect(&place);
+    live.write_all(b"subscribe\n").expect("subscribed");
+    let reading = std::thread::spawn(move || BufReader::new(live).lines().map_while(Result::ok).count());
+    std::thread::sleep(Duration::from_millis(100));
+
+    let started = Instant::now();
+    let mut slowest = Duration::ZERO;
+    let n = 4 * SUBSCRIBER_QUEUE;
+    for i in 0..n {
+        model.apply(Input::Command(Command::ToggleMode));
+        model.targets();
+        let t = Instant::now();
+        server.publish(snapshot(&model));
+        slowest = slowest.max(t.elapsed());
+        if i % 64 == 0 {
+            // Room for the reader.
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    assert!(slowest < Duration::from_millis(250), "a publish took {slowest:?}");
+    assert!(started.elapsed() < Duration::from_secs(30));
+
+    // The stuck one: what was queued for it at most, then the end.
+    let mut seen = 0usize;
+    let mut reader = BufReader::new(stuck);
+    let mut buf = String::new();
+    loop {
+        buf.clear();
+        match reader.read_line(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => seen += 1,
+            Err(e) => panic!("the stuck subscriber's connection did not end: {e}"),
+        }
+    }
+    assert!(
+        seen <= SUBSCRIBER_QUEUE + 64,
+        "{seen} lines for a subscriber that read none"
+    );
+    assert!(seen < n, "it was dropped");
+    drop(server);
+    let read = reading.join().expect("the reader");
+    assert!(read >= n, "the reading subscriber got {read} lines of {n} updates");
+}

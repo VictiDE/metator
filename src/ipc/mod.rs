@@ -13,13 +13,26 @@
 
 pub mod client;
 
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
+
+/// The longest request line read; a longer one is answered with an error
+/// and the connection is closed.
+pub const MAX_LINE: usize = 64 * 1024;
+
+/// How many event lines wait for a subscriber that does not read; past
+/// that it is dropped (its connection closes), so it never holds memory
+/// or the window manager.
+pub const SUBSCRIBER_QUEUE: usize = 1024;
+
+/// How long a write to a client may block before the client is dropped.
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 
 use serde_json::{Value, json};
 
@@ -179,7 +192,20 @@ pub fn events(old: Option<&State>, new: &State) -> Vec<Value> {
 
 struct Inner {
     state: State,
-    subscribers: Vec<Sender<String>>,
+    subscribers: Vec<SyncSender<String>>,
+}
+
+/// Queues a line for a subscriber; false (drop it) when it is gone or has
+/// fallen too far behind.
+fn offer(tx: &SyncSender<String>, line: &str) -> bool {
+    match tx.try_send(line.to_owned()) {
+        Ok(()) => true,
+        Err(TrySendError::Full(_)) => {
+            tracing::info!("ipc: a subscriber does not keep up; dropping it");
+            false
+        }
+        Err(TrySendError::Disconnected(_)) => false,
+    }
 }
 
 struct Shared {
@@ -255,7 +281,7 @@ impl Server {
     pub fn bell(&self, window: Option<String>) {
         let line = json!({ "event": "bell", "window": window }).to_string();
         let mut inner = self.shared.inner.lock().expect("ipc state lock");
-        inner.subscribers.retain(|tx| tx.send(line.clone()).is_ok());
+        inner.subscribers.retain(|tx| offer(tx, &line));
     }
 
     /// The state after an update: kept for `state`, and what changed goes
@@ -270,9 +296,7 @@ impl Server {
             .map(|e| e.to_string())
             .collect();
         inner.state = state;
-        inner
-            .subscribers
-            .retain(|tx| lines.iter().all(|line| tx.send(line.clone()).is_ok()));
+        inner.subscribers.retain(|tx| lines.iter().all(|line| offer(tx, line)));
     }
 }
 
@@ -300,15 +324,41 @@ fn reply(stream: &mut UnixStream, value: &Value) -> io::Result<()> {
     stream.write_all(line.as_bytes())
 }
 
+/// Reads one request line of at most [`MAX_LINE`] bytes: `Ok(None)` at
+/// the end, an error for a longer line or one that is not UTF-8.
+fn read_line(reader: &mut impl BufRead) -> io::Result<Option<Result<String, String>>> {
+    let mut buf = Vec::new();
+    let n = reader.by_ref().take(MAX_LINE as u64 + 1).read_until(b'\n', &mut buf)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.last() == Some(&b'\n') {
+        buf.pop();
+    } else if buf.len() > MAX_LINE {
+        return Ok(Some(Err(format!("request longer than {MAX_LINE} bytes"))));
+    }
+    Ok(Some(
+        String::from_utf8(buf).map_err(|_| "request is not UTF-8".to_owned()),
+    ))
+}
+
 /// Serves one connection until it closes.
 fn serve(stream: UnixStream, shared: &Shared) {
+    // A client that does not read its answers is dropped, not waited for.
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let Ok(mut out) = stream.try_clone() else {
         return;
     };
-    let reader = BufReader::new(stream);
-    for line in reader.lines() {
-        let Ok(line) = line else {
-            return;
+    let mut reader = BufReader::new(stream);
+    loop {
+        let line = match read_line(&mut reader) {
+            Ok(Some(Ok(line))) => line,
+            Ok(Some(Err(error))) => {
+                // Past this, the rest of the stream cannot be framed.
+                let _ = reply(&mut out, &json!({ "ok": false, "error": error }));
+                return;
+            }
+            Ok(None) | Err(_) => return,
         };
         if line.trim().is_empty() {
             continue;
@@ -348,7 +398,7 @@ fn serve(stream: UnixStream, shared: &Shared) {
 /// Turns the connection into an event stream: the whole state first, then
 /// what changes, until the client goes away.
 fn subscribe(mut out: UnixStream, shared: &Shared) {
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(SUBSCRIBER_QUEUE);
     let state = {
         let mut inner = shared.inner.lock().expect("ipc state lock");
         inner.subscribers.push(tx);

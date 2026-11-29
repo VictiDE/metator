@@ -1,6 +1,7 @@
 //! Property-based and model-based tests (proptest). `regressions.rs`
 //! keeps the minimal cases of what they found.
 
+mod ipc;
 mod regressions;
 
 use proptest::test_runner::{Config, FileFailurePersistence};

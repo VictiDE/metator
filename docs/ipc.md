@@ -21,6 +21,8 @@ Text, one request per line. Words are separated by spaces; double quotes group w
 | `subscribe` | `{"ok":true}`, then the connection is an event stream (below); further requests on it are ignored |
 | `action NAME [ARGS...]` | `{"ok":true}` once the action is queued; it is applied in the next update (metator asks limen for one). An unknown name or wrong arguments: `{"ok":false,"error":...}` |
 
+Limits, so no client holds up the window manager or its memory: a request line is at most 64 KiB (a longer one, or one that is not UTF-8, is answered with an error and the connection closed); a subscriber that does not read falls behind by at most 1024 event lines and is then dropped (its connection closes; it subscribes again and starts with the whole state); a client that does not read its replies for 5 s is dropped. Publishing never waits for a subscriber.
+
 `metator msg REQUEST...` sends one request and prints the reply (for `subscribe`: every event, until interrupted). It exits non-zero on an error reply, with the error on stderr. `metator msg --socket PATH ...` names the socket.
 
 ```
