@@ -38,7 +38,7 @@ use std::thread;
 
 use limen_protocols::window_management::client::limen_decoration_v1::LimenDecorationV1;
 use limen_protocols::window_management::client::limen_layer_v1::LimenLayerV1;
-use limen_protocols::window_management::client::limen_node_v1::{LimenNodeV1, Property};
+use limen_protocols::window_management::client::limen_node_v1::{ConfineArea, LimenNodeV1, Property};
 use limen_protocols::window_management::client::limen_output_v1::LimenOutputV1;
 use limen_protocols::window_management::client::limen_seat_v1::LimenSeatV1;
 use limen_protocols::window_management::client::limen_shell_surface_v1::LimenShellSurfaceV1;
@@ -54,6 +54,7 @@ use wayland_client::{Connection, DispatchError, Proxy, QueueHandle};
 use crate::bindings::{KeyBindings, actions};
 use crate::chrome::{Chrome, ChromeOptions};
 use crate::config;
+use crate::geom::Point;
 use crate::mirror::{Mirror, MirrorWindow, Sent};
 use crate::model::{Input, Model, Targets};
 use crate::motion;
@@ -314,7 +315,9 @@ impl Wm {
         self.watchdog.step("the frames' boxes");
         let targets = self.chrome_prepare(targets);
         self.watchdog.step("windows, stacking and focus");
+        self.sync_strips(&targets, qh);
         self.sync_windows(&targets, qh);
+        self.drop_strips();
         self.sync_stack(&targets);
         self.sync_focus(&targets);
         self.sync_more(&targets, qh);
@@ -406,7 +409,77 @@ impl Wm {
         self.config = config;
     }
 
+    /// Each workspace's strip as a group node (`limen_window_manager_v1.
+    /// get_group`): placed at the strip's scroll, so scrolling moves the
+    /// group and not each window, and confined to its output's usable area
+    /// (`set_output`), so a column past the edge is cut there and drawn on
+    /// no other output, also while it moves. The overview's output is
+    /// confined to the whole output (its windows are laid out over it, the
+    /// bar hidden). A workspace without an output is confined to nothing.
+    fn sync_strips(&mut self, targets: &Targets, qh: &QueueHandle<Wm>) {
+        let overview = self.chrome_overview_output();
+        for (&ws, strip) in &targets.strips {
+            let group = self.wire.groups.entry(ws).or_insert_with(|| {
+                let node = self.manager.get_group(qh, ());
+                let spring = motion::WINDOW;
+                node.set_motion_spring(Property::Position, spring.stiffness, spring.damping_ratio);
+                Group {
+                    node,
+                    offset: None,
+                    confined: None,
+                }
+            });
+            if group.offset != Some(strip.offset) {
+                group.node.set_position(strip.offset.x, strip.offset.y);
+                group.offset = Some(strip.offset);
+            }
+            let area = if overview == Some(strip.output) {
+                ConfineArea::Output
+            } else {
+                ConfineArea::UsableArea
+            };
+            let confined = Some((strip.output, area));
+            if group.confined != confined
+                && let Some(output) = self.mirror.outputs.get(&strip.output)
+            {
+                group.node.set_output(Some(&output.proxy), area);
+                group.confined = confined;
+            }
+        }
+        // A workspace that left its output (it is kept without one).
+        for (ws, group) in &mut self.wire.groups {
+            if !targets.strips.contains_key(ws) && group.confined.is_some() {
+                group.node.set_output(None, ConfineArea::UsableArea);
+                group.confined = None;
+            }
+        }
+    }
+
+    /// Groups of workspaces that no longer exist go (after their windows
+    /// left them in this update).
+    fn drop_strips(&mut self) {
+        let gone: Vec<_> = self
+            .wire
+            .groups
+            .keys()
+            .copied()
+            .filter(|ws| self.model.workspace(*ws).is_none())
+            .collect();
+        for ws in gone {
+            let in_use = self.mirror.windows.values().any(|w| w.sent.group == Some(ws));
+            if !in_use && let Some(group) = self.wire.groups.remove(&ws) {
+                group.node.destroy();
+            }
+        }
+    }
+
     fn sync_windows(&mut self, targets: &Targets, qh: &QueueHandle<Wm>) {
+        let offset_of = |groups: &std::collections::BTreeMap<crate::model::WorkspaceId, Group>,
+                         ws: Option<crate::model::WorkspaceId>| {
+            ws.and_then(|ws| groups.get(&ws))
+                .and_then(|g| g.offset)
+                .unwrap_or_default()
+        };
         for (id, window) in &mut self.mirror.windows {
             let Some(target) = targets.windows.get(id) else {
                 continue;
@@ -436,10 +509,43 @@ impl Wm {
                 self.mirror.stack.push(*id);
             }
             let node = window.node.as_ref().expect("node was just created");
+            // Into its workspace's strip, or out of it (dragged, floating,
+            // fullscreen): the node's own position is then in another frame
+            // of reference, and is moved there without moving on screen.
+            let group = target.strip.filter(|ws| self.wire.groups.contains_key(ws));
+            if window.sent.group != group {
+                let before = offset_of(&self.wire.groups, window.sent.group);
+                let after = offset_of(&self.wire.groups, group);
+                node.set_group(group.and_then(|ws| self.wire.groups.get(&ws)).map(|g| &g.node));
+                window.sent.group = group;
+                let (dx, dy) = (before.x - after.x, before.y - after.y);
+                if (dx, dy) != (0, 0) {
+                    if self.wire.direct.contains(id) {
+                        // Dropped (or still held): where it is held, in the
+                        // new frame.
+                        if let Some(&(x, y)) = self.wire.last_direct.get(id) {
+                            let (x, y) = (x + f64::from(dx), y + f64::from(dy));
+                            node.set_direct_position(x, y);
+                            self.wire.last_direct.insert(*id, (x, y));
+                        }
+                    } else if let Some(at) = window.sent.position {
+                        // Where it is drawn now, in the new frame (a moment
+                        // of direct mode sets the node's current position
+                        // without moving it on screen); its target below
+                        // then moves it on with its spring.
+                        node.begin_direct();
+                        node.set_direct_position(f64::from(at.x + dx), f64::from(at.y + dy));
+                        node.end_direct(0.0, 0.0);
+                        window.sent.position = Some(Point::new(at.x + dx, at.y + dy));
+                    }
+                }
+            }
+            let origin_offset = offset_of(&self.wire.groups, group);
             if let Some(rect) = target.rect {
-                if window.sent.position != Some(rect.origin()) {
-                    node.set_position(rect.x, rect.y);
-                    window.sent.position = Some(rect.origin());
+                let at = Point::new(rect.x - origin_offset.x, rect.y - origin_offset.y);
+                if window.sent.position != Some(at) {
+                    node.set_position(at.x, at.y);
+                    window.sent.position = Some(at);
                 }
                 if window.sent.proposed != Some(rect.size()) {
                     window.proxy.propose_size(rect.w.max(0), rect.h.max(0));
@@ -528,6 +634,14 @@ impl Wm {
         }
         self.manager.destroy();
     }
+}
+
+/// A workspace's strip: its group node, the position sent for it, and the
+/// output (and area) it was confined to.
+pub(crate) struct Group {
+    pub(crate) node: LimenNodeV1,
+    pub(crate) offset: Option<Point>,
+    pub(crate) confined: Option<(crate::model::OutputId, ConfineArea)>,
 }
 
 /// Creates a window's node and gives it the window spring.

@@ -10,7 +10,7 @@
 //!
 //! It only records what it is asked; it moves nothing.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use limen_protocols::window_management::server::{
@@ -92,6 +92,14 @@ pub enum Req {
     UpdateFinish,
     UpdateDirty,
     ManagerDestroyed,
+    /// A group (`get_group`) by its name (`group N`), where it is put, the
+    /// group a node joined (`None`: left its group), and what a node is
+    /// confined to (`set_output`: the output's limen object id, or `None`,
+    /// and whether to its usable area).
+    Group(String),
+    GroupPosition(String, i32, i32),
+    SetGroup(String, Option<String>),
+    Confine(String, Option<u32>, bool),
     Other(String),
 }
 
@@ -195,6 +203,12 @@ pub struct BindingState {
 /// The compositor's state.
 #[derive(Default)]
 pub struct Fake {
+    /// Groups made so far, where each is, and the group each node is in:
+    /// a member's `Position` is recorded where it is drawn (its own
+    /// position plus its group's at the time).
+    pub groups: u32,
+    pub group_at: HashMap<String, (i32, i32)>,
+    pub member_of: HashMap<String, String>,
     pub manager: Option<LimenWindowManagerV1>,
     pub in_update: bool,
     pub updates_started: u32,
@@ -247,9 +261,34 @@ impl Fake {
         }
     }
 
+    /// Where a node is drawn as far as its requests say: its last position
+    /// plus its group's now (a member's `Position` was recorded with the
+    /// group's position of the time).
+    pub fn drawn(&self, name: &str) -> Option<(i32, i32)> {
+        let mut own = None;
+        let mut group_of: Option<String> = None;
+        let mut at = BTreeMap::new();
+        for r in &self.log {
+            match r {
+                Req::GroupPosition(g, x, y) => {
+                    at.insert(g.clone(), (*x, *y));
+                }
+                Req::SetGroup(n, g) if n == name => group_of = g.clone(),
+                Req::Position(n, x, y) if n == name => {
+                    let g = group_of.as_ref().and_then(|g| at.get(g)).copied().unwrap_or_default();
+                    own = Some((x - g.0, y - g.1));
+                }
+                _ => {}
+            }
+        }
+        let (x, y) = own?;
+        let g = group_of.as_ref().and_then(|g| at.get(g)).copied().unwrap_or_default();
+        Some((x + g.0, y + g.1))
+    }
+
     /// True if requests on this window are still applied.
     fn window_open(&mut self, name: &str, what: &str) -> bool {
-        if name.starts_with("shell ") {
+        if name.starts_with("shell ") || name.starts_with("group ") {
             return true;
         }
         // A view's node: its window must be open.
@@ -367,6 +406,13 @@ impl Dispatch<LimenWindowManagerV1, ()> for Fake {
                 state.record(Req::ShellSurface(number, surface));
             }
             Request::ExitSession => state.record(Req::Other("exit_session".into())),
+            Request::GetGroup { id } => {
+                state.groups += 1;
+                let name = format!("group {}", state.groups);
+                init.init(id, NodeData { window: name.clone() });
+                state.group_at.insert(name.clone(), (0, 0));
+                state.record(Req::Group(name));
+            }
             other => state.record(Req::Other(format!("{other:?}"))),
         }
     }
@@ -466,7 +512,35 @@ impl Dispatch<LimenNodeV1, NodeData> for Fake {
             return;
         }
         match request {
-            Request::SetPosition { x, y } => state.record(Req::Position(name, x, y)),
+            Request::SetPosition { x, y } if name.starts_with("group ") => {
+                state.group_at.insert(name.clone(), (x, y));
+                state.record(Req::GroupPosition(name, x, y));
+            }
+            Request::SetPosition { x, y } => {
+                let (gx, gy) = state
+                    .member_of
+                    .get(&name)
+                    .and_then(|g| state.group_at.get(g))
+                    .copied()
+                    .unwrap_or_default();
+                state.record(Req::Position(name, x + gx, y + gy))
+            }
+            Request::SetGroup { group } => {
+                let group = group.and_then(|g| g.data::<NodeData>().map(|d| d.window.clone()));
+                if name.starts_with("group ") || group.as_ref().is_some_and(|g| !g.starts_with("group ")) {
+                    state.errors.push(format!("invalid_group: {name} into {group:?}"));
+                    return;
+                }
+                match &group {
+                    Some(g) => state.member_of.insert(name.clone(), g.clone()),
+                    None => state.member_of.remove(&name),
+                };
+                state.record(Req::SetGroup(name, group));
+            }
+            Request::SetOutput { output, area } => {
+                let usable = matches!(area.into_result(), Ok(limen_node_v1::ConfineArea::UsableArea));
+                state.record(Req::Confine(name, output.map(|o| o.id().protocol_id()), usable));
+            }
             Request::SetSize { width, height } => {
                 if width < 0 || height < 0 {
                     state.errors.push(format!("invalid_size: node {name}"));

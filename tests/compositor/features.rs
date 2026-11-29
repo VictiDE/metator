@@ -730,60 +730,74 @@ fn rules_pointer_bindings_and_focus_options_reload_live() {
     assert_eq!(h.finish(), Exit::Finished);
 }
 
-/// A workspace's strip stays on its output: a column scrolled past the
-/// right output's edge is not shown on the left output's neighbour, one
-/// partly past it is cut at the edge, and the other output is untouched.
+/// A workspace's strip is a group confined to its output's usable area:
+/// its tiled windows are in it, scrolling moves the group alone, a window
+/// that floats leaves it (in the same update, with its place on screen
+/// kept), and a workspace moved to another output takes its group along.
 #[test]
-fn a_strip_scrolled_past_its_output_is_hidden_or_cut_at_its_edge() {
+fn a_strip_is_a_group_confined_to_its_output() {
     const KEY_LEFT: u32 = 0xff51;
     let mut h = Harness::new();
     h.connect(MetatorConfig::default(), None);
-    h.add_output(30, (0, 0, 1920, 1080), (0, 40, 1920, 1040));
-    h.add_output(31, (1920, 0, 1920, 1080), (1920, 0, 1920, 1080));
+    let (left, _) = h.add_wl_output("DP-1");
+    let (right, _) = h.add_wl_output("HDMI-A-1");
+    let dp = h.add_output(left, (0, 0, 1920, 1080), (0, 40, 1920, 1040));
+    h.add_output(right, (1920, 0, 1920, 1080), (1920, 0, 1920, 1080));
     h.add_seat();
-    h.update();
+    let log = h.update();
+    let dp = dp.id().protocol_id();
+    // Each output's workspace has its group, confined to its usable area.
+    let groups: Vec<String> = log
+        .iter()
+        .filter_map(|r| match r {
+            Req::Group(g) => Some(g.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(groups.len() >= 2, "{log:#?}");
+    assert!(
+        log.iter()
+            .any(|r| matches!(r, Req::Confine(_, Some(o), true) if *o == dp)),
+        "{log:#?}"
+    );
     for n in ["w1", "w2", "w3"] {
         h.add_window(n);
         let log = h.update();
-        let (w, hh) = log
-            .iter()
-            .rev()
-            .find_map(|r| match r {
-                Req::Propose(m, w, h) if m == n => Some((*w, *h)),
-                _ => None,
-            })
-            .unwrap_or((948, 1024));
-        h.resize(n, w, hh);
+        assert!(
+            log.iter().any(|r| matches!(r, Req::SetGroup(w, Some(_)) if w == n)),
+            "{n} joins its strip: {log:#?}"
+        );
+        h.resize(n, 948, 1000);
         h.update();
     }
-    // w3 has focus: the strip shows w2 and w3; w1 is left of the output
-    // (drawn nowhere), and nothing is on the right output.
-    h.update();
-    // Back to w1: the strip scrolls right, w3 goes past the left output's
-    // right edge, where the right output is: it is hidden, not drawn there.
+    let group = h.fake.member_of["w1"].clone();
+    // Scrolling back to w1 moves the group and nothing else.
     h.press(KEY_LEFT, SUPER);
     h.update();
     h.press(KEY_LEFT, SUPER);
     let log = h.update();
-    let w3 = position(&h.fake.log, "w3").expect("w3 has a place");
-    assert!(w3.0 >= 1920 - 8, "w3 is past the edge: {w3:?}");
     assert!(
-        log.contains(&Req::Hide(s("w3"))),
-        "w3 is not drawn on the right output: {log:#?}"
-    );
-    assert!(
-        !log.contains(&Req::Hide(s("w1"))) && !log.contains(&Req::Hide(s("w2"))),
+        log.iter()
+            .any(|r| matches!(r, Req::GroupPosition(g, _, 0) if *g == group)),
         "{log:#?}"
     );
-    // Back to w3: shown again (once it rests where it goes).
-    h.press(KEY_RIGHT, SUPER);
-    h.update();
-    h.press(KEY_RIGHT, SUPER);
-    h.update();
-    std::thread::sleep(std::time::Duration::from_millis(450));
+    for n in ["w1", "w2", "w3"] {
+        assert_eq!(position(&log, n), None, "{n} keeps its place in the strip: {log:#?}");
+    }
+    assert_eq!(h.fake.drawn("w1").map(|p| p.0), Some(8), "w1 at the left edge");
+    // w3 is past the left output's edge: drawn only as far as limen's
+    // confinement lets it (nothing of it on the right output); hidden it is
+    // not.
+    let w3 = h.fake.drawn("w3").unwrap();
+    assert!(w3.0 > 1900, "{w3:?}");
+    assert!(!log.contains(&Req::Hide(s("w3"))));
+    // Super+F, floating: w1 leaves the strip in the same update.
+    h.press(0x66, SUPER);
     let log = h.update();
-    let shown = h.fake.log.iter().rposition(|r| *r == Req::Show(s("w3")));
-    let hidden = h.fake.log.iter().rposition(|r| *r == Req::Hide(s("w3")));
-    assert!(shown > hidden, "w3 is shown again: {log:#?}");
+    assert!(
+        log.iter().any(|r| matches!(r, Req::SetGroup(w, None) if w == "w1")),
+        "{log:#?}"
+    );
+    assert!(!h.fake.member_of.contains_key("w1"));
     assert_eq!(h.finish(), Exit::Finished);
 }

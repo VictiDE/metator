@@ -94,19 +94,8 @@ fn every_layout_with_one_three_and_six_windows() {
         for layout in ["columns", "master-stack", "monocle", "grid", "spiral", "dwindle"] {
             set_layout(&mut s, &mut ipc, layout);
             let shown = |st: &Value| ids.iter().filter(|id| visible(st, id)).count();
-            // Columns scrolled off the screen are not drawn (a strip stays
-            // on its output): those that reach onto it are.
-            let on_screen = |st: &Value| {
-                ids.iter()
-                    .filter(|id| window(st, id).is_some() && overlap(rect(st, id), [0, 0, 1280, 720]))
-                    .count()
-            };
-            let want = |st: &Value| match layout {
-                "monocle" => 1,
-                "columns" => on_screen(st),
-                _ => n,
-            };
-            let st = s.wait_for(&format!("{layout} with {n}"), |st| shown(st) == want(st));
+            let want = if layout == "monocle" { 1 } else { n };
+            let st = s.wait_for(&format!("{layout} with {n}"), |st| shown(st) == want);
             // Every shown window on the screen, none over another (the
             // columns of six go past the screen's edge).
             let rects: Vec<[i64; 4]> = ids

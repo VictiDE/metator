@@ -44,6 +44,9 @@ pub struct Sent {
     /// hid.
     pub visible: bool,
     pub states: Option<u32>,
+    /// The strip (its workspace's group) the node was put in; positions are
+    /// sent relative to it.
+    pub group: Option<crate::model::WorkspaceId>,
 }
 
 impl Sent {
@@ -64,6 +67,7 @@ impl Default for Sent {
             proposed: None,
             visible: true,
             states: None,
+            group: None,
         }
     }
 }

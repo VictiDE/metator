@@ -347,19 +347,34 @@ pub struct WindowTarget {
     /// never covers its neighbours. A smaller one is centred in its slot
     /// instead (the position of `rect`), and this is `None`.
     pub clip: Option<Size>,
-    /// A window of a workspace's tiled strip is drawn only inside its
-    /// output's usable area (global coordinates): a column scrolled past
-    /// the output's edge is cut there and drawn on no other output (nor
-    /// under the bar). `None` for windows that may cross outputs: free
-    /// windows, fullscreen ones (their output) and a window being moved
-    /// with the pointer (the drop decides the output).
-    pub confine: Option<IRect>,
+    /// The workspace whose strip the window is part of ([`Targets::strips`]):
+    /// drawn relative to the strip's group and only inside its output's
+    /// usable area, so a column scrolled past the output's edge is cut
+    /// there and drawn on no other output (nor under the bar). `None` for
+    /// windows that may cross outputs: free windows, fullscreen ones (their
+    /// output) and a window being moved with the pointer (the drop decides
+    /// the output). `rect` stays in global coordinates either way.
+    pub strip: Option<WorkspaceId>,
+}
+
+/// A workspace's strip of tiled windows: one group node that the windows
+/// are drawn relative to, confined to the output's usable area. Scrolling
+/// moves the group, not the windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Strip {
+    /// The output it is on.
+    pub output: OutputId,
+    /// Where the group is: the strip's scroll (global coordinates; a
+    /// member's position in the group is its `rect` origin less this).
+    pub offset: Point,
 }
 
 /// Where everything should be after an update.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Targets {
     pub windows: BTreeMap<WindowId, WindowTarget>,
+    /// The strip of every workspace that is on an output.
+    pub strips: BTreeMap<WorkspaceId, Strip>,
     /// Every window, bottom to top.
     pub stack: Vec<WindowId>,
     pub focus: Option<WindowId>,
@@ -708,6 +723,13 @@ impl Model {
         for output in &self.outputs {
             for (i, ws) in output.workspaces.iter().enumerate() {
                 let shown = i == output.active;
+                targets.strips.insert(
+                    ws.id,
+                    Strip {
+                        output: output.id,
+                        offset: Point::new(-(ws.scroll.round() as i32), 0),
+                    },
+                );
                 for id in &ws.windows {
                     let window = &self.windows[id];
                     let covered = self.covered(ws, window);
@@ -773,7 +795,7 @@ impl Model {
             .grab
             .as_ref()
             .is_some_and(|g| g.window == window.id && !g.is_resize());
-        let confine = output.filter(|_| tiled && !moved).map(|o| o.area);
+        let strip = output.filter(|_| tiled && !moved).map(|_| window.workspace);
         WindowTarget {
             rect,
             visible,
@@ -783,7 +805,7 @@ impl Model {
             resizing,
             opacity: window.opacity,
             clip,
-            confine,
+            strip,
         }
     }
 
@@ -825,7 +847,7 @@ impl Model {
                 rect.w = rect.w.min(slot.w);
                 rect.h = rect.h.min(slot.h);
             }
-            // The strip is drawn only on its output (`WindowTarget::confine`):
+            // The strip is drawn only on its output (`WindowTarget::strip`):
             // a column scrolled out of it is drawn nowhere.
             let moved = self.grab.as_ref().is_some_and(|g| g.window == id && !g.is_resize());
             if !moved && let Some(output) = self.output_of(window.workspace) {

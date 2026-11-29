@@ -30,7 +30,7 @@ Statements the design implies, each checked by `tests/properties` (the `properti
 - **I-G4** Shown tiles do not overlap (a maximized window in a list layout is laid over the rest on purpose; a window moved with the pointer follows it). Without gaps, edges computed apart may round one pixel into each other.
 - **I-G5** A fullscreen window covers its whole output, and the bar's layer there is hidden while it is shown.
 - **I-G6** A free resize asks for a size within the window's hints and at least 32 × 32 (after a motion; before one it asks for the size the window has).
-- **I-G7** A window of a tiled strip (not fullscreen, not being moved with the pointer) is confined to its output's usable area (`WindowTarget::confine`) and drawn, as far as the model knows (`drawn_rect`, which the hit test uses), only inside it: a column scrolled off its output is on no other.
+- **I-G7** A window of a tiled strip (not fullscreen, not being moved with the pointer) is in its workspace's strip (`WindowTarget::strip`: the group confined to its output's usable area) and drawn, as far as the model knows (`drawn_rect`, which the hit test uses), only inside it: a column scrolled off its output is on no other.
 - **I-N1** No negative size, nothing that overflows, opacity between 0 and 1, finite direct positions and velocities.
 - **I-N2** No output, an output of no size, 500 windows: nothing panics, every check holds.
 

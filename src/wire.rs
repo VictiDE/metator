@@ -61,7 +61,13 @@ pub struct Wire {
     fed_keys: BTreeMap<OutputId, String>,
     sent_opacity: BTreeMap<WindowId, f64>,
     hidden_layers: BTreeSet<LayerId>,
-    direct: BTreeSet<WindowId>,
+    pub(crate) direct: BTreeSet<WindowId>,
+    /// The last direct position sent for each node in direct mode (in the
+    /// node's own frame: global, as nodes in direct mode are in no strip).
+    pub(crate) last_direct: BTreeMap<WindowId, (f64, f64)>,
+    /// Each workspace's strip: its group node, where it was sent, what it
+    /// is confined to.
+    pub(crate) groups: BTreeMap<crate::model::WorkspaceId, crate::conn::Group>,
     /// Inputs that follow the one just given to the model (where a window
     /// that was there before metator goes: [`Input::Restore`]).
     pub(crate) after: Vec<Input>,
@@ -105,6 +111,8 @@ impl Wire {
             sent_opacity: BTreeMap::new(),
             hidden_layers: BTreeSet::new(),
             direct: BTreeSet::new(),
+            last_direct: BTreeMap::new(),
+            groups: BTreeMap::new(),
             after: Vec::new(),
             bells: Vec::new(),
             inbox,
@@ -485,6 +493,7 @@ impl Wm {
                     // The model places the outer box; the node is the content.
                     let (dx, dy) = self.chrome.content_offset(id);
                     node.set_direct_position(at.x + dx, at.y + dy);
+                    self.wire.last_direct.insert(id, (at.x + dx, at.y + dy));
                 }
             }
             Effect::EndDirect(id, velocity) => {
@@ -493,6 +502,7 @@ impl Wm {
                 {
                     node.end_direct(velocity.x, velocity.y);
                 }
+                self.wire.last_direct.remove(&id);
             }
         }
     }

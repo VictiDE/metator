@@ -451,7 +451,11 @@ fn metator_lays_out_windows_and_follows_bindings() {
     h.add_window("w3");
     h.add_window("w4");
     let log = h.update();
-    assert_eq!(position(&log, "w2"), Some((-948, 48)));
+    // The strip scrolls as a whole: its group moves, w2 with it (drawn at
+    // its own place in the group plus the group's).
+    assert!(log.contains(&Req::GroupPosition(s("group 1"), -956, 0)), "{log:#?}");
+    assert_eq!(position(&log, "w2"), None, "w2 does not move in its strip");
+    assert_eq!(h.fake.drawn("w2"), Some((-948, 48)));
     assert_eq!(position(&log, "w3"), Some((8, 48)));
     assert_eq!(position(&log, "w4"), Some((964, 48)));
     assert!(log.contains(&Req::Focus(s("w4"))));
@@ -487,8 +491,9 @@ fn metator_lays_out_windows_and_follows_bindings() {
     h.close("w4");
     let log = h.update();
     assert!(log.contains(&Req::Focus(s("w3"))));
-    assert_eq!(position(&log, "w2"), Some((8, 48)));
-    assert_eq!(position(&log, "w3"), Some((964, 48)));
+    // The strip scrolls back (its group moves).
+    assert_eq!(h.fake.drawn("w2"), Some((8, 48)));
+    assert_eq!(h.fake.drawn("w3"), Some((964, 48)));
 
     // Super+Return spawns the terminal, and changes nothing else.
     h.press(KEY_RETURN, SUPER);

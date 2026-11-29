@@ -378,15 +378,19 @@ fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<Str
         if !target.tiled || output.is_none() || window.minimized {
             continue;
         }
-        // I-G7: a strip's window is confined to its output's usable area,
-        // and drawn (and hit) nowhere outside it.
+        // I-G7: a strip's window is in its workspace's strip (drawn
+        // relative to the group, confined to its output's usable area) and
+        // drawn, as the model knows it, nowhere outside that area.
         if let Some(o) = output {
             let moved = model.grab().is_some_and(|g| g.window == *id && !g.is_resize());
-            if !moved && target.confine != Some(o.area) {
+            if !moved && target.strip != Some(window.workspace) {
                 out.push(format!(
-                    "I-G7: tiled {id:?} confined to {:?}, its output's area is {:?}",
-                    target.confine, o.area
+                    "I-G7: tiled {id:?} is not in its workspace's strip ({:?})",
+                    target.strip
                 ));
+            }
+            if !moved && targets.strips.get(&window.workspace).map(|s| s.output) != Some(o.id) {
+                out.push(format!("I-G7: the strip of {id:?}'s workspace is not on its output"));
             }
             if let Some(drawn) = model.drawn_rect(*id)
                 && !moved
