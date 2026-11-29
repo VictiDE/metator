@@ -590,19 +590,54 @@ fn a_restarted_metator_moves_what_is_not_where_it_belongs() {
     h.connect(MetatorConfig::default(), None);
     desktop(&mut h);
     // The previous window manager left w2 below w1, hidden, and w1
-    // somewhere else; focus on nothing. Windows come bottom to top, so w2
-    // is announced first and gets the first column.
+    // somewhere else; focus on nothing. Nothing says why w2 was hidden (it
+    // carries no tag of metator's), so it comes back minimized, off the
+    // shown workspace, instead of covering it: w1 gets the first column.
     h.add_placed_window("w2", (964, 48), false);
     h.add_placed_window("w1", (300, 300), true);
     h.focused(None);
     let log = h.update();
-    assert_eq!(position(&log, "w2"), Some((8, 48)), "{log:#?}");
-    assert_eq!(position(&log, "w1"), Some((964, 48)), "{log:#?}");
-    // The stacking is already the model's; w2 is shown again by its new
-    // node without a request.
+    assert_eq!(position(&log, "w1"), Some((8, 48)), "{log:#?}");
+    assert!(log.contains(&Req::Hide(s("w2"))), "{log:#?}");
+    // The stacking is already the model's.
     assert_eq!(count(&log, |r| matches!(r, Req::PlaceTop(_) | Req::Show(_))), 0, "{log:#?}");
     // Nothing had focus: the model's choice, the newest window, is sent.
     assert!(log.contains(&Req::Focus(s("w1"))));
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+/// metator keeps with every window where it is: a tag (`set_tag`) that
+/// limen tells the next window manager, which puts the window back there
+/// (the model's side is in `tests/model/workspaces.rs`). A window that
+/// comes with such a tag goes to its workspace.
+#[test]
+fn windows_carry_where_they_are_to_the_next_metator() {
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), None);
+    desktop(&mut h);
+    h.add_window("w1");
+    let log = h.update();
+    assert!(log.contains(&Req::Tag(s("w1"), s("metator ws=wl_output-30:0"))), "{log:#?}");
+    // Only a change is sent again.
+    h.add_window("w2");
+    let log = h.update();
+    assert!(log.contains(&Req::Tag(s("w2"), s("metator ws=wl_output-30:0"))), "{log:#?}");
+    assert!(!log.iter().any(|r| matches!(r, Req::Tag(w, _) if w == "w1")), "{log:#?}");
+    assert_eq!(h.finish(), Exit::Finished);
+
+    // The next metator: w1 was on the second workspace, w2 on the shown
+    // first one.
+    h.connect(MetatorConfig::default(), None);
+    desktop(&mut h);
+    h.add_placed_window("w1", (8, 48), false);
+    h.window("w1").tag(s("metator ws=wl_output-30:1"));
+    h.add_placed_window("w2", (8, 48), true);
+    h.window("w2").tag(s("metator ws=wl_output-30:0"));
+    h.focused(Some("w2"));
+    let log = h.update();
+    assert!(log.contains(&Req::Hide(s("w1"))), "w1 is on a workspace not shown: {log:#?}");
+    assert!(!log.contains(&Req::Hide(s("w2"))), "{log:#?}");
+    assert!(!log.iter().any(|r| matches!(r, Req::Tag(..))), "the tags say where they are: {log:#?}");
     assert_eq!(h.finish(), Exit::Finished);
 }
 

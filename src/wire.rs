@@ -62,6 +62,9 @@ pub struct Wire {
     sent_opacity: BTreeMap<WindowId, f64>,
     hidden_layers: BTreeSet<LayerId>,
     direct: BTreeSet<WindowId>,
+    /// Inputs that follow the one just given to the model (where a window
+    /// that was there before metator goes: [`Input::Restore`]).
+    pub(crate) after: Vec<Input>,
     inbox: Inbox,
     ipc: Option<ipc::Server>,
 }
@@ -99,6 +102,7 @@ impl Wire {
             sent_opacity: BTreeMap::new(),
             hidden_layers: BTreeSet::new(),
             direct: BTreeSet::new(),
+            after: Vec::new(),
             inbox,
             ipc,
         })
@@ -138,6 +142,32 @@ fn framed_info(chrome: &crate::chrome::Chrome, id: WindowId, window: &MirrorWind
     info.min_size = chrome.outer_hint(id, info.min_size);
     info.max_size = chrome.outer_hint(id, info.max_size);
     info
+}
+
+/// The tag metator keeps with a window: its output, its workspace there
+/// (from 0) and whether it is minimized, as `metator ws=DP-1:2 min`.
+pub fn make_tag(output: &str, workspace: usize, minimized: bool) -> String {
+    let min = if minimized { " min" } else { "" };
+    format!("metator ws={output}:{workspace}{min}")
+}
+
+/// What [`make_tag`] wrote; `None` for a tag that is not metator's.
+pub fn parse_tag(tag: &str) -> Option<(String, usize, bool)> {
+    let mut words = tag.split_whitespace();
+    if words.next()? != "metator" {
+        return None;
+    }
+    let (mut place, mut minimized) = (None, false);
+    for word in words {
+        if let Some(ws) = word.strip_prefix("ws=") {
+            let (output, index) = ws.rsplit_once(':')?;
+            place = Some((output.to_owned(), index.parse().ok()?));
+        } else if word == "min" {
+            minimized = true;
+        }
+    }
+    let (output, index) = place?;
+    Some((output, index, minimized))
 }
 
 /// The states to tell a window.
@@ -283,6 +313,21 @@ impl Wm {
                 Some(window) => {
                     let info = framed_info(&self.chrome, id, window);
                     self.wire.fed_info.insert(id, info.clone());
+                    // There before metator: back where the previous one had it.
+                    let place = window.tag.as_deref().and_then(parse_tag);
+                    let shown = window.current.is_none_or(|c| c.shown);
+                    if window.current.is_some() || place.is_some() {
+                        let (place, minimized) = match place {
+                            Some((key, index, minimized)) => (Some((key, index)), minimized),
+                            None => (None, false),
+                        };
+                        self.wire.after.push(Input::Restore {
+                            id,
+                            place,
+                            shown,
+                            minimized,
+                        });
+                    }
                     Input::WindowOpened { id, info }
                 }
                 None => input,
@@ -308,9 +353,10 @@ impl Wm {
         }
     }
 
-    /// After focus: pointer bindings on new seats, opacity, and the layers
-    /// a fullscreen window covers.
+    /// After focus: pointer bindings on new seats, opacity, the layers a
+    /// fullscreen window covers, and each window's tag.
     pub(crate) fn sync_more(&mut self, targets: &Targets, qh: &QueueHandle<Wm>) {
+        self.sync_tags();
         for (&id, seat) in &self.mirror.seats {
             if !self.wire.pointer.has_seat(id) {
                 self.wire.pointer.register_seat(id, &seat.proxy, qh);
@@ -343,6 +389,27 @@ impl Wm {
         self.wire.hidden_layers.retain(|id| layers.contains_key(id));
 
         self.chrome_sync(targets, qh);
+    }
+
+    /// Keeps with each window where it is (`set_tag`), for a metator that
+    /// starts after this one.
+    fn sync_tags(&mut self) {
+        for (&id, window) in &mut self.mirror.windows {
+            let Some(w) = self.model.window(id) else {
+                continue;
+            };
+            let Some(output) = self.model.output_of(w.workspace) else {
+                continue;
+            };
+            let Some(index) = output.workspaces.iter().position(|ws| ws.id == w.workspace) else {
+                continue;
+            };
+            let tag = make_tag(&output.key, index, w.minimized);
+            if window.sent_tag.as_ref() != Some(&tag) {
+                window.proxy.set_tag(tag.clone());
+                window.sent_tag = Some(tag);
+            }
+        }
     }
 
     /// One of the model's effects other than closing a window.

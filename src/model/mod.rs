@@ -118,6 +118,17 @@ pub enum Input {
     /// `from` (global): a pointer operation of limen's, as for a window's
     /// own request.
     FrameGrab { id: WindowId, seat: SeatId, from: PointF, edges: Option<Edges> },
+    /// Where a window was under the previous window manager, for one that
+    /// was there before metator started: on workspace `workspace` (from 0)
+    /// of the output with key `output`, as metator kept it with the window
+    /// (`limen_window_v1.set_tag`); minimized. Applied right after the
+    /// window opened. Without a place (no tag), only `minimized` counts.
+    Restore {
+        id: WindowId,
+        place: Option<(String, usize)>,
+        shown: bool,
+        minimized: bool,
+    },
     /// A window asked to be activated (xdg-activation).
     Activation { id: WindowId },
     /// A window asks for attention, or no longer does.
@@ -247,6 +258,9 @@ pub struct Model {
     /// Free geometry of windows whose workspace was moved off its output,
     /// as it was there: given back when the workspace returns.
     saved_free: BTreeMap<WindowId, IRect>,
+    /// Workspaces made again for windows a previous window manager left
+    /// ([`Input::Restore`]): by output key and the index they had there.
+    restored: BTreeMap<(String, usize), WorkspaceId>,
 }
 
 impl Model {
@@ -267,6 +281,7 @@ impl Model {
             pointer: None,
             grab: None,
             saved_free: BTreeMap::new(),
+            restored: BTreeMap::new(),
         }
     }
 
@@ -375,6 +390,12 @@ impl Model {
             Input::PointerOpReleased { seat, velocity } => self.grab_release(seat, velocity),
             Input::DirectStarted { id, at } => self.direct_started(id, at),
             Input::FrameGrab { id, seat, from, edges } => self.frame_grab(seat, id, from, edges),
+            Input::Restore {
+                id,
+                place,
+                shown,
+                minimized,
+            } => self.restore(id, place, shown, minimized),
             Input::Activation { id } => self.activation(id),
             Input::Urgent { id, urgent } => {
                 let focused = self.focus == Some(id);
@@ -1285,6 +1306,66 @@ impl Model {
             self.carry_free(&[id], a, b);
         }
         self.normalize_all();
+    }
+
+    /// Puts a window back where the previous window manager had it: the
+    /// workspace with the index it had on its output, made again in the
+    /// order of those indices (an index whose windows are all gone leaves
+    /// no gap); the shown one is the one a shown window was on. Minimized
+    /// again if it was. A window that comes without a place but was hidden
+    /// is minimized, so it stays off the shown workspace and the switcher
+    /// and the overview bring it back.
+    fn restore(&mut self, id: WindowId, place: Option<(String, usize)>, shown: bool, minimized: bool) {
+        if !self.windows.contains_key(&id) {
+            return;
+        }
+        let placed = place.is_some();
+        if let Some((key, index)) = place
+            && let Some(o) = self.outputs.iter().position(|o| o.key == key)
+        {
+            let to = match self.restored.get(&(key.clone(), index)).copied() {
+                Some(ws) if self.locate(ws).is_some() => ws,
+                _ => {
+                    let output = &self.outputs[o];
+                    let active = output.workspaces[output.active].id;
+                    let active_taken = self.restored.iter().any(|(k, w)| *w == active && k.0 == key);
+                    let ws = if shown && !minimized && !active_taken {
+                        active
+                    } else {
+                        // Before the first workspace made again for a
+                        // greater index, else before the empty one at the
+                        // end.
+                        let made = self.new_workspace();
+                        let ws = made.id;
+                        let restored = &self.restored;
+                        let output = &mut self.outputs[o];
+                        let last = output.workspaces.len().saturating_sub(1);
+                        let at = output.workspaces[..last]
+                            .iter()
+                            .position(|w| {
+                                restored
+                                    .iter()
+                                    .any(|((k, i), r)| *r == w.id && *k == key && *i > index)
+                            })
+                            .unwrap_or(last);
+                        let active_id = output.workspaces[output.active].id;
+                        output.workspaces.insert(at, made);
+                        output.active = output.workspaces.iter().position(|w| w.id == active_id).unwrap_or(0);
+                        ws
+                    };
+                    self.restored.insert((key, index), ws);
+                    ws
+                }
+            };
+            if self.windows[&id].workspace != to {
+                self.move_window(id, to, None, false);
+            }
+        }
+        // Hidden with a place: its workspace was not shown. Hidden without
+        // one: nothing says where it belongs.
+        if minimized || (!placed && !shown) {
+            self.minimize(id);
+        }
     }
 
     // Helpers ----------------------------------------------------------------

@@ -46,6 +46,8 @@ pub enum Req {
     ClearFocus,
     Close(String),
     DecorationMode(String, u32),
+    /// `set_tag`.
+    Tag(String, String),
     NodeDestroyed(String),
     WindowDestroyed(String),
     /// keysym, modifiers
@@ -362,6 +364,8 @@ impl Dispatch<LimenWindowV1, WindowData> for Fake {
                 init.init(id, DecorationData { window: name.clone(), surface });
                 state.record(Req::Decoration(name, surface));
             }
+            // Not update state.
+            Request::SetTag { tag } => state.record(Req::Tag(name, tag)),
             request => {
                 if !state.update_state(&format!("window request {request:?}")) || !state.window_open(&name, "request") {
                     return;

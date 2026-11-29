@@ -82,6 +82,14 @@ pub struct MirrorWindow {
     pub decoration_hint: Option<limen_window_v1::DecorationHint>,
     /// Set only for a window that was placed before metator bound.
     pub current: Option<CurrentNode>,
+    /// What a previous window manager kept with the window (`tag`), and
+    /// what metator last kept (`set_tag`).
+    pub tag: Option<String>,
+    pub sent_tag: Option<String>,
+    /// A modal dialog (`modal`).
+    pub modal: bool,
+    /// The icon the window named for itself (`icon`), if any.
+    pub icon: Option<String>,
     pub sent: Sent,
 }
 
@@ -98,6 +106,10 @@ impl MirrorWindow {
             dimensions: None,
             decoration_hint: None,
             current: None,
+            tag: None,
+            sent_tag: None,
+            modal: false,
+            icon: None,
             sent: Sent::default(),
         }
     }
@@ -223,6 +235,13 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
                     ));
                 }
             }
+            // Kept as sent: the same tag is not sent again.
+            Event::Tag { tag } => {
+                window.sent_tag = Some(tag.clone());
+                window.tag = Some(tag);
+            }
+            Event::Modal { modal } => window.modal = modal != 0,
+            Event::Icon { name } => window.icon = name,
             other => tracing::debug!("window {}: ignored {other:?}", id.0),
         }
     }

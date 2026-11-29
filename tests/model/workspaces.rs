@@ -2,7 +2,7 @@
 
 use metator::geom::IRect;
 use metator::layout::{Horizontal, LayoutParams};
-use metator::model::{Command, Input, Mode, Model, OutputId, Vertical};
+use metator::model::{Command, Input, Mode, Model, OutputId, Vertical, WindowId};
 
 use super::{SCREEN, add, close, command, model, rect, visible, w};
 
@@ -277,4 +277,55 @@ fn focus_output_with_one_output_does_nothing() {
     command(&mut model, Command::FocusOutput(Horizontal::Left));
     command(&mut model, Command::FocusOutput(Horizontal::Right));
     assert_eq!(model.focus(), Some(w(1)));
+}
+
+/// A restarted metator puts windows back on the workspaces its predecessor
+/// had them on (the tags it kept with them): the shown workspace is the one
+/// a shown window was on, the others are made again in the order of their
+/// indices, a minimized window comes back minimized, and a hidden window
+/// without a tag is minimized rather than shown.
+#[test]
+fn a_restart_puts_windows_back_on_their_workspaces() {
+    let mut model = model(Mode::Tiling);
+    let restore = |model: &mut Model, n: u64, place: Option<usize>, shown: bool, minimized: bool| {
+        model.apply(Input::WindowAdded { id: w(n) });
+        model.apply(Input::Restore {
+            id: w(n),
+            place: place.map(|i| ("DP-1".to_owned(), i)),
+            shown,
+            minimized,
+        });
+    };
+    // Announced bottom to top: a window of workspace 3, two of the shown
+    // workspace 2, one of workspace 1, one minimized on 2, one hidden
+    // without a tag.
+    restore(&mut model, 1, Some(2), false, false);
+    restore(&mut model, 2, Some(1), true, false);
+    restore(&mut model, 3, Some(0), false, false);
+    restore(&mut model, 4, Some(1), true, false);
+    restore(&mut model, 5, Some(1), false, true);
+    restore(&mut model, 6, None, false, false);
+    let output = &model.outputs()[0];
+    let windows: Vec<Vec<WindowId>> = output.workspaces.iter().map(|ws| ws.windows.clone()).collect();
+    assert_eq!(
+        windows,
+        [vec![w(3)], vec![w(2), w(4), w(5), w(6)], vec![w(1)], vec![]],
+        "workspaces in their old order"
+    );
+    assert_eq!(output.active, 1, "the shown workspace is the one shown windows were on");
+    assert!(model.window(w(5)).unwrap().minimized);
+    assert!(model.window(w(6)).unwrap().minimized, "a hidden window without a place");
+    assert!(!model.window(w(2)).unwrap().minimized);
+    assert!(visible(&model.targets(), 2) && visible(&model.targets(), 4));
+    assert!(!visible(&model.targets(), 1) && !visible(&model.targets(), 3));
+}
+
+#[test]
+fn tags_say_where_a_window_is() {
+    use metator::wire::{make_tag, parse_tag};
+    assert_eq!(make_tag("DP-1", 2, false), "metator ws=DP-1:2");
+    assert_eq!(parse_tag("metator ws=DP-1:2 min"), Some(("DP-1".into(), 2, true)));
+    assert_eq!(parse_tag(&make_tag("HEADLESS-1", 0, false)), Some(("HEADLESS-1".into(), 0, false)));
+    assert_eq!(parse_tag("niri workspace=2"), None);
+    assert_eq!(parse_tag("metator ws=DP-1:x"), None);
 }

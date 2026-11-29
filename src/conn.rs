@@ -238,6 +238,9 @@ impl Wm {
                 Pending::Input(input) => {
                     let input = self.enrich(input);
                     self.model.apply(input);
+                    for after in std::mem::take(&mut self.wire.after) {
+                        self.model.apply(after);
+                    }
                 }
                 Pending::Action(action) => match actions::dispatch(&action) {
                     actions::Dispatch::Model(command) => self.model.apply(Input::Command(command)),
