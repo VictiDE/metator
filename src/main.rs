@@ -247,18 +247,49 @@ fn main() -> ExitCode {
         }
     };
 
+    quiet_scenes_without_connection();
     match metator::run(conn, options) {
         Ok(Exit::Finished) => {
             tracing::info!("finished");
             ExitCode::SUCCESS
         }
         Ok(Exit::Disconnected) => {
-            tracing::info!("the compositor closed the connection");
+            tracing::warn!("the compositor closed the connection: metator ends (the session starts it again)");
             ExitCode::SUCCESS
+        }
+        Err(e @ metator::Error::Wayland(_)) => {
+            tracing::error!("the compositor ended the connection ({e}): metator ends (the session starts it again)");
+            ExitCode::FAILURE
         }
         Err(e) => {
             tracing::error!("{e}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// The scenes metator draws with run threads of their own on its
+/// connection. When the connection goes, each finds its surface gone and
+/// may stop with a panic whose message is about something else (scaena's
+/// "no graphics driver can paint here"): those panics are said in one line
+/// at debug level instead, and metator says once why it ends.
+fn quiet_scenes_without_connection() {
+    let earlier = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let main = std::thread::current().name() == Some("main");
+        if !main && metator::conn::connection_gone() {
+            let what = info
+                .payload()
+                .downcast_ref::<&str>()
+                .map(|s| (*s).to_owned())
+                .or_else(|| info.payload().downcast_ref::<String>().cloned())
+                .unwrap_or_default();
+            tracing::debug!(
+                "a scene's thread stopped with the connection ({}): {what}",
+                std::thread::current().name().unwrap_or("?")
+            );
+            return;
+        }
+        earlier(info);
+    }));
 }

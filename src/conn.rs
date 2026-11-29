@@ -30,9 +30,10 @@
 
 use std::fmt;
 use std::io::{self, Read, Write};
-use std::os::fd::AsFd;
+use std::os::fd::{AsFd, AsRawFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
@@ -769,6 +770,33 @@ fn feed(source: Receiver<ConfigEvent<MetatorConfig>>) -> io::Result<ConfigFeed> 
 
 /// An I/O error on the Wayland socket means the compositor is gone; a
 /// protocol error is an error.
+/// The compositor connection's descriptor, for [`connection_gone`].
+static CONNECTION_FD: AtomicI32 = AtomicI32::new(-1);
+/// [`run`] saw the connection go.
+static GONE: AtomicBool = AtomicBool::new(false);
+
+/// Whether metator's connection to the compositor is gone: closed, or
+/// ended by a protocol error. What a scene's thread that fails now fails
+/// of; read without a lock, from any thread (`main.rs`'s panic hook).
+pub fn connection_gone() -> bool {
+    if GONE.load(Ordering::SeqCst) {
+        return true;
+    }
+    let fd = CONNECTION_FD.load(Ordering::SeqCst);
+    if fd < 0 {
+        return false;
+    }
+    // SAFETY: the descriptor is the connection's for as long as `run`
+    // runs; polling it with no events and no wait only reads its state.
+    let mut p = libc::pollfd {
+        fd,
+        events: 0,
+        revents: 0,
+    };
+    let ready = unsafe { libc::poll(&mut p, 1, 0) };
+    ready == 1 && p.revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0
+}
+
 fn closed_or_error(e: WaylandError) -> Result<Exit, Error> {
     match e {
         WaylandError::Io(e) => {
@@ -814,110 +842,124 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
     }
     let mut feed = options.config_events.map(feed).transpose().map_err(Error::Io)?;
 
-    loop {
-        wm.watchdog.begin("main loop", "the compositor's events");
-        let dispatched = queue.dispatch_pending(&mut wm);
-        wm.watchdog.end();
-        if let Err(e) = dispatched {
-            return dispatch_error(e);
-        }
-        if let Some(exit) = wm.exit {
-            wm.teardown();
-            let _ = conn.flush();
-            return Ok(exit);
-        }
-
-        let mut want_write = false;
-        match conn.flush() {
-            Ok(()) => {}
-            Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => want_write = true,
-            Err(e) => return closed_or_error(e),
-        }
-
-        let Some(guard) = queue.prepare_read() else {
-            continue;
-        };
-        let (wayland_ready, wake_ready, inbox_ready, chrome_ready) = {
-            let mut flags = PollFlags::IN;
-            if want_write {
-                flags |= PollFlags::OUT;
+    // Where to look whether the connection is gone (`connection_gone`).
+    CONNECTION_FD.store(conn.backend().poll_fd().as_raw_fd(), Ordering::SeqCst);
+    let mut serve = || -> Result<Exit, Error> {
+        loop {
+            wm.watchdog.begin("main loop", "the compositor's events");
+            let dispatched = queue.dispatch_pending(&mut wm);
+            wm.watchdog.end();
+            if let Err(e) = dispatched {
+                return dispatch_error(e);
             }
-            let mut fds = vec![
-                PollFd::from_borrowed_fd(guard.connection_fd(), flags),
-                PollFd::from_borrowed_fd(wm.wire.inbox_fd(), PollFlags::IN),
-            ];
-            let chrome_at = wm.chrome.fd().map(|fd| {
-                fds.push(PollFd::from_borrowed_fd(fd, PollFlags::IN));
-                fds.len() - 1
-            });
-            let chrome_wake_at = wm.chrome.wake_fd().map(|fd| {
-                fds.push(PollFd::from_borrowed_fd(fd, PollFlags::IN));
-                fds.len() - 1
-            });
-            let feed_at = feed.as_ref().map(|feed| {
-                fds.push(PollFd::from_borrowed_fd(feed.wake.as_fd(), PollFlags::IN));
-                fds.len() - 1
-            });
-            match poll(&mut fds, None) {
-                Ok(_) => {}
-                Err(rustix::io::Errno::INTR) => continue,
-                Err(e) => return Err(Error::Io(e.into())),
+            if let Some(exit) = wm.exit {
+                wm.teardown();
+                let _ = conn.flush();
+                return Ok(exit);
             }
-            let wayland = fds[0].revents();
-            let inbox = !fds[1].revents().is_empty();
-            let wake = feed_at.is_some_and(|i| !fds[i].revents().is_empty());
-            let chrome = chrome_at
-                .into_iter()
-                .chain(chrome_wake_at)
-                .any(|i| !fds[i].revents().is_empty());
-            (
-                wayland.intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP),
-                wake,
-                inbox,
-                chrome,
-            )
-        };
 
-        if wayland_ready {
-            match guard.read() {
-                Ok(_) => {}
-                Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
+            let mut want_write = false;
+            match conn.flush() {
+                Ok(()) => {}
+                Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => want_write = true,
                 Err(e) => return closed_or_error(e),
             }
-        } else {
-            drop(guard);
-        }
 
-        if inbox_ready {
-            wm.watchdog.begin("main loop", "the shell's socket and timers");
-            wm.wake();
-            wm.watchdog.end();
-        }
-        if chrome_ready {
-            wm.watchdog.begin("main loop", "the scenes' events");
-            wm.chrome_wake();
-            wm.watchdog.end();
-        }
-
-        if wake_ready && let Some(current) = &feed {
-            let mut buf = [0u8; 64];
-            let closed = loop {
-                match (&current.wake).read(&mut buf) {
-                    Ok(0) => break true,
-                    Ok(_) => continue,
-                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => break false,
-                    Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-                    Err(_) => break true,
-                }
+            let Some(guard) = queue.prepare_read() else {
+                continue;
             };
-            for event in current.events.try_iter() {
-                wm.config_event(event);
+            let (wayland_ready, wake_ready, inbox_ready, chrome_ready) = {
+                let mut flags = PollFlags::IN;
+                if want_write {
+                    flags |= PollFlags::OUT;
+                }
+                let mut fds = vec![
+                    PollFd::from_borrowed_fd(guard.connection_fd(), flags),
+                    PollFd::from_borrowed_fd(wm.wire.inbox_fd(), PollFlags::IN),
+                ];
+                let chrome_at = wm.chrome.fd().map(|fd| {
+                    fds.push(PollFd::from_borrowed_fd(fd, PollFlags::IN));
+                    fds.len() - 1
+                });
+                let chrome_wake_at = wm.chrome.wake_fd().map(|fd| {
+                    fds.push(PollFd::from_borrowed_fd(fd, PollFlags::IN));
+                    fds.len() - 1
+                });
+                let feed_at = feed.as_ref().map(|feed| {
+                    fds.push(PollFd::from_borrowed_fd(feed.wake.as_fd(), PollFlags::IN));
+                    fds.len() - 1
+                });
+                match poll(&mut fds, None) {
+                    Ok(_) => {}
+                    Err(rustix::io::Errno::INTR) => continue,
+                    Err(e) => return Err(Error::Io(e.into())),
+                }
+                let wayland = fds[0].revents();
+                let inbox = !fds[1].revents().is_empty();
+                let wake = feed_at.is_some_and(|i| !fds[i].revents().is_empty());
+                let chrome = chrome_at
+                    .into_iter()
+                    .chain(chrome_wake_at)
+                    .any(|i| !fds[i].revents().is_empty());
+                (
+                    wayland.intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP),
+                    wake,
+                    inbox,
+                    chrome,
+                )
+            };
+
+            if wayland_ready {
+                match guard.read() {
+                    Ok(_) => {}
+                    Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
+                    Err(e) => return closed_or_error(e),
+                }
+            } else {
+                drop(guard);
             }
-            if closed {
-                // The watcher is gone; live changes stop, the session goes on.
-                tracing::info!("configuration watcher stopped");
-                feed = None;
+
+            if inbox_ready {
+                wm.watchdog.begin("main loop", "the shell's socket and timers");
+                wm.wake();
+                wm.watchdog.end();
+            }
+            if chrome_ready {
+                wm.watchdog.begin("main loop", "the scenes' events");
+                wm.chrome_wake();
+                wm.watchdog.end();
+            }
+
+            if wake_ready && let Some(current) = &feed {
+                let mut buf = [0u8; 64];
+                let closed = loop {
+                    match (&current.wake).read(&mut buf) {
+                        Ok(0) => break true,
+                        Ok(_) => continue,
+                        Err(e) if e.kind() == io::ErrorKind::WouldBlock => break false,
+                        Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(_) => break true,
+                    }
+                };
+                for event in current.events.try_iter() {
+                    wm.config_event(event);
+                }
+                if closed {
+                    // The watcher is gone; live changes stop, the session goes on.
+                    tracing::info!("configuration watcher stopped");
+                    feed = None;
+                }
             }
         }
+    };
+    let result = serve();
+    if matches!(result, Ok(Exit::Disconnected) | Err(Error::Wayland(_))) {
+        // The scenes drew on this connection: their surfaces went with it.
+        // They are not stopped in order (a render thread that noticed may
+        // be stuck in the driver, and dropping a scene joins it); the
+        // process ends soon and the session starts metator again.
+        GONE.store(true, Ordering::SeqCst);
+        wm.chrome_abandon();
     }
+    result
 }

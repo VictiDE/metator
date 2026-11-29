@@ -1729,6 +1729,16 @@ impl Wm {
         }
     }
 
+    /// The connection is gone: the scenes are left as they are, not
+    /// stopped (stopping one joins its render thread, which may be stuck in
+    /// the driver on a surface that went with the connection). The process
+    /// ends next.
+    pub(crate) fn chrome_abandon(&mut self) {
+        if let Some(stage) = self.chrome.stage.take() {
+            std::mem::forget(stage);
+        }
+    }
+
     /// Destroys everything, after `finished`.
     pub(crate) fn chrome_teardown(&mut self) {
         self.close_menu();
