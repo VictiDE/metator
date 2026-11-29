@@ -1367,35 +1367,43 @@ impl Wm {
             None => true,
             Some(outcome) => {
                 tracing::debug!("frame of window {}: caught up: {outcome:?}", id.0);
-                done.push(*id);
+                done.push((*id, outcome));
                 false
             }
         });
-        for id in done {
-            if let Some(f) = self.chrome.frames.get_mut(&id) {
-                f.shown = true;
+        for (id, outcome) in done {
+            // Dropped (a later redraw came first) or anything else that
+            // did not commit: drawn only if the last picture has the size.
+            if outcome == Committed::Synced || self.frame_presented(id) {
+                if let Some(f) = self.chrome.frames.get_mut(&id) {
+                    f.shown = true;
+                }
             }
         }
         // A held window is shown once its frame's last picture has its size.
         let held: Vec<WindowId> = self.chrome.held.keys().copied().collect();
         for id in held {
-            let Some(f) = self.chrome.frames.get_mut(&id) else {
-                continue;
-            };
-            let Some(stage) = self.chrome.stage.as_ref() else {
-                continue;
-            };
-            let want = f.drawn.map(|(look, inner, _)| {
-                let p = geometry::placement(look, &self.chrome.metrics, inner);
-                (at_least_one(p.size.w), at_least_one(p.size.h))
-            });
-            if want.is_some() && stage.presented(f.scene, 0) == want {
+            if self.frame_presented(id)
+                && let Some(f) = self.chrome.frames.get_mut(&id)
+            {
                 tracing::debug!("window {}: its frame has drawn, shown", id.0);
                 f.shown = true;
                 f.fresh = false;
                 self.chrome.held.remove(&id);
             }
         }
+    }
+
+    /// The frame's last picture has the size it was last redrawn at.
+    fn frame_presented(&self, id: WindowId) -> bool {
+        let (Some(f), Some(stage)) = (self.chrome.frames.get(&id), self.chrome.stage.as_ref()) else {
+            return false;
+        };
+        let want = f.drawn.map(|(look, inner, _)| {
+            let p = geometry::placement(look, &self.chrome.metrics, inner);
+            (at_least_one(p.size.w), at_least_one(p.size.h))
+        });
+        want.is_some() && stage.presented(f.scene, 0) == want
     }
 
     fn sync_frames(&mut self, targets: &Targets, qh: &QueueHandle<Wm>) {
@@ -1504,8 +1512,17 @@ impl Wm {
             if frame.drawn != Some(now) {
                 tracing::trace!("frame of window {}: redrawn round {}x{}", id.0, inner.w, inner.h);
                 let size = (at_least_one(p.size.w), at_least_one(p.size.h));
-                if std::mem::take(&mut frame.catch_up) {
+                // Out of step after a redraw missed its update, and for as
+                // long as that catch-up is still drawing: a redraw in step
+                // now would replace it (Dropped) and wait behind it, miss
+                // again and send the next one out of step, over and over
+                // while the window keeps changing size (on a slow renderer
+                // every other update then waited the whole frame wait).
+                let catching_up = chrome.catching_up.iter().any(|(w, _)| *w == id);
+                if std::mem::take(&mut frame.catch_up) || catching_up {
                     let ticket = stage.resize(frame.scene, 0, size, scale, &values, None);
+                    // The one it replaces would only say Dropped.
+                    chrome.catching_up.retain(|(w, _)| *w != id);
                     chrome.catching_up.push((id, ticket));
                 } else {
                     let decoration = frame.decoration.clone();
