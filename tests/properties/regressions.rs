@@ -88,3 +88,18 @@ fn a_hidden_tab_is_not_under_the_pointer() {
     assert!(!model.is_shown(w(2)));
     assert_eq!(model.window_at(PointF::new(100.0, 200.0)), Some(w(1)));
 }
+
+/// its free windows their place back on it, not where it used to be.
+#[test]
+fn free_windows_come_back_onto_their_output() {
+    let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+    output(&mut model, 1, "DP-1", IRect::new(0, -1080, 640, 480));
+    open(&mut model, 1);
+    command(&mut model, Command::ToggleFloating);
+    model.targets();
+    model.apply(Input::OutputRemoved { id: OutputId(1) });
+    output(&mut model, 2, "DP-1", IRect::new(0, 0, 640, 480));
+    model.targets();
+    let free = model.window(w(1)).unwrap().free.unwrap();
+    assert!(IRect::new(0, 0, 640, 480).contains_rect(free), "{free:?}");
+}

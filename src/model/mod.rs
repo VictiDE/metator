@@ -398,8 +398,9 @@ pub struct Model {
     pointer: Option<PointF>,
     grab: Option<Grab>,
     /// Free geometry of windows whose workspace was moved off its output,
-    /// as it was there: given back when the workspace returns.
-    saved_free: BTreeMap<WindowId, IRect>,
+    /// as it was there, with that output's usable area: given back when
+    /// the workspace returns (moved along if the area is not the same).
+    saved_free: BTreeMap<WindowId, (IRect, IRect)>,
     /// Workspaces made again for windows a previous window manager left
     /// ([`Input::Restore`]): by output key and the index they had there.
     restored: BTreeMap<(String, usize), WorkspaceId>,
@@ -905,10 +906,13 @@ impl Model {
         for (mut ws, from) in restored {
             for id in ws.windows.clone() {
                 match self.saved_free.remove(&id) {
-                    Some(free) => {
+                    Some((free, was)) => {
                         if let Some(window) = self.windows.get_mut(&id) {
                             window.free = Some(free);
                         }
+                        // The output may come back with another resolution
+                        // or in another place.
+                        self.carry_free(&[id], was, area);
                     }
                     None => {
                         if let Some(from) = from {
@@ -1016,7 +1020,7 @@ impl Model {
                     // Remembered as they were on their own output.
                     for id in &w.windows {
                         if let Some(free) = self.windows.get(id).and_then(|win| win.free) {
-                            self.saved_free.insert(*id, free);
+                            self.saved_free.insert(*id, (free, output.area));
                         }
                     }
                 }
