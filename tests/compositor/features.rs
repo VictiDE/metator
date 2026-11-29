@@ -729,3 +729,61 @@ fn rules_pointer_bindings_and_focus_options_reload_live() {
     assert!(!log.contains(&Req::Propose(s("calc"), 400, 600)), "{log:#?}");
     assert_eq!(h.finish(), Exit::Finished);
 }
+
+/// A workspace's strip stays on its output: a column scrolled past the
+/// right output's edge is not shown on the left output's neighbour, one
+/// partly past it is cut at the edge, and the other output is untouched.
+#[test]
+fn a_strip_scrolled_past_its_output_is_hidden_or_cut_at_its_edge() {
+    const KEY_LEFT: u32 = 0xff51;
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), None);
+    h.add_output(30, (0, 0, 1920, 1080), (0, 40, 1920, 1040));
+    h.add_output(31, (1920, 0, 1920, 1080), (1920, 0, 1920, 1080));
+    h.add_seat();
+    h.update();
+    for n in ["w1", "w2", "w3"] {
+        h.add_window(n);
+        let log = h.update();
+        let (w, hh) = log
+            .iter()
+            .rev()
+            .find_map(|r| match r {
+                Req::Propose(m, w, h) if m == n => Some((*w, *h)),
+                _ => None,
+            })
+            .unwrap_or((948, 1024));
+        h.resize(n, w, hh);
+        h.update();
+    }
+    // w3 has focus: the strip shows w2 and w3; w1 is left of the output
+    // (drawn nowhere), and nothing is on the right output.
+    h.update();
+    // Back to w1: the strip scrolls right, w3 goes past the left output's
+    // right edge, where the right output is: it is hidden, not drawn there.
+    h.press(KEY_LEFT, SUPER);
+    h.update();
+    h.press(KEY_LEFT, SUPER);
+    let log = h.update();
+    let w3 = position(&h.fake.log, "w3").expect("w3 has a place");
+    assert!(w3.0 >= 1920 - 8, "w3 is past the edge: {w3:?}");
+    assert!(
+        log.contains(&Req::Hide(s("w3"))),
+        "w3 is not drawn on the right output: {log:#?}"
+    );
+    assert!(
+        !log.contains(&Req::Hide(s("w1"))) && !log.contains(&Req::Hide(s("w2"))),
+        "{log:#?}"
+    );
+    // Back to w3: shown again (once it rests where it goes).
+    h.press(KEY_RIGHT, SUPER);
+    h.update();
+    h.press(KEY_RIGHT, SUPER);
+    h.update();
+    std::thread::sleep(std::time::Duration::from_millis(450));
+    let log = h.update();
+    let shown = h.fake.log.iter().rposition(|r| *r == Req::Show(s("w3")));
+    let hidden = h.fake.log.iter().rposition(|r| *r == Req::Hide(s("w3")));
+    assert!(shown > hidden, "w3 is shown again: {log:#?}");
+    assert_eq!(h.finish(), Exit::Finished);
+}

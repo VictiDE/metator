@@ -298,8 +298,16 @@ pub struct Chrome {
     icons_on_this_thread: bool,
     /// The PNG written for each window's own icon, and which of its icons.
     icon_files: BTreeMap<WindowId, (u64, PathBuf)>,
-    /// The clip last sent for each window's node.
-    clips: BTreeMap<WindowId, Clip>,
+    /// The clip last sent for each window's node, and where its top-left
+    /// corner is in the node.
+    clips: BTreeMap<WindowId, (Point, Clip)>,
+    /// Windows of a strip partly outside their output: the part of the
+    /// content (node-local) that may be drawn this update (see
+    /// [`Wm::confine`]).
+    shown_part: BTreeMap<WindowId, IRect>,
+    /// Where each strip window's node has been sent since it last rested,
+    /// and when it is taken to rest again.
+    flights: BTreeMap<WindowId, Flight>,
     /// The decorations of frames whose scene stopped, kept with their last
     /// picture until the new frame has drawn one.
     retired: Vec<(WindowId, WlSurface, LimenDecorationV1)>,
@@ -460,6 +468,8 @@ impl Chrome {
             finder: icons::Finder::new(),
             icon_files: BTreeMap::new(),
             clips: BTreeMap::new(),
+            shown_part: BTreeMap::new(),
+            flights: BTreeMap::new(),
             retired: Vec::new(),
             held: BTreeMap::new(),
             revival: revive::Revival::default(),
@@ -571,6 +581,57 @@ fn frame_values(
         Value::fact("frame.title_x0", t0),
         Value::fact("frame.title_x1", t1),
     ]
+}
+
+/// How long a window's node takes to come to rest after its position
+/// target changed: the window spring (critically damped, 800 /s²) leaves
+/// less than a pixel of a 2000 px move after 0.4 s.
+const SETTLE: Duration = Duration::from_millis(400);
+
+/// Where a strip window's node was sent since it last rested: the box of
+/// those positions (`lo`, `hi`), the last one, and when it rests.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Flight {
+    lo: Point,
+    hi: Point,
+    last: Point,
+    until: Instant,
+    /// Hidden last update for being wholly outside its output (so it
+    /// rests where it was sent, and moves from there).
+    cut_away: bool,
+}
+
+/// The part of a node of `size` placed anywhere between `lo` and `hi` that
+/// is always inside `area`, node-local; `None` if none is.
+fn inside_throughout(area: IRect, lo: Point, hi: Point, size: Size) -> Option<IRect> {
+    let x0 = (area.x - lo.x).max(0);
+    let y0 = (area.y - lo.y).max(0);
+    let x1 = (area.right() - hi.x).min(size.w);
+    let y1 = (area.bottom() - hi.y).min(size.h);
+    (x1 > x0 && y1 > y0).then(|| IRect::new(x0, y0, x1 - x0, y1 - y0))
+}
+
+/// A square clip for a window without a frame: what its slot leaves of it
+/// (a window larger than its slot) and what its output's edge leaves.
+fn square_clip(dims: Size, slot: Option<Size>, part: Option<IRect>) -> (Point, Option<Clip>) {
+    if slot.is_none() && part.is_none() {
+        return (Point::default(), None);
+    }
+    let mut r = IRect::new(0, 0, dims.w, dims.h);
+    if let Some(c) = slot {
+        r.w = r.w.min(c.w);
+        r.h = r.h.min(c.h);
+    }
+    if let Some(p) = part {
+        r = r.intersection(p).unwrap_or(IRect::new(0, 0, 1, 1));
+    }
+    (
+        r.origin(),
+        Some(Clip {
+            size: r.size(),
+            radii: [0.0; 4],
+        }),
+    )
 }
 
 /// The values of `new` that differ from `sent`, which takes them.
@@ -1212,7 +1273,113 @@ impl Wm {
                 targets.cover.push(o);
             }
         }
+        self.confine(&mut targets);
         targets
+    }
+
+    /// Keeps each workspace's strip on its output (`WindowTarget::confine`):
+    /// a window wholly outside it is hidden, one partly outside is cut at
+    /// the edge (its clip, and its frame drawn round the part inside).
+    ///
+    /// limen moves a node to its new position with a spring, and a clip
+    /// is the node's own, so a clip for where the node goes would be wrong
+    /// on the way: what is cut is the part that stays inside the output at
+    /// every place the node was sent since it last rested (the motion goes
+    /// in a straight line between them, never past them: critically
+    /// damped). A column coming into view therefore shows once it has
+    /// arrived, one leaving is cut as it leaves; when the node rests
+    /// ([`SETTLE`]) an update cuts it for where it is. Nothing of one
+    /// output's strip is ever drawn on another. (A clip of limen's in
+    /// output coordinates would do it exactly while moving; the protocol's
+    /// fourth revision has `limen_node_v1.set_output`.)
+    fn confine(&mut self, targets: &mut Targets) {
+        let now = Instant::now();
+        let overview = self.chrome.overview_output.filter(|_| self.chrome.overview.open);
+        let mut parts = BTreeMap::new();
+        let mut flights = BTreeMap::new();
+        let mut rest: Option<Instant> = None;
+        for (id, target) in targets.windows.iter_mut() {
+            let (Some(area), Some(rect)) = (target.confine, target.rect) else {
+                continue;
+            };
+            // The frame is drawn round the part kept (its border on a cut
+            // side too): that part leaves room for it inside the area.
+            let i = self.chrome.decided.get(id).map_or(Insets::NONE, |d| d.insets);
+            let area = IRect::new(
+                area.x + i.left,
+                area.y + i.top,
+                area.w - i.horizontal(),
+                area.h - i.vertical(),
+            );
+            // The overview lays its output's windows out itself.
+            let output = self
+                .model
+                .window(*id)
+                .and_then(|w| self.model.output_of(w.workspace))
+                .map(|o| o.id);
+            if overview.is_some() && output == overview {
+                continue;
+            }
+            let size = self
+                .mirror
+                .windows
+                .get(id)
+                .and_then(|w| w.dimensions)
+                .filter(|d| d.w > 0 && d.h > 0)
+                .unwrap_or(rect.size());
+            let at = rect.origin();
+            // A node hidden for another reason (its workspace not shown,
+            // minimized) starts where it is sent.
+            let was_shown = self.mirror.windows.get(id).is_some_and(|w| w.sent.visible);
+            let mut flight = match self.chrome.flights.get(id) {
+                Some(f) if !was_shown && !f.cut_away => Flight {
+                    lo: at,
+                    hi: at,
+                    last: at,
+                    until: now.min(f.until),
+                    cut_away: false,
+                },
+                Some(f) if f.last == at && now < f.until => *f,
+                // The strip moves sideways: what it sweeps over is the
+                // range of x; y is where it goes (a column's windows stay
+                // inside the area's height).
+                Some(f) if f.last != at => Flight {
+                    lo: Point::new(f.lo.x.min(at.x), at.y),
+                    hi: Point::new(f.hi.x.max(at.x), at.y),
+                    last: at,
+                    until: now + SETTLE,
+                    cut_away: false,
+                },
+                // At rest where it was sent last (or new).
+                _ => Flight {
+                    lo: at,
+                    hi: at,
+                    last: at,
+                    until: now,
+                    cut_away: false,
+                },
+            };
+            let kept = inside_throughout(area, flight.lo, flight.hi, size);
+            flight.cut_away = kept.is_none() && target.visible;
+            flights.insert(*id, flight);
+            // Cut more than where it goes only while it moves: an update
+            // when it rests cuts it for there.
+            if kept != inside_throughout(area, at, at, size) {
+                rest = Some(rest.map_or(flight.until, |r| r.max(flight.until)));
+            }
+            match kept {
+                None => target.visible = false,
+                Some(part) if part != IRect::new(0, 0, size.w, size.h) => {
+                    parts.insert(*id, part);
+                }
+                Some(_) => {}
+            }
+        }
+        self.chrome.flights = flights;
+        self.chrome.shown_part = parts;
+        if let Some(at) = rest {
+            self.wake_at(at);
+        }
     }
 
     /// Windows held for their frame that waited long enough are shown
@@ -1258,6 +1425,18 @@ impl Wm {
             self.watchdog.step("the drop hint");
             self.sync_hint(qh);
             self.chrome.theme_changed = false;
+        } else {
+            // Without frames, the strip's windows are still cut at their
+            // output's edge.
+            let ids: Vec<WindowId> = self.mirror.windows.keys().copied().collect();
+            for id in ids {
+                let w = &self.mirror.windows[&id];
+                let (Some(node), Some(d)) = (w.node.clone(), w.dimensions.filter(|d| d.w > 0 && d.h > 0)) else {
+                    continue;
+                };
+                let (at, clip) = square_clip(d, None, self.chrome.shown_part.get(&id).copied());
+                self.send_clip(id, &node, at, clip);
+            }
         }
         let mut refeed = false;
         for (id, d) in &self.chrome.decided {
@@ -1415,10 +1594,11 @@ impl Wm {
                 if self.chrome.frames.contains_key(&id) {
                     self.drop_frame(id);
                 }
-                // Square, where a tiled window is larger than its slot.
-                let clip = target.clip.map(|size| Clip { size, radii: [0.0; 4] });
-                if dims.is_some() {
-                    self.send_clip(id, &node, clip);
+                // Square, where a tiled window is larger than its slot, or
+                // where its output's edge cuts it.
+                if let Some(d) = dims {
+                    let (at, clip) = square_clip(d, target.clip, self.chrome.shown_part.get(&id).copied());
+                    self.send_clip(id, &node, at, clip);
                 }
                 continue;
             };
@@ -1471,6 +1651,15 @@ impl Wm {
                     inner.h.min(c.h - i.vertical()).max(1),
                 );
             }
+            // A strip window cut by its output's edge: the frame goes round
+            // the part on the output, which starts `shift` into the content.
+            let mut shift = Point::default();
+            if let Some(part) = chrome.shown_part.get(&id)
+                && let Some(r) = IRect::new(0, 0, inner.w, inner.h).intersection(*part)
+            {
+                shift = r.origin();
+                inner = r.size();
+            }
             let mut values = frame_values(
                 &chrome.metrics,
                 &chrome.settings.buttons,
@@ -1485,9 +1674,10 @@ impl Wm {
             values.extend(theme);
             values.extend(tabs);
             let p = geometry::placement(look, &chrome.metrics, inner);
-            if frame.offset != Some(p.offset) {
-                frame.decoration.set_offset(p.offset.x, p.offset.y);
-                frame.offset = Some(p.offset);
+            let offset = Point::new(p.offset.x + shift.x, p.offset.y + shift.y);
+            if frame.offset != Some(offset) {
+                frame.decoration.set_offset(offset.x, offset.y);
+                frame.offset = Some(offset);
             }
             let now = shape(look, inner, scale);
             let values = changed(&mut frame.values, values);
@@ -1524,12 +1714,13 @@ impl Wm {
                     }
                 })
                 .or_else(|| {
-                    target.clip.map(|_| Clip {
-                        size: inner,
-                        radii: [0.0; 4],
-                    })
+                    (target.clip.is_some() || shift != Point::default() || chrome.shown_part.contains_key(&id))
+                        .then_some(Clip {
+                            size: inner,
+                            radii: [0.0; 4],
+                        })
                 });
-            self.send_clip(id, &node, clip);
+            self.send_clip(id, &node, shift, clip);
         }
     }
 
@@ -1555,8 +1746,8 @@ impl Wm {
     }
 
     /// Sets a window's node clip if it is not the one sent.
-    fn send_clip(&mut self, id: WindowId, node: &LimenNodeV1, clip: Option<Clip>) {
-        if self.chrome.clips.get(&id).copied() == clip {
+    fn send_clip(&mut self, id: WindowId, node: &LimenNodeV1, at: Point, clip: Option<Clip>) {
+        if self.chrome.clips.get(&id).copied() == clip.map(|c| (at, c)) {
             return;
         }
         if self.chrome.clip_instant.insert(id, ()).is_none() {
@@ -1564,8 +1755,10 @@ impl Wm {
         }
         match clip {
             Some(c) => {
-                node.set_clip(0, 0, c.size.w, c.size.h, c.radii[0], c.radii[1], c.radii[2], c.radii[3]);
-                self.chrome.clips.insert(id, c);
+                node.set_clip(
+                    at.x, at.y, c.size.w, c.size.h, c.radii[0], c.radii[1], c.radii[2], c.radii[3],
+                );
+                self.chrome.clips.insert(id, (at, c));
             }
             None => {
                 node.set_clip(0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0);
@@ -1665,6 +1858,8 @@ impl Wm {
         self.chrome.sent_scale.remove(&id);
         self.chrome.clip_instant.remove(&id);
         self.chrome.clips.remove(&id);
+        self.chrome.shown_part.remove(&id);
+        self.chrome.flights.remove(&id);
         self.chrome.held.remove(&id);
         if let Some((_, path)) = self.chrome.icon_files.remove(&id) {
             let _ = std::fs::remove_file(path);

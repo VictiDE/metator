@@ -110,6 +110,15 @@ impl IRect {
         IRect::new(x, y, w, h)
     }
 
+    /// Where the two rectangles overlap, if they do.
+    pub fn intersection(self, other: IRect) -> Option<IRect> {
+        let x0 = self.x.max(other.x);
+        let y0 = self.y.max(other.y);
+        let x1 = self.right().min(other.right());
+        let y1 = self.bottom().min(other.bottom());
+        (x1 > x0 && y1 > y0).then(|| IRect::new(x0, y0, x1 - x0, y1 - y0))
+    }
+
     /// Whether the two rectangles overlap.
     pub const fn intersects(self, other: IRect) -> bool {
         self.x < other.right() && other.x < self.right() && self.y < other.bottom() && other.y < self.bottom()

@@ -347,6 +347,13 @@ pub struct WindowTarget {
     /// never covers its neighbours. A smaller one is centred in its slot
     /// instead (the position of `rect`), and this is `None`.
     pub clip: Option<Size>,
+    /// A window of a workspace's tiled strip is drawn only inside its
+    /// output's usable area (global coordinates): a column scrolled past
+    /// the output's edge is cut there and drawn on no other output (nor
+    /// under the bar). `None` for windows that may cross outputs: free
+    /// windows, fullscreen ones (their output) and a window being moved
+    /// with the pointer (the drop decides the output).
+    pub confine: Option<IRect>,
 }
 
 /// Where everything should be after an update.
@@ -762,6 +769,11 @@ impl Model {
             }
             _ => None,
         };
+        let moved = self
+            .grab
+            .as_ref()
+            .is_some_and(|g| g.window == window.id && !g.is_resize());
+        let confine = output.filter(|_| tiled && !moved).map(|o| o.area);
         WindowTarget {
             rect,
             visible,
@@ -771,6 +783,7 @@ impl Model {
             resizing,
             opacity: window.opacity,
             clip,
+            confine,
         }
     }
 
@@ -807,12 +820,17 @@ impl Model {
     pub fn drawn_rect(&self, id: WindowId) -> Option<IRect> {
         let window = self.windows.get(&id)?;
         let mut rect = self.shown_rect(id)?;
-        if !self.uses_free(window)
-            && !window.fullscreen
-            && let Some(slot) = window.slot
-        {
-            rect.w = rect.w.min(slot.w);
-            rect.h = rect.h.min(slot.h);
+        if !self.uses_free(window) && !window.fullscreen {
+            if let Some(slot) = window.slot {
+                rect.w = rect.w.min(slot.w);
+                rect.h = rect.h.min(slot.h);
+            }
+            // The strip is drawn only on its output (`WindowTarget::confine`):
+            // a column scrolled out of it is drawn nowhere.
+            let moved = self.grab.as_ref().is_some_and(|g| g.window == id && !g.is_resize());
+            if !moved && let Some(output) = self.output_of(window.workspace) {
+                rect = rect.intersection(output.area)?;
+            }
         }
         Some(rect)
     }

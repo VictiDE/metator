@@ -30,6 +30,7 @@ mod outputs;
 mod polish;
 mod script;
 mod stall;
+mod strip;
 mod wm2;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
