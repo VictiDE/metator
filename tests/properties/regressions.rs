@@ -555,3 +555,24 @@ fn a_dialog_keeps_the_size_it_commits() {
     assert_eq!(model.window(w(2)).unwrap().free, once);
     assert_eq!(once.unwrap().size(), Size::new(100, 481));
 }
+
+// Layout switches ----------------------------------------------------------
+
+/// A workspace keeps one earlier layout per name: when the default layout
+/// changed under an empty workspace, the old one of that name was found
+/// first and came back instead of the one just left.
+#[test]
+fn switching_back_finds_the_layout_just_left() {
+    let mut model = model(Mode::Tiling);
+    model.set_layouts(Kind::Spiral, &[]);
+    command(&mut model, Command::SetLayout(Kind::Columns));
+    model.set_layouts(Kind::Spiral, &[]);
+    open(&mut model, 1);
+    command(&mut model, Command::Layout(Message::ResizeColumn(0.1)));
+    open(&mut model, 2);
+    let before = model.targets();
+    command(&mut model, Command::SetLayout(Kind::Columns));
+    model.targets();
+    command(&mut model, Command::SetLayout(Kind::Spiral));
+    assert_eq!(model.targets().windows, before.windows);
+}

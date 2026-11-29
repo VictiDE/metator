@@ -1769,6 +1769,9 @@ impl Model {
         };
         let old = std::mem::replace(&mut ws.layout, next);
         let old_scroll = std::mem::replace(&mut ws.scroll, scroll);
+        // One per name: an older one of the same name (left there when the
+        // default layout changed) is not the one to come back to.
+        ws.stash.retain(|(l, _)| l.name() != old.name());
         ws.stash.push((old, old_scroll));
         // What it kept for maximized windows was the old layout's view.
         ws.scroll_before_max.clear();
