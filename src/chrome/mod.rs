@@ -38,6 +38,7 @@
 //! [`Chrome::content_offset`]).
 
 pub mod geometry;
+pub mod hold;
 pub mod icons;
 pub mod keys;
 pub mod lookup;
@@ -267,6 +268,10 @@ pub struct Chrome {
     switcher: switcher::Switcher,
     switcher_shell: Option<Shell>,
     switcher_focused: bool,
+    /// The switcher's way to the keyboard, and the overview's overlay's
+    /// (`hold.rs`).
+    switcher_hold: hold::KeyHold,
+    overview_hold: hold::KeyHold,
     /// The thumbnails of the switcher's rows shown, by window.
     thumbs: BTreeMap<WindowId, Thumb>,
     overview: overview::Overview,
@@ -438,6 +443,8 @@ impl Chrome {
             switcher: switcher::Switcher::default(),
             switcher_shell: None,
             switcher_focused: false,
+            switcher_hold: hold::KeyHold::default(),
+            overview_hold: hold::KeyHold::default(),
             thumbs: BTreeMap::new(),
             overview: overview::Overview::default(),
             overview_output: None,
@@ -908,6 +915,7 @@ impl Wm {
                     shell.shell.destroy();
                     shell.surface.destroy();
                     self.chrome.switcher_focused = false;
+                    self.chrome.switcher_hold.reset();
                 }
             }
             Part::Backdrop | Part::Overlay => {
@@ -919,6 +927,7 @@ impl Wm {
                     };
                     if part == Part::Overlay {
                         o.focused = false;
+                        self.chrome.overview_hold.reset();
                     }
                     if let Some(shell) = gone {
                         shell.node.destroy();
@@ -2301,7 +2310,10 @@ impl Wm {
                 return;
             }
             match self.make_shells(Kind::Switcher, &[rect], scale, &values, qh) {
-                Some((shell, _)) => self.chrome.switcher_shell = Some(shell),
+                Some((shell, _)) => {
+                    self.chrome.switcher_shell = Some(shell);
+                    self.chrome.switcher_hold.made(Instant::now());
+                }
                 None => {
                     self.chrome.switcher.cancel();
                     return;
@@ -2330,10 +2342,22 @@ impl Wm {
             }
         }
         let shell_node = shell.node.clone();
-        if !self.chrome.switcher_focused {
-            self.chrome.switcher_focused = true;
-            let s = shell.shell.clone();
-            self.focus_shell(&s);
+        // The keyboard once it has drawn; closed if it does not draw or the
+        // keyboard does not come (`hold.rs`).
+        let (scene, shell_proxy) = (shell.scene, shell.shell.clone());
+        match self.hold_verdict(scene, false) {
+            hold::Verdict::Focus => {
+                self.chrome.switcher_focused = true;
+                self.focus_shell(&shell_proxy);
+            }
+            hold::Verdict::Close(why) => {
+                tracing::warn!("the switcher closes: {why}");
+                let o = self.chrome.switcher.cancel();
+                self.switcher_outcome(o);
+                self.destroy_switcher();
+                return;
+            }
+            hold::Verdict::Wait(_) | hold::Verdict::Keep => {}
         }
         // Live thumbnails in the boxes the scene keeps for them: the
         // window's own content (a view of it), above the card.
@@ -2390,6 +2414,7 @@ impl Wm {
         if std::mem::take(&mut self.chrome.switcher_focused) {
             self.unfocus_shell();
         }
+        self.chrome.switcher_hold.reset();
     }
 
     /// The row of the switcher at a point of its card.
@@ -2710,6 +2735,7 @@ impl Wm {
                         overlay: Some(overlay),
                         focused: false,
                     });
+                    self.chrome.overview_hold.made(Instant::now());
                 }
                 (back, over) => {
                     for (shell, _) in back.into_iter().chain(over) {
@@ -2734,6 +2760,9 @@ impl Wm {
         }
         if missing.1 && self.may_start(Part::Overlay) {
             let made = self.make_shells(Kind::Overview, &[geometry], scale, &over_values, qh);
+            if made.is_some() {
+                self.chrome.overview_hold.made(Instant::now());
+            }
             if let Some(s) = self.chrome.overview_surfaces.as_mut() {
                 s.overlay = made.map(|(shell, _)| shell);
             }
@@ -2752,10 +2781,75 @@ impl Wm {
         if let Some(stage) = self.chrome.stage.as_mut() {
             stage.set(overlay.scene, &values);
         }
-        if !s.focused {
-            s.focused = true;
-            let shell = overlay.shell.clone();
-            self.focus_shell(&shell);
+        let (scene, shell) = (overlay.scene, overlay.shell.clone());
+        // The keyboard once the overlay has drawn; the overview leaves if
+        // it does not draw or the keyboard does not come (`hold.rs`).
+        match self.hold_verdict(scene, true) {
+            hold::Verdict::Focus => {
+                if let Some(s) = self.chrome.overview_surfaces.as_mut() {
+                    s.focused = true;
+                }
+                self.focus_shell(&shell);
+            }
+            hold::Verdict::Close(why) => {
+                tracing::warn!("the overview closes: {why}");
+                self.leave_overview(None);
+            }
+            hold::Verdict::Wait(_) | hold::Verdict::Keep => {}
+        }
+    }
+
+    /// What the switcher (`overview` false) or the overview's overlay may
+    /// do with the keyboard now; asks to be woken while it waits.
+    fn hold_verdict(&mut self, scene: SceneId, overview: bool) -> hold::Verdict {
+        let drawn = self
+            .chrome
+            .stage
+            .as_ref()
+            .and_then(|stage| stage.presented(scene, 0))
+            .is_some_and(|(w, h)| w > 0 && h > 0);
+        let keyboard = self.chrome.input.has_keyboard();
+        let now = Instant::now();
+        let hold = if overview {
+            &mut self.chrome.overview_hold
+        } else {
+            &mut self.chrome.switcher_hold
+        };
+        let verdict = hold.check(now, drawn, keyboard);
+        match verdict {
+            hold::Verdict::Wait(at) => {
+                // Its first picture is looked for as a new frame's is.
+                let soon = if hold.focus_sent() {
+                    at
+                } else {
+                    at.min(now + HELD_CHECK)
+                };
+                self.wake_at(soon);
+            }
+            // Looked at again when the keyboard should have come.
+            hold::Verdict::Focus if keyboard => self.wake_at(now + hold::KeyHold::ENTER),
+            _ => {}
+        }
+        verdict
+    }
+
+    /// The keyboard entered one of metator's surfaces: the switcher or the
+    /// overview's overlay holds it now.
+    pub(crate) fn chrome_keyboard_entered(&mut self, owner: Option<input::Owner>) {
+        match owner {
+            Some(input::Owner::Switcher) => self.chrome.switcher_hold.entered(),
+            Some(input::Owner::Overview) => self.chrome.overview_hold.entered(),
+            _ => {}
+        }
+    }
+
+    /// The overview's overlay lost the keyboard (to a lock screen, an
+    /// exclusive layer): without it Escape and typing go elsewhere, so it
+    /// leaves.
+    pub(crate) fn chrome_overview_lost_keyboard(&mut self) {
+        if self.chrome.overview.open {
+            tracing::debug!("the overview lost the keyboard: closed");
+            self.leave_overview(None);
         }
     }
 
@@ -2768,6 +2862,7 @@ impl Wm {
                 self.unfocus_shell();
             }
         }
+        self.chrome.overview_hold.reset();
     }
 
     pub(crate) fn overview_outcome(&mut self, outcome: overview::Outcome) {

@@ -17,6 +17,7 @@ use victi_config::MetatorConfig;
 use wayland_client::Proxy;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_server::protocol::wl_compositor::WlCompositor;
+use wayland_server::protocol::wl_seat::WlSeat;
 
 use limen_protocols::window_management::server::limen_layer_v1::Layer;
 
@@ -54,6 +55,9 @@ pub struct Shared {
     finished: Arc<Mutex<u64>>,
     /// The size of each scene's last committed picture.
     presented: Arc<Mutex<HashMap<SceneId, (u32, u32)>>>,
+    /// Scenes started from now on never present a picture (a scene that
+    /// cannot configure its surface).
+    blank: Arc<Mutex<bool>>,
 }
 
 impl Shared {
@@ -76,6 +80,11 @@ impl Shared {
 
     pub fn kinds(&self) -> Vec<Kind> {
         self.log.lock().unwrap().started.iter().map(|(k, _, _)| *k).collect()
+    }
+
+    /// Scenes started from now on draw nothing.
+    pub fn make_blank(&self) {
+        *self.blank.lock().unwrap() = true;
     }
 
     /// From now on redraws at a new size miss their update.
@@ -140,8 +149,13 @@ impl Stage for TestStage {
         log.started.push((kind, id, surface));
         log.values.extend(values.iter().map(|v| (id, v.clone())));
         // scaena attaches a buffer from its first frame on.
-        for v in &views {
-            v.surface.commit();
+        if !*self.shared.blank.lock().unwrap() {
+            for v in &views {
+                v.surface.commit();
+            }
+            if let Some(v) = views.first() {
+                self.shared.presented.lock().unwrap().insert(id, v.size);
+            }
         }
         self.surfaces.insert(id, views.into_iter().map(|v| v.surface).collect());
         Ok(id)
@@ -238,14 +252,34 @@ impl Harness {
         (h, shared)
     }
 
+    /// [`Harness::with_stage`] with a `wl_seat` that has a keyboard: the
+    /// keyboard enters and leaves metator's surfaces when the test says.
+    fn with_stage_keyboard() -> (Harness, Shared) {
+        let mut h = Harness::new();
+        h.handle.create_global::<Fake, WlCompositor, ()>(6, ());
+        h.handle.create_global::<Fake, WlSeat, ()>(7, ());
+        h.globals += 2;
+        let shared = Shared::default();
+        h.connect_stage(shared.clone(), |_| {});
+        desktop(&mut h);
+        h.pump_until("metator to get a keyboard", |f| !f.keyboards.is_empty());
+        (h, shared)
+    }
+
     /// metator with the test stage, before any output or seat.
     fn with_stage_bare(setup: impl FnOnce(&mut metator::Options) + Send + 'static) -> (Harness, Shared) {
         let mut h = Harness::new();
         h.handle.create_global::<Fake, WlCompositor, ()>(6, ());
         h.globals += 1;
         let shared = Shared::default();
-        let stage_shared = shared.clone();
-        h.connect_with(MetatorConfig::default(), None, move |options| {
+        h.connect_stage(shared.clone(), setup);
+        (h, shared)
+    }
+
+    /// Connects metator with the test stage sharing `shared`.
+    fn connect_stage(&mut self, shared: Shared, setup: impl FnOnce(&mut metator::Options) + Send + 'static) {
+        let stage_shared = shared;
+        self.connect_with(MetatorConfig::default(), None, move |options| {
             setup(options);
             options.chrome.stage = Some(Box::new(move |_| {
                 let (wake, waker) = UnixStream::pair().map_err(|e| e.to_string())?;
@@ -259,7 +293,6 @@ impl Harness {
                 }) as Box<dyn Stage>)
             }));
         });
-        (h, shared)
     }
 
     /// Lets metator read what the stage sent and ask for an update.
@@ -1135,4 +1168,197 @@ fn the_shell_sees_where_a_framed_window_and_its_content_are() {
     assert_eq!(w1["content"], serde_json::json!([10, 50, 944, 1020]));
     assert_eq!(w1["visible"], true);
     assert_eq!(h.finish(), metator::Exit::Finished);
+}
+
+/// The shell surface of a switcher or overview's overlay made in `log`
+/// (the last one): its number and its `wl_surface`.
+fn last_shell(log: &[Req]) -> (u32, u32) {
+    log.iter()
+        .rev()
+        .find_map(|r| match r {
+            Req::ShellSurface(n, surface) => Some((*n, *surface)),
+            _ => None,
+        })
+        .expect("a shell surface")
+}
+
+/// Waits past one of the switcher's or the overview's bounds and lets
+/// metator ask for the update that looks again.
+fn wait_past(h: &mut Harness, bound: Duration) {
+    std::thread::sleep(bound + Duration::from_millis(100));
+    h.settle_stage();
+}
+
+/// Found in a soak run: a switcher whose scene never draws is not given
+/// the keyboard, and goes once it has had its time; the focused window
+/// keeps the keyboard all along.
+#[test]
+fn a_switcher_that_does_not_draw_is_not_left_open() {
+    use metator::chrome::hold::KeyHold;
+    let (mut h, stage) = Harness::with_stage();
+    for w in ["w1", "w2"] {
+        h.add_window(w);
+    }
+    h.update();
+    for w in ["w1", "w2"] {
+        h.resize(w, 600, 500);
+    }
+    h.update();
+    stage.make_blank();
+    h.press(0xff09, 8); // Alt+Tab
+    let log = h.update();
+    let (shell, _) = last_shell(&log);
+    assert!(!log.iter().any(|r| matches!(r, Req::FocusShell(_))), "{log:?}");
+    wait_past(&mut h, KeyHold::FIRST_FRAME);
+    let log = h.update();
+    assert!(log.contains(&Req::ShellDestroyed(shell)), "{log:?}");
+    assert!(!log.iter().any(|r| matches!(r, Req::FocusShell(_))), "{log:?}");
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+/// An overview whose overlay never draws (a rotated fractional output
+/// on lavapipe) does not take the keyboard and leaves after its bound: the
+/// windows come back and its surfaces go.
+#[test]
+fn an_overview_that_does_not_draw_leaves() {
+    use metator::chrome::hold::KeyHold;
+    let (mut h, stage) = Harness::with_stage();
+    h.add_window("w1");
+    h.update();
+    h.resize("w1", 944, 1020);
+    h.update();
+    stage.make_blank();
+    h.press(0xff09, 64); // Super+Tab
+    let log = h.update();
+    let shells: Vec<u32> = log
+        .iter()
+        .filter_map(|r| match r {
+            Req::ShellSurface(n, _) => Some(*n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shells.len(), 2, "{log:?}");
+    assert!(!log.iter().any(|r| matches!(r, Req::FocusShell(_))), "{log:?}");
+    wait_past(&mut h, KeyHold::FIRST_FRAME);
+    let log = h.update();
+    let log2 = h.update();
+    let both: Vec<Req> = log.into_iter().chain(log2).collect();
+    assert!(both.contains(&Req::Scale(s("w1"), 1.0)), "{both:?}");
+    for n in shells {
+        assert!(both.contains(&Req::ShellDestroyed(n)), "{both:?}");
+    }
+    assert!(!both.iter().any(|r| matches!(r, Req::FocusShell(_))), "{both:?}");
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+/// A switcher given the keyboard that the keyboard never reaches closes
+/// within its bound, and the focused window gets the keyboard back.
+#[test]
+fn a_switcher_without_the_keyboard_closes() {
+    use metator::chrome::hold::KeyHold;
+    let (mut h, _) = Harness::with_stage_keyboard();
+    for w in ["w1", "w2"] {
+        h.add_window(w);
+    }
+    h.update();
+    for w in ["w1", "w2"] {
+        h.resize(w, 600, 500);
+    }
+    h.update();
+    h.press(0xff09, 8);
+    let log = h.update();
+    let (shell, _) = last_shell(&log);
+    assert!(log.contains(&Req::FocusShell(shell)), "{log:?}");
+    wait_past(&mut h, KeyHold::ENTER);
+    let log = h.update();
+    assert!(log.contains(&Req::ShellDestroyed(shell)), "{log:?}");
+    let log2 = h.update();
+    assert!(
+        log.iter().chain(&log2).any(|r| matches!(r, Req::Focus(_))),
+        "the window gets the keyboard back: {log:?} {log2:?}"
+    );
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+/// Closing does not wait for the key release: Alt let go before the
+/// switcher had the keyboard is read from the modifiers that come with
+/// the keyboard's `enter`, and the switch happens.
+#[test]
+fn a_switcher_that_gets_the_keyboard_after_alt_was_let_go_switches() {
+    let (mut h, _) = Harness::with_stage_keyboard();
+    for w in ["w1", "w2"] {
+        h.add_window(w);
+    }
+    h.update();
+    for w in ["w1", "w2"] {
+        h.resize(w, 600, 500);
+    }
+    h.update();
+    h.press(0xff09, 8);
+    let log = h.update();
+    let (shell, surface) = last_shell(&log);
+    assert!(log.contains(&Req::FocusShell(shell)), "{log:?}");
+    // Alt is up already.
+    h.fake.keyboard_enter(surface, 0);
+    h.settle_stage();
+    let log = h.update();
+    assert!(log.contains(&Req::ShellDestroyed(shell)), "{log:?}");
+    let log2 = h.update();
+    assert!(
+        log.iter().chain(&log2).any(|r| *r == Req::Focus(s("w1"))),
+        "the window before the focused one: {log:?} {log2:?}"
+    );
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+/// The switcher and the overview stay while they hold the keyboard, and
+/// go when it leaves them; a leave of a surface that closed already does
+/// not close the one open now.
+#[test]
+fn the_switcher_and_the_overview_go_when_the_keyboard_leaves_them() {
+    use metator::chrome::hold::KeyHold;
+    let (mut h, _) = Harness::with_stage_keyboard();
+    for w in ["w1", "w2"] {
+        h.add_window(w);
+    }
+    h.update();
+    for w in ["w1", "w2"] {
+        h.resize(w, 600, 500);
+    }
+    h.update();
+    h.press(0xff09, 8);
+    let log = h.update();
+    let (shell, surface) = last_shell(&log);
+    h.fake.keyboard_enter(surface, 8); // Alt still held
+    std::thread::sleep(KeyHold::ENTER + Duration::from_millis(100));
+    let log = h.update();
+    assert!(
+        !log.contains(&Req::ShellDestroyed(shell)),
+        "it holds the keyboard: {log:?}"
+    );
+    h.fake.keyboard_leave(surface);
+    h.settle_stage();
+    let log = h.update();
+    assert!(log.contains(&Req::ShellDestroyed(shell)), "{log:?}");
+
+    // The overview: open, holding the keyboard, then it leaves.
+    h.press(0xff09, 64);
+    let log = h.update();
+    let (overlay, over_surface) = last_shell(&log);
+    assert!(log.contains(&Req::FocusShell(overlay)), "{log:?}");
+    // The switcher's old surface's leave, late: nothing happens.
+    h.fake.keyboard_leave(surface);
+    h.fake.keyboard_enter(over_surface, 64);
+    std::thread::sleep(KeyHold::ENTER + Duration::from_millis(100));
+    let log = h.update();
+    assert!(!log.contains(&Req::ShellDestroyed(overlay)), "{log:?}");
+    h.fake.keyboard_leave(over_surface);
+    h.settle_stage();
+    let log = h.update();
+    let log2 = h.update();
+    assert!(
+        log.iter().chain(&log2).any(|r| *r == Req::ShellDestroyed(overlay)),
+        "{log:?} {log2:?}"
+    );
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }

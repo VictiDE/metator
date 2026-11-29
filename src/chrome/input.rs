@@ -117,6 +117,12 @@ impl Input {
         self.seat.clone()
     }
 
+    /// Whether metator has a keyboard: one that says when it enters
+    /// metator's surfaces.
+    pub fn has_keyboard(&self) -> bool {
+        self.keyboard.is_some()
+    }
+
     pub fn press_serial(&self) -> u32 {
         self.press_serial
     }
@@ -434,13 +440,14 @@ impl Dispatch<WlKeyboard, ()> for Wm {
             wl_keyboard::Event::Enter { surface, .. } => {
                 let owner = wm.owner_of(&surface);
                 wm.chrome.input.keyboard_on = owner;
+                wm.chrome_keyboard_entered(owner);
                 if let Some((scene, sheet)) = owner.and_then(|o| wm.scene_of(o))
                     && let Some(stage) = wm.stage_mut()
                 {
                     stage.keyboard_focus(scene, sheet, true);
                 }
             }
-            wl_keyboard::Event::Leave { .. } => {
+            wl_keyboard::Event::Leave { surface, .. } => {
                 let owner = wm.chrome.input.keyboard_on.take();
                 if let Some((scene, sheet)) = owner.and_then(|o| wm.scene_of(o))
                     && let Some(stage) = wm.stage_mut()
@@ -448,9 +455,13 @@ impl Dispatch<WlKeyboard, ()> for Wm {
                     stage.keyboard_focus(scene, sheet, false);
                 }
                 // Without the keyboard the switcher would never see its
-                // modifiers released: it closes, choosing nothing.
-                if owner == Some(Owner::Switcher) {
-                    wm.chrome_switcher_lost_keyboard();
+                // modifiers released: it closes, choosing nothing; the
+                // overview leaves. Only for the surface open now: the leave
+                // of one that closed may come after a new one opened.
+                match wm.owner_of(&surface) {
+                    Some(Owner::Switcher) => wm.chrome_switcher_lost_keyboard(),
+                    Some(Owner::Overview) => wm.chrome_overview_lost_keyboard(),
+                    _ => {}
                 }
             }
             wl_keyboard::Event::Keymap { format, fd, size } => {

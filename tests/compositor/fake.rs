@@ -20,7 +20,9 @@ use limen_protocols::window_management::server::{
 };
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use wayland_server::protocol::wl_compositor::{self, WlCompositor};
+use wayland_server::protocol::wl_keyboard::{self, WlKeyboard};
 use wayland_server::protocol::wl_output::{self, WlOutput};
+use wayland_server::protocol::wl_seat::{self, WlSeat};
 use wayland_server::protocol::wl_surface::{self, WlSurface};
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 
@@ -258,11 +260,41 @@ pub struct Fake {
     pub syncs: BTreeSet<u32>,
     /// Shell surfaces made so far.
     pub shells: u32,
+    /// Every `wl_surface` metator made, by protocol id.
+    pub surfaces: HashMap<u32, WlSurface>,
+    /// The keyboards metator got from a `wl_seat` (when the test offers one).
+    pub keyboards: Vec<WlKeyboard>,
+    serial: u32,
 }
 
 impl Fake {
     fn record(&mut self, req: Req) {
         self.log.push(req);
+    }
+
+    fn next_serial(&mut self) -> u32 {
+        self.serial += 1;
+        self.serial
+    }
+
+    /// The keyboard enters one of metator's surfaces, with these modifiers
+    /// held (as a compositor sends them with `enter`).
+    pub fn keyboard_enter(&mut self, surface: u32, mods_depressed: u32) {
+        let surface = self.surfaces[&surface].clone();
+        let serial = self.next_serial();
+        for k in &self.keyboards {
+            k.enter(serial, &surface, Vec::new());
+            k.modifiers(serial, mods_depressed, 0, 0, 0);
+        }
+    }
+
+    /// The keyboard leaves one of metator's surfaces.
+    pub fn keyboard_leave(&mut self, surface: u32) {
+        let surface = self.surfaces[&surface].clone();
+        let serial = self.next_serial();
+        for k in &self.keyboards {
+            k.leave(serial, &surface);
+        }
     }
 
     fn sequence_error(&mut self, what: &str) {
@@ -1015,7 +1047,7 @@ impl GlobalDispatch<WlCompositor, ()> for Fake {
 
 impl Dispatch<WlCompositor, ()> for Fake {
     fn request(
-        _: &mut Self,
+        state: &mut Self,
         _: &Client,
         _: &WlCompositor,
         request: wl_compositor::Request,
@@ -1024,7 +1056,8 @@ impl Dispatch<WlCompositor, ()> for Fake {
         init: &mut DataInit<'_, Self>,
     ) {
         if let wl_compositor::Request::CreateSurface { id } = request {
-            init.init(id, ());
+            let surface = init.init(id, ());
+            state.surfaces.insert(surface.id().protocol_id(), surface);
         }
     }
 }
@@ -1055,5 +1088,43 @@ impl Dispatch<WlSurface, ()> for Fake {
             }
             _ => {}
         }
+    }
+}
+
+/// A `wl_seat` with a keyboard, for the keyboard on metator's own surfaces.
+impl GlobalDispatch<WlSeat, ()> for Fake {
+    fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, resource: New<WlSeat>, _: &(), init: &mut DataInit<'_, Self>) {
+        let seat = init.init(resource, ());
+        seat.capabilities(wl_seat::Capability::Keyboard);
+    }
+}
+
+impl Dispatch<WlSeat, ()> for Fake {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &WlSeat,
+        request: wl_seat::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        if let wl_seat::Request::GetKeyboard { id } = request {
+            let keyboard = init.init(id, ());
+            state.keyboards.push(keyboard);
+        }
+    }
+}
+
+impl Dispatch<WlKeyboard, ()> for Fake {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WlKeyboard,
+        _: wl_keyboard::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
     }
 }
