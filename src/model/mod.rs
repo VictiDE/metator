@@ -1315,21 +1315,20 @@ impl Model {
             // over: its free geometry is the one its tag kept.
         } else if window.centre_on_commit {
             window.centre_on_commit = false;
+            let size = window.growth.follow(id, size, area);
             self.centre(id, size);
         } else if free
             && !window.maximized
             && !window.fullscreen
             && let Some(rect) = &mut window.free
         {
-            // Free windows take the size they chose; tiled ones keep their
-            // slot. Not without end: a client that grows every size it is
-            // told keeps the one it was told (`Growth`). A drag asks for
-            // its own sizes.
+            // Free windows take the size they chose, at most their output's
+            // usable area (`Growth`); tiled ones keep their slot. A drag
+            // asks for its own sizes.
             let size = if resizing {
-                window.growth = window::Growth::default();
                 size
             } else {
-                window.growth.follow(id, rect.size(), size, area)
+                window.growth.follow(id, size, area)
             };
             rect.w = size.w;
             rect.h = size.h;
@@ -2406,6 +2405,9 @@ impl Model {
         } else if self.focus == Some(id) {
             // Shown, maybe on another output: that one is focused.
             self.set_focus(id);
+        }
+        if saved.is_some() {
+            self.settle_active(id);
         }
     }
 

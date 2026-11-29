@@ -45,6 +45,9 @@ pub struct Saved {
     pub free: Option<IRect>,
     /// It has not committed a size yet and is centred when it does.
     pub centre: bool,
+    /// It has committed a size: the first one a restarted metator learns
+    /// is that one again, not a new choice of the window's.
+    pub sized: bool,
     pub maximized: bool,
     pub fullscreen: bool,
     pub on_top: bool,
@@ -84,7 +87,10 @@ impl Model {
                 shape: ws.layout.shape(),
                 floating: window.floating,
                 free: window.free.map(relative),
-                centre: window.centre_on_commit,
+                // Only one that has not committed yet: the size a restarted
+                // metator learns first is then its first commit.
+                centre: window.centre_on_commit && window.size.is_none(),
+                sized: window.size.is_some(),
                 maximized: window.maximized,
                 fullscreen: window.fullscreen,
                 on_top: window.on_top,
@@ -166,10 +172,39 @@ impl Model {
             self.restored_seen.insert(id, seen);
         }
         self.restored_full.insert(id);
-        if saved.free.is_some() {
+        if saved.free.is_some() && saved.sized {
             self.restored_unsized.insert(id);
         }
         self.settle_restored(ws_id, saved.scroll);
+    }
+
+    /// After a restored window's focus was decided: its workspace's layout
+    /// gets back the active window its tag said, unless the focus is on a
+    /// tiled window there (which is the active one then, as before).
+    pub(super) fn settle_active(&mut self, id: WindowId) {
+        let Some(ws_id) = self.windows.get(&id).map(|w| w.workspace) else {
+            return;
+        };
+        let focus = self.focus;
+        let tiles = &self.restored_tiles;
+        let Some(ws) = (match self.locate(ws_id) {
+            Some(Place::Output(o, w)) => self.outputs[o].workspaces.get_mut(w),
+            Some(Place::Homeless(w)) => self.homeless.get_mut(w),
+            None => None,
+        }) else {
+            return;
+        };
+        if focus.is_some_and(|f| ws.layout.contains(f)) {
+            return;
+        }
+        let active = ws
+            .windows
+            .iter()
+            .copied()
+            .find(|w| tiles.get(w).is_some_and(|p| p.active) && ws.layout.contains(*w));
+        if let Some(active) = active {
+            ws.layout.set_active(active);
+        }
     }
 
     /// Puts a workspace's restored windows back in their places in its

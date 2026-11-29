@@ -263,6 +263,9 @@ pub fn write_tag(tag: &crate::model::Tag) -> String {
         if s.centre {
             out.push_str(" centre");
         }
+        if s.sized {
+            out.push_str(" sized");
+        }
         if let Some((zone, restore)) = s.snapped {
             let _ = write!(out, " snap={}:{}", zone.name(), rect(restore));
         }
@@ -343,6 +346,7 @@ pub fn read_tag(tag: &str) -> Option<crate::model::Tag> {
             "lay" => saved.layout = Some(value.to_owned()),
             "shape" => saved.shape = Some(value.to_owned()),
             "centre" => saved.centre = true,
+            "sized" => saved.sized = true,
             "col" => {
                 let (c, r) = value.split_once(',')?;
                 let t = tile.get_or_insert_with(Default::default);

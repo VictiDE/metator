@@ -538,7 +538,7 @@ fn a_dialog_is_centred_over_its_parent_as_drawn() {
 }
 
 /// A dialog centred at its first commit keeps the size it committed, as at
-/// every later commit.
+/// every later commit: at most its output's usable area (480 high here).
 #[test]
 fn a_dialog_keeps_the_size_it_commits() {
     let mut model = model(Mode::Tiling);
@@ -555,7 +555,7 @@ fn a_dialog_keeps_the_size_it_commits() {
     let once = model.window(w(2)).unwrap().free;
     commit(&mut model, 2, 100, 481);
     assert_eq!(model.window(w(2)).unwrap().free, once);
-    assert_eq!(once.unwrap().size(), Size::new(100, 481));
+    assert_eq!(once.unwrap().size(), Size::new(100, 480));
 }
 
 // Layout switches ----------------------------------------------------------

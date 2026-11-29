@@ -230,11 +230,15 @@ impl View {
         for (id, w) in &self.windows {
             let a = after.windows.get(id);
             // A minimized window's slot is the one it had: it comes back
-            // next to the active window, wherever that is then.
+            // next to the active window, wherever that is then. With no
+            // focus before, the restarted metator focuses what the first
+            // output shows (limen tells it the focused window, not the
+            // focused output), which may scroll a strip there: tiled
+            // windows' places are not compared then.
             let same = |a: &WindowView| {
                 let mut a = *a;
                 let mut b = *w;
-                if b.6 {
+                if b.6 || (no_focus && b.2) {
                     a.0 = None;
                     b.0 = None;
                 }
