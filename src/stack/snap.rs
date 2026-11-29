@@ -183,8 +183,10 @@ pub fn magnet_move(rect: IRect, area: IRect, others: &[IRect], distance: i32) ->
     }
     let mut out = rect;
     // Across: the left or the right edge, whichever is nearer something.
-    let xs = |edge: i32| {
-        let mut t = vec![area.x, area.right()];
+    // An edge sticks to the same edge of the area (the left one to the
+    // left), never to the far one, which would put the window off it.
+    let xs = |edge: i32, area_edge: i32| {
+        let mut t = vec![area_edge];
         for o in others {
             if beside(rect.y, rect.bottom(), o.y, o.bottom(), distance) {
                 t.extend([o.x, o.right()]);
@@ -192,15 +194,15 @@ pub fn magnet_move(rect: IRect, area: IRect, others: &[IRect], distance: i32) ->
         }
         nearest(edge, t, distance)
     };
-    let dx = [xs(rect.x), xs(rect.right())]
+    let dx = [xs(rect.x, area.x), xs(rect.right(), area.right())]
         .into_iter()
         .flatten()
         .min_by_key(|d| d.abs());
     if let Some(dx) = dx {
         out.x += dx;
     }
-    let ys = |edge: i32| {
-        let mut t = vec![area.y, area.bottom()];
+    let ys = |edge: i32, area_edge: i32| {
+        let mut t = vec![area_edge];
         for o in others {
             if beside(rect.x, rect.right(), o.x, o.right(), distance) {
                 t.extend([o.y, o.bottom()]);
@@ -208,7 +210,7 @@ pub fn magnet_move(rect: IRect, area: IRect, others: &[IRect], distance: i32) ->
         }
         nearest(edge, t, distance)
     };
-    let dy = [ys(rect.y), ys(rect.bottom())]
+    let dy = [ys(rect.y, area.y), ys(rect.bottom(), area.bottom())]
         .into_iter()
         .flatten()
         .min_by_key(|d| d.abs());
@@ -225,43 +227,38 @@ pub fn magnet_resize(rect: IRect, edges: Edges, area: IRect, others: &[IRect], d
     if distance <= 0 {
         return rect;
     }
-    let xs: Vec<i32> = [area.x, area.right()]
-        .into_iter()
-        .chain(
-            others
-                .iter()
-                .filter(|o| beside(rect.y, rect.bottom(), o.y, o.bottom(), distance))
-                .flat_map(|o| [o.x, o.right()]),
-        )
+    // The other windows' edges, and the area's edge on the same side (the
+    // far one would fold the window up against it).
+    let xs: Vec<i32> = others
+        .iter()
+        .filter(|o| beside(rect.y, rect.bottom(), o.y, o.bottom(), distance))
+        .flat_map(|o| [o.x, o.right()])
         .collect();
-    let ys: Vec<i32> = [area.y, area.bottom()]
-        .into_iter()
-        .chain(
-            others
-                .iter()
-                .filter(|o| beside(rect.x, rect.right(), o.x, o.right(), distance))
-                .flat_map(|o| [o.y, o.bottom()]),
-        )
+    let ys: Vec<i32> = others
+        .iter()
+        .filter(|o| beside(rect.x, rect.right(), o.x, o.right(), distance))
+        .flat_map(|o| [o.y, o.bottom()])
         .collect();
+    let with = |list: &[i32], edge: i32| list.iter().copied().chain([edge]).collect::<Vec<i32>>();
     let mut out = rect;
     if edges.right
-        && let Some(d) = nearest(rect.right(), xs.iter().copied(), distance)
+        && let Some(d) = nearest(rect.right(), with(&xs, area.right()), distance)
     {
         out.w += d;
     }
     if edges.left
-        && let Some(d) = nearest(rect.x, xs.iter().copied(), distance)
+        && let Some(d) = nearest(rect.x, with(&xs, area.x), distance)
     {
         out.x += d;
         out.w -= d;
     }
     if edges.bottom
-        && let Some(d) = nearest(rect.bottom(), ys.iter().copied(), distance)
+        && let Some(d) = nearest(rect.bottom(), with(&ys, area.bottom()), distance)
     {
         out.h += d;
     }
     if edges.top
-        && let Some(d) = nearest(rect.y, ys.iter().copied(), distance)
+        && let Some(d) = nearest(rect.y, with(&ys, area.y), distance)
     {
         out.y += d;
         out.h -= d;

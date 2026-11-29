@@ -352,3 +352,13 @@ fn a_magnetic_resize_keeps_the_minimum_size() {
     });
     assert!(model.grab().unwrap().size.w >= 32, "{:?}", model.grab().unwrap().size);
 }
+
+/// (nor its left edge to the right): that moved it off the screen.
+#[test]
+fn magnetic_edges_keep_a_window_on_the_area() {
+    let area = IRect::new(0, 0, 640, 480);
+    let moved = snap::magnet_move(IRect::new(100, 470, 100, 460), area, &[], 12);
+    assert!(moved.intersects(area), "{moved:?}");
+    let moved = snap::magnet_move(IRect::new(632, 100, 300, 100), area, &[], 12);
+    assert!(moved.intersects(area), "{moved:?}");
+}
