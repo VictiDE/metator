@@ -65,13 +65,25 @@ fn eval_is_off_unless_the_settings_turn_it_on() {
     assert!(e.contains("eval is off"), "{e}");
 }
 
+/// The memory cap, alone: the time budgets are lifted for this test (a
+/// minute a call, a minute a load), so that only the cap can stop these
+/// scripts. With the default 100 ms a loaded machine (a load average of 40)
+/// cut the call by time before it had allocated its 8 MB, and the test saw
+/// "budget" where it wanted "memory". The steps budget stays: a cap that did
+/// not work would end in a steps cut, not in a hang.
+fn memory_only(memory: usize) -> Settings {
+    Settings {
+        memory,
+        budget: Duration::from_secs(60),
+        load_budget: Duration::from_secs(60),
+        ..settings()
+    }
+}
+
 #[test]
 fn a_script_that_takes_too_much_memory_fails_alone() {
     let s = Scripts::from_texts(
-        Settings {
-            memory: 8 << 20,
-            ..settings()
-        },
+        memory_only(8 << 20),
         &[
             (
                 "hog",
@@ -86,21 +98,18 @@ fn a_script_that_takes_too_much_memory_fails_alone() {
     assert!(list[0]["why"].as_str().unwrap().contains("memory"), "{list}");
     assert_eq!(list[1]["status"], "running");
     assert!(s.layouts().iter().any(|(n, _)| *n == "fine-row"));
-    // A call that runs out is an error of that call; the VM goes on.
-    let s = Scripts::from_texts(
-        Settings {
-            memory: 8 << 20,
-            ..settings()
-        },
-        &[],
-    );
-    let e = eval(
-        &s,
+    // A call that runs out is an error of that call; the VM goes on: with
+    // many small strings, and with a few large ones (a handful of steps,
+    // so no budget but the cap is anywhere near).
+    let s = Scripts::from_texts(memory_only(8 << 20), &[]);
+    for hog in [
         "local t = {} for i = 1, 1e7 do t[i] = string.rep('y', 100) .. i end",
-    )
-    .unwrap_err();
-    assert!(e.contains("memory"), "{e}");
-    assert_eq!(eval(&s, "return 1 + 1"), Ok(json!(2)));
+        "local t = {} for i = 1, 64 do t[i] = string.rep('z', 1048576) .. i end",
+    ] {
+        let e = eval(&s, hog).unwrap_err();
+        assert!(e.contains("memory"), "{hog}: {e}");
+        assert_eq!(eval(&s, "return 1 + 1"), Ok(json!(2)));
+    }
 }
 
 const SPIN: &str = "metator.layout('spin', {
