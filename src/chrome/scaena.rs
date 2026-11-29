@@ -526,14 +526,20 @@ impl Stage for ScaenaStage {
             // Still starting: its thread lets go of it once it has, and
             // has not touched the surfaces yet.
             None => then(),
-            Some(r) => spawn("metator-scene", move || {
-                if hang {
-                    tracing::warn!("{TEST_BREAK_VAR}: this scene hangs as it stops");
-                    std::thread::sleep(HANG);
-                }
-                let_go(r, "");
-                then();
-            }),
+            Some(r) => {
+                let waker = self.wake.1.clone();
+                spawn("metator-scene", move || {
+                    if hang {
+                        tracing::warn!("{TEST_BREAK_VAR}: this scene hangs as it stops");
+                        std::thread::sleep(HANG);
+                    }
+                    let_go(r, "");
+                    then();
+                    // What `then` asked of the connection is sent when the
+                    // main loop flushes: wake it.
+                    let _ = (&*waker).write(&[1]);
+                })
+            }
         }
     }
 
