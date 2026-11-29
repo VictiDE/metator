@@ -72,17 +72,25 @@ pub enum Own {
     ToggleOnTop,
     /// `toggle-on-all-workspaces`.
     ToggleSticky,
+    /// `move-workspace-to-output-left`, `-right`.
+    MoveWorkspaceToOutput(Horizontal),
+    /// `focus-workspace-previous`: back and forth.
+    FocusWorkspacePrevious,
+    /// `focus-workspace NAME`: a named workspace, wherever it is.
+    FocusWorkspaceNamed(String),
 }
 
 pub fn dispatch(action: &WmAction) -> Dispatch {
     match action {
         WmAction::Config(action) => dispatch_config(action),
+        WmAction::Own(Own::FocusWorkspaceNamed(name)) => Dispatch::Named(name.clone()),
         WmAction::Own(action) => Dispatch::Model(own_command(action)),
     }
 }
 
 fn own_command(action: &Own) -> Command {
     match action {
+        Own::FocusWorkspaceNamed(_) => unreachable!("dispatched by name"),
         Own::CycleLayout(forward) => Command::CycleLayout(*forward),
         Own::SetLayout(kind) => Command::SetLayout(*kind),
         Own::Swap(direction) => Command::Layout(Message::Swap(*direction)),
@@ -96,6 +104,8 @@ fn own_command(action: &Own) -> Command {
         Own::Snap(direction) => Command::Snap(*direction),
         Own::ToggleOnTop => Command::ToggleOnTop,
         Own::ToggleSticky => Command::ToggleSticky,
+        Own::MoveWorkspaceToOutput(side) => Command::MoveWorkspaceToOutput(*side),
+        Own::FocusWorkspacePrevious => Command::FocusWorkspacePrevious,
     }
 }
 
@@ -108,6 +118,8 @@ pub enum Dispatch {
     Spawn(Vec<String>),
     /// One of what metator draws: the switcher, the overview.
     Chrome(crate::chrome::settings::ChromeAction),
+    /// Show the workspace with this name.
+    Named(String),
 }
 
 fn dispatch_config(action: &Action) -> Dispatch {
@@ -209,6 +221,15 @@ pub const OWN_ACTIONS: &[(&str, Own)] = &[
     ("snap-down", Own::Snap(Direction::Down)),
     ("toggle-always-on-top", Own::ToggleOnTop),
     ("toggle-on-all-workspaces", Own::ToggleSticky),
+    (
+        "move-workspace-to-output-left",
+        Own::MoveWorkspaceToOutput(Horizontal::Left),
+    ),
+    (
+        "move-workspace-to-output-right",
+        Own::MoveWorkspaceToOutput(Horizontal::Right),
+    ),
+    ("focus-workspace-previous", Own::FocusWorkspacePrevious),
 ];
 
 /// Every action name the IPC accepts: all the actions victi-config can bind
@@ -223,8 +244,10 @@ pub fn names() -> Vec<&'static str> {
 
 /// The name of one of metator's own actions (without its arguments).
 pub fn own_name(action: &Own) -> Option<&'static str> {
-    if let Own::SetLayout(_) = action {
-        return Some("set-layout");
+    match action {
+        Own::SetLayout(_) => return Some("set-layout"),
+        Own::FocusWorkspaceNamed(_) => return Some("focus-workspace"),
+        _ => {}
     }
     OWN_ACTIONS.iter().find(|(_, a)| a == action).map(|(n, _)| *n)
 }
@@ -253,7 +276,10 @@ pub fn parse(name: &str, args: &[String]) -> Result<WmAction, String> {
         "focus-workspace" => match args {
             [n] => match n.parse::<u32>() {
                 Ok(workspace) if workspace >= 1 => Ok(Action::FocusWorkspace { workspace }.into()),
-                _ => Err(format!("focus-workspace wants a number from 1, got \"{n}\"")),
+                Ok(_) => Err(format!("focus-workspace wants a number from 1, got \"{n}\"")),
+                // Not a number: a named workspace.
+                Err(_) if !n.is_empty() => Ok(Own::FocusWorkspaceNamed(n.clone()).into()),
+                Err(_) => Err("focus-workspace wants a number from 1 or a workspace's name".into()),
             },
             _ => Err("action \"focus-workspace\" needs one number: focus-workspace N".into()),
         },

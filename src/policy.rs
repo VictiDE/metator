@@ -21,7 +21,8 @@ use victi_config::{Chord, MetatorConfig, Modifiers};
 
 use crate::bindings::actions::Own;
 use crate::geom::{Point, Size};
-use crate::layout::{Centre, Direction, Kind, Orientation};
+use crate::layout::{Centre, Direction, Horizontal, Kind, Orientation};
+use crate::model::NamedWorkspace;
 use crate::model::{Activation, FocusPolicy, PointerAction, Vertical};
 use crate::rules::{Pattern, Position, Rule};
 use crate::stack::snap::SnapSettings;
@@ -94,6 +95,8 @@ pub struct Seam {
     /// `[stacking] state_file`: where they are kept between runs (none:
     /// only in memory). `METATOR_STATE_FILE` names one too.
     pub state_file: Option<std::path::PathBuf>,
+    /// `[[workspaces]]`: named workspaces, which stay when empty.
+    pub workspaces: Vec<NamedWorkspace>,
 }
 
 impl Default for Seam {
@@ -128,7 +131,11 @@ impl Default for Seam {
                 ("Super+Alt+Down", Own::Snap(Direction::Down)),
                 ("Super+Shift+T", Own::ToggleOnTop),
                 ("Super+Shift+A", Own::ToggleSticky),
+                ("Super+Alt+Shift+Left", Own::MoveWorkspaceToOutput(Horizontal::Left)),
+                ("Super+Alt+Shift+Right", Own::MoveWorkspaceToOutput(Horizontal::Right)),
+                ("Super+grave", Own::FocusWorkspacePrevious),
             ],
+            workspaces: Vec::new(),
             snap: SnapSettings::default(),
             remember_geometry: true,
             state_file: None,
@@ -136,13 +143,19 @@ impl Default for Seam {
     }
 }
 
+impl Seam {
+    /// The chords of metator's own actions.
+    pub fn chords(&self) -> Vec<(Chord, Own)> {
+        self.own_bindings
+            .iter()
+            .map(|(chord, action)| (chord.parse().expect("built-in chord is valid"), action.clone()))
+            .collect()
+    }
+}
+
 /// The built-in chords of metator's own actions.
 pub fn own_bindings() -> Vec<(Chord, Own)> {
-    Seam::default()
-        .own_bindings
-        .into_iter()
-        .map(|(chord, action)| (chord.parse().expect("built-in chord is valid"), action))
-        .collect()
+    Seam::default().chords()
 }
 
 /// Everything metator takes from settings beyond layout and key bindings.

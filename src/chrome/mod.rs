@@ -49,6 +49,7 @@ pub mod settings;
 pub mod sizes;
 pub mod stage;
 pub mod switcher;
+pub mod text;
 
 mod bindings;
 mod input;
@@ -313,6 +314,12 @@ pub struct Can {
     pub tabs: bool,
     /// The drop hint draws a whole area lighter (`hint.area`).
     pub hint_area: bool,
+    /// The overview shows what is typed (`ov.filter`), the workspace a
+    /// dragged window would go to (`ws.drop`) and workspaces' names
+    /// (`ws.N.name`).
+    pub overview_filter: bool,
+    pub overview_drop: bool,
+    pub overview_names: bool,
 }
 
 impl Can {
@@ -320,6 +327,9 @@ impl Can {
         Can {
             tabs: stage.declares(Kind::Frame, "frame.tabs"),
             hint_area: stage.declares(Kind::Hint, "hint.area"),
+            overview_filter: stage.declares(Kind::Overview, "ov.filter"),
+            overview_drop: stage.declares(Kind::Overview, "ws.drop"),
+            overview_names: stage.declares(Kind::Overview, "ws.0.name"),
         }
     }
 }
@@ -1150,6 +1160,13 @@ impl Wm {
         self.chrome.decided = decided;
         if self.chrome.overview.open {
             self.lay_out_overview(&mut targets);
+            // A window dragged in the overview is drawn above the others.
+            if let Some(drag) = self.chrome.overview.drag.filter(|d| d.moving)
+                && let Some(i) = targets.stack.iter().position(|&w| w == drag.window)
+            {
+                let w = targets.stack.remove(i);
+                targets.stack.push(w);
+            }
             // The overview takes the whole output: the bar (top layer) is
             // hidden while it is open, as for a fullscreen window.
             // Notifications (overlay) stay above it.
@@ -2333,11 +2350,20 @@ impl Wm {
                 .copied()
                 .collect::<Vec<_>>(),
         );
+        let filter = &self.chrome.overview.filter;
         let items: Vec<overview::Item> = order
             .into_iter()
             .filter(|id| ws.windows.contains(id))
             .filter_map(|id| {
                 let w = self.model.window(id)?;
+                // Typed: only the windows whose title or app id has it.
+                if !overview::matches(
+                    filter,
+                    w.info.title.as_deref().unwrap_or(""),
+                    w.info.app_id.as_deref().unwrap_or(""),
+                ) {
+                    return None;
+                }
                 let size = self
                     .model
                     .shown_rect(id)
@@ -2374,8 +2400,15 @@ impl Wm {
             match self.chrome.overview.grid.cells.iter().find(|c| c.window == id) {
                 Some(cell) => {
                     let insets = self.chrome.decided.get(&id).map_or(Insets::NONE, |d| d.insets);
-                    let x = f64::from(cell.rect.x) + f64::from(insets.left) * cell.scale;
-                    let y = f64::from(cell.rect.y) + f64::from(insets.top) * cell.scale;
+                    // A window being dragged follows the pointer.
+                    let (dx, dy) = self
+                        .chrome
+                        .overview
+                        .drag
+                        .filter(|d| d.window == id)
+                        .map_or((0.0, 0.0), |d| d.offset());
+                    let x = f64::from(cell.rect.x) + f64::from(insets.left) * cell.scale + dx;
+                    let y = f64::from(cell.rect.y) + f64::from(insets.top) * cell.scale + dy;
                     if let Some(rect) = &mut target.rect {
                         rect.x = x.round() as i32;
                         rect.y = y.round() as i32;
@@ -2444,6 +2477,24 @@ impl Wm {
         let active = output.map_or(0, |o| o.active);
         v.push(Value::fact("ws.count", o.grid.strip.len()));
         v.push(Value::fact("ws.active", active));
+        if self.chrome.can.overview_filter {
+            v.push(Value::text("ov.filter", o.filter.clone()));
+            v.push(Value::fact("ov.filtering", !o.filter.is_empty()));
+        }
+        if self.chrome.can.overview_drop {
+            let over = o.drag.and_then(|d| d.over).map_or(-1, |k| k as i64);
+            v.push(Value::fact("ws.drop", over));
+        }
+        if self.chrome.can.overview_names {
+            for k in 0..overview::MAX_WORKSPACES {
+                let name = output
+                    .and_then(|o| o.workspaces.get(k))
+                    .and_then(|w| w.name.clone())
+                    .unwrap_or_default();
+                v.push(Value::fact(format!("ws.{k}.named"), !name.is_empty()));
+                v.push(Value::text(format!("ws.{k}.name"), name));
+            }
+        }
         for (k, r) in o.grid.strip.iter().enumerate() {
             let windows = output.and_then(|o| o.workspaces.get(k)).map_or(0, |w| w.windows.len());
             v.push(Value::fact(format!("ws.{k}.x"), r.x - origin.x));
@@ -2607,6 +2658,17 @@ impl Wm {
             overview::Outcome::Workspace(k) => {
                 self.pending
                     .push(Pending::Input(Input::Command(Command::FocusWorkspace(k + 1))));
+                self.manager.update_dirty();
+            }
+            overview::Outcome::MoveTo(window, workspace) => {
+                self.pending.push(Pending::Input(Input::Command(Command::MoveWindowTo {
+                    window,
+                    workspace,
+                })));
+                self.manager.update_dirty();
+            }
+            overview::Outcome::Close(window) => {
+                self.chrome.closes.push(window);
                 self.manager.update_dirty();
             }
         }

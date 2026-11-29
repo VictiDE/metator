@@ -39,6 +39,8 @@ pub struct Workspace {
     pub(crate) hidden: Vec<WindowId>,
     /// Tiled windows the layout draws above the others, bottom to top.
     pub(crate) raised: Vec<WindowId>,
+    /// A workspace named in the settings: it stays when empty.
+    pub name: Option<String>,
 }
 
 impl Workspace {
@@ -55,6 +57,7 @@ impl Workspace {
             layout,
             hidden: Vec::new(),
             raised: Vec::new(),
+            name: None,
         }
     }
 
@@ -83,6 +86,11 @@ impl Workspace {
         self.windows.is_empty()
     }
 
+    /// Empty and not named: such a workspace goes away once it is left.
+    pub fn is_disposable(&self) -> bool {
+        self.windows.is_empty() && self.name.is_none()
+    }
+
     /// The tiled layout of this workspace.
     pub fn layout(&self) -> &dyn Layout {
         self.layout.as_ref()
@@ -109,6 +117,10 @@ pub struct Output {
     pub workspaces: Vec<Workspace>,
     /// Index of the shown workspace.
     pub active: usize,
+    /// The workspace shown before the one shown now
+    /// (`focus-workspace-previous`), and the one shown at the last update.
+    pub previous: Option<WorkspaceId>,
+    pub(crate) last_shown: Option<WorkspaceId>,
 }
 
 impl Output {
@@ -120,6 +132,8 @@ impl Output {
             geometry: area,
             workspaces: Vec::new(),
             active: 0,
+            previous: None,
+            last_shown: None,
         }
     }
 
@@ -127,24 +141,25 @@ impl Output {
         self.workspaces.get(self.active)
     }
 
-    /// Restores the rules: no empty workspace except the shown one and one at
-    /// the end, and exactly one empty workspace at the end.
+    /// Restores the rules: no empty workspace except the shown one, named
+    /// ones and one at the end, and exactly one empty (unnamed) workspace at
+    /// the end.
     pub fn normalize(&mut self, mut make: impl FnMut() -> Workspace) {
         let active = self.workspaces.get(self.active).map(|w| w.id);
         let last = self.workspaces.len().saturating_sub(1);
         let mut index = 0;
         self.workspaces.retain(|w| {
-            let keep = !w.is_empty() || Some(w.id) == active || index == last;
+            let keep = !w.is_disposable() || Some(w.id) == active || index == last;
             index += 1;
             keep
         });
         let n = self.workspaces.len();
-        if n >= 2 && self.workspaces[n - 1].is_empty() && self.workspaces[n - 2].is_empty() {
+        if n >= 2 && self.workspaces[n - 1].is_disposable() && self.workspaces[n - 2].is_disposable() {
             // The shown workspace is empty and second to last: it serves as
             // the empty one at the end.
             self.workspaces.pop();
         }
-        if self.workspaces.last().is_none_or(|w| !w.is_empty()) {
+        if self.workspaces.last().is_none_or(|w| !w.is_disposable()) {
             self.workspaces.push(make());
         }
         self.active = active

@@ -1,0 +1,303 @@
+// The overview: metator moves and scales the live windows of the shown
+// workspace into a grid (the compositor animates them there and back) and
+// shows this scene twice around them, on two shell surfaces as big as the
+// output:
+//
+//   ov.layer backdrop   below every window: the desktop frosted and darkened
+//   ov.layer overlay    above them: labels, the selection, the workspace strip
+//
+// metator lays everything out (src/chrome/overview.rs) and takes the pointer
+// and the keys on the overlay itself (arrows, Return, Escape, 1 to 9, a click
+// on a window or a workspace); this scene draws what the facts say, in the
+// output's coordinates:
+//
+//   ov.w, ov.h                             the output's size
+//   ov.count, ov.sel, ov.hover             windows, the selected and hovered one
+//   ov.N.x/y/w/h                           window N's box on screen (frame included)
+//   ov.N.lx/ly/lw/lh, ov.N.title, ov.N.app its label
+//   ov.N.icon (text), ov.N.has_icon        its app's icon (an icon name, or a
+//   ov.N.letter (text)                     file), or the letter shown without one
+//   ov.N.urgent                            it asks for attention
+//   ws.count, ws.active                    the workspaces of the output
+//   ws.K.x/y/w/h, ws.K.windows             each one's place in the strip
+//
+// Proposed by metator's second revision (scenes-proposed/wm/overview/; metator
+// sends these only to a scene that declares them):
+//
+//   ov.filter (text), ov.filtering         what was typed: only the windows
+//                                          whose title or app id has it are
+//                                          laid out; shown in a pill below
+//   ws.drop                                the workspace a dragged window is
+//                                          over (it moves there when let go),
+//                                          -1 for none
+//   ws.K.name (text), ws.K.named           a workspace's name from the
+//                                          settings, shown instead of its number
+//
+// With reduced motion nothing slides or fades: the windows go straight to
+// the grid (metator turns their motion off for it) and this appears at once.
+
+language 0.9
+import "../../lib/tokens.scn"
+import "../../lib/materials.scn"
+
+scene Overview {
+    surface { size: 1280, 720 }
+
+    include "../../lib/theme.scn"
+
+    // ── the sizes metator reads before it starts this scene ─────
+    // (Scene::let_value, at the default font size; metator grows the
+    // label, the strip and the pills with the font, as `ui` does.)
+    let ov_margin = space_8
+    let ov_gap = space_6
+    let ov_label = 44
+    let ov_strip = 60
+    let ov_pill_w = 48
+    let ov_pill_h = 36
+
+    fact ov.layer: backdrop | overlay = overlay
+    fact ov.count = 0
+    fact ov.sel = 0
+    fact ov.hover = -1
+    fact ov.open = true
+    fact ov.w = 1280
+    fact ov.h = 720
+    repeat i in 0..24 {
+        fact ov.$i.x = 0
+        fact ov.$i.y = 0
+        fact ov.$i.w = 0
+        fact ov.$i.h = 0
+        fact ov.$i.lx = 0
+        fact ov.$i.ly = 0
+        fact ov.$i.lw = 0
+        fact ov.$i.lh = 0
+        text ov.$i.title = ""
+        text ov.$i.app = ""
+        text ov.$i.icon = ""
+        text ov.$i.letter = ""
+        fact ov.$i.has_icon = false
+        fact ov.$i.urgent = false
+        image ov.$i.picture = from ov.$i.icon, 64, 64
+    }
+    fact ws.count = 1
+    fact ws.active = 0
+    fact ws.drop = -1
+    text ov.filter = ""
+    fact ov.filtering = false
+    repeat k in 0..10 {
+        fact ws.$k.x = 0
+        fact ws.$k.y = 0
+        fact ws.$k.w = 0
+        fact ws.$k.h = 0
+        fact ws.$k.windows = 0
+        fact ws.$k.named = false
+        text ws.$k.name = ""
+    }
+
+    let back = ov.layer == backdrop
+    // The overlay is drawn over the veil, which is dark in either scheme.
+    let on_veil = #ffffff
+
+    // In, quickly; at once with reduced motion.
+    prop shown = 0 ~motion_base
+    follow shown = if(ov.open, 1, 0)
+    let shown_now = if(still, if(ov.open, 1, 0), shown)
+
+    // ── the backdrop ────────────────────────────────────────────
+    group {
+        show: back
+        opacity: shown_now
+        VeilGlass(ov.w, ov.h)
+    }
+
+    // ── the overlay ─────────────────────────────────────────────
+    // The labels come in a moment after the windows have started to move.
+    prop labels = 0 ~motion_base
+    follow labels = if(ov.open, 1, 0)
+    let labels_now = if(still, if(ov.open, 1, 0), labels)
+
+    // The selection ring glides from window to window.
+    prop rx = 0 ~motion_fast
+    prop ry = 0 ~motion_fast
+    prop rw = 0 ~motion_fast
+    prop rh = 0 ~motion_fast
+    follow rx = ov[ov.sel].x
+    follow ry = ov[ov.sel].y
+    follow rw = ov[ov.sel].w
+    follow rh = ov[ov.sel].h
+    let ring_x = if(still, ov[ov.sel].x, rx)
+    let ring_y = if(still, ov[ov.sel].y, ry)
+    let ring_w = if(still, ov[ov.sel].w, rw)
+    let ring_h = if(still, ov[ov.sel].h, rh)
+    let gap = 4
+
+    group {
+        show: not back
+        opacity: labels_now
+
+        // The selected window: an accent ring just outside its frame.
+        box {
+            from: ring_x - gap, ring_y - gap
+            size: ring_w + 2 * gap, ring_h + 2 * gap
+            corner: radius_lg + gap
+            stroke: focus_ring_width + 1
+            color: accent
+            opacity: if(ov.count > 0, 100%, 0)
+        }
+
+        let icon = round(icon_lg * ui)
+        repeat i in 0..24 {
+            let on = i < ov.count
+            let hot = ov.hover == i
+            let sel = ov.sel == i
+            // Hovered, not selected: a faint ring; asking for attention: the
+            // warning colour.
+            box {
+                from: ov[i].x - gap, ov[i].y - gap
+                size: ov[i].w + 2 * gap, ov[i].h + 2 * gap
+                corner: radius_lg + gap
+                stroke: focus_ring_width
+                color: if(ov[i].urgent, tone_warning, on_veil)
+                opacity: if(on and not sel and (hot or ov[i].urgent), if(ov[i].urgent, 100%, 45%), 0)
+            }
+            // The app's icon on the window's bottom edge, half over it (or
+            // its letter on a plate).
+            let icx = ov[i].x + ov[i].w / 2
+            let icy = ov[i].y + ov[i].h
+            ellipse {
+                at: icx, icy
+                radius: icon * 0.62
+                color: #000000
+                opacity: if(on and ov[i].has_icon, 28%, 0)
+            }
+            image ov.$i.picture {
+                at: icx - icon / 2, icy - icon / 2
+                size: icon, icon
+                opacity: if(on and ov[i].has_icon, 100%, 0)
+            }
+            box {
+                at: icx, icy
+                size: icon, icon
+                corner: radius_md
+                color: if(sel, accent, #3a3f47)
+                opacity: if(on and not ov[i].has_icon, 100%, 0)
+            }
+            text ov.$i.letter {
+                at: icx, icy
+                anchor: center
+                size: size_body
+                weight: weight_strong
+                color: if(sel, on_accent, on_veil)
+                family: font
+                opacity: if(on and not ov[i].has_icon, 100%, 0)
+            }
+            // The label under it: light text with a soft shadow, on the
+            // frosted, darkened desktop.
+            text ov.$i.title {
+                at: ov[i].lx + ov[i].lw / 2, ov[i].ly + ov[i].lh - size_small * 0.8
+                anchor: center
+                width: ov[i].lw - 2 * space_2
+                lines: 1
+                align: center
+                size: size_small
+                weight: if(sel, weight_strong, weight_medium)
+                color: on_veil
+                shadow: 0, 1, 3, 70%
+                family: font
+                opacity: if(on, if(sel, 100%, 80%), 0)
+            }
+            zone box win.$i {
+                from: ov[i].x, ov[i].y
+                size: ov[i].w, ov[i].h
+                active: on
+                role: item
+                label: ov.$i.title
+                selected: sel
+            }
+        }
+
+        // The workspace strip: one pill per workspace, the shown one lit, a
+        // dot per window (up to five).
+        repeat k in 0..10 {
+            let on = k < ws.count
+            let act = ws.active == k
+            let drop = ws.drop == k
+            group {
+                show: on
+                box { from: ws[k].x, ws[k].y; size: ws[k].w, ws[k].h; corner: radius_md; color: if(act or drop, accent, on_veil); opacity: if(act, 85%, if(drop, 55%, 12%)) }
+                box { from: ws[k].x, ws[k].y; size: ws[k].w, ws[k].h; corner: radius_md; stroke: 1 + high_contrast + if(drop, 1.5, 0); color: if(act or drop, accent, on_veil); opacity: if(act or drop, 100%, mix(28%, 100%, high_contrast)) }
+                text "{k + 1}" {
+                    at: ws[k].x + ws[k].w / 2, ws[k].y + ws[k].h / 2 - 3
+                    anchor: center
+                    size: size_small
+                    weight: weight_strong
+                    color: on_veil
+                    family: font
+                    opacity: if(ws[k].named, 0, 100%)
+                }
+                text ws.$k.name {
+                    at: ws[k].x + ws[k].w / 2, ws[k].y + ws[k].h / 2 - 3
+                    anchor: center
+                    width: ws[k].w - 4
+                    lines: 1
+                    align: center
+                    size: size_caption
+                    weight: weight_strong
+                    color: on_veil
+                    family: font
+                    opacity: if(ws[k].named, 100%, 0)
+                }
+                repeat d in 0..5 {
+                    let n = min(ws[k].windows, 5)
+                    ellipse {
+                        at: ws[k].x + ws[k].w / 2 + (d - (n - 1) / 2) * 6, ws[k].y + ws[k].h - 6
+                        radius: 1.5
+                        color: on_veil
+                        opacity: if(d < n, 80%, 0)
+                    }
+                }
+                zone box desk.$k {
+                    from: ws[k].x, ws[k].y
+                    size: ws[k].w, ws[k].h
+                    active: on
+                    role: tab
+                    label: "Workspace {k + 1}"
+                    selected: act
+                }
+            }
+        }
+
+        // What was typed, in a pill at the top left, beside the strip:
+        // only the windows whose title or app id has it are in the grid.
+        let fx = ov_margin + 150 * ui
+        let fy = ov_strip * ui / 2
+        group {
+            show: ov.filtering
+            box {
+                at: fx, fy
+                size: 300 * ui, ov_pill_h * ui
+                corner: radius_lg
+                color: #000000
+                opacity: 45%
+            }
+            box {
+                at: fx, fy
+                size: 300 * ui, ov_pill_h * ui
+                corner: radius_lg
+                stroke: 1 + high_contrast
+                color: accent
+            }
+            text ov.filter {
+                at: fx, fy
+                anchor: center
+                width: 280 * ui
+                lines: 1
+                align: center
+                size: size_body
+                weight: weight_strong
+                color: on_veil
+                family: font
+            }
+        }
+    }
+}

@@ -33,6 +33,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # the scenes to read (scaena loads images from files); the same version
 # scaena uses.
 png = "0.18"
+# Text from key presses on metator's own surfaces (the overview's filter),
+# with the keymap the compositor sends; the version scaena's toolkit uses.
+xkbcommon = "0.8"
 
 [dev-dependencies]
 limen-protocols = { path = "../limen-protocols", features = ["client", "server"] }

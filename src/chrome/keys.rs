@@ -19,6 +19,8 @@ pub enum Key {
     Down,
     Home,
     End,
+    Backspace,
+    Delete,
     /// 1 to 9 on the row above the letters (and 0, as 0).
     Digit(u8),
 }
@@ -38,6 +40,8 @@ impl Key {
             108 => Key::Down,
             102 => Key::Home,
             107 => Key::End,
+            14 => Key::Backspace,
+            111 => Key::Delete,
             2..=10 => Key::Digit((code - 1) as u8),
             11 => Key::Digit(0),
             _ => return None,
@@ -57,6 +61,8 @@ impl Key {
             Key::Down => 0xff54,
             Key::Home => 0xff50,
             Key::End => 0xff57,
+            Key::Backspace => 0xff08,
+            Key::Delete => 0xffff,
             Key::Digit(d) => 0x30 + u32::from(d),
         }
     }

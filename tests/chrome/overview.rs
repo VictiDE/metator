@@ -103,7 +103,9 @@ fn the_pointer_hovers_and_picks() {
     assert_eq!(o.hovered, Some(1));
     assert_eq!(o.selected, 1);
     assert_eq!(o.pointer(centre(second)), Outcome::None);
-    assert_eq!(o.press(centre(second)), Outcome::Pick(WindowId(2)));
+    // A click: picked when the button comes up where it went down.
+    assert_eq!(o.press(centre(second)), Outcome::Changed);
+    assert_eq!(o.release(centre(second)), Outcome::Pick(WindowId(2)));
     assert_eq!(o.press(centre(pill)), Outcome::Workspace(1));
     assert_eq!(o.press(PointF::new(2.0, 700.0)), Outcome::Leave, "empty space leaves");
 }
@@ -126,4 +128,91 @@ fn a_new_layout_keeps_the_selection_on_its_window() {
     assert_eq!(o.selected_window(), Some(WindowId(3)));
     o.close();
     assert!(!o.open);
+}
+
+#[test]
+fn a_window_dragged_onto_the_strip_moves_to_that_workspace() {
+    let mut o = Overview::default();
+    let g = layout(AREA, &items(&[(600, 400), (600, 400)]), 3, &Metrics::default());
+    let first = g.cells[0].rect;
+    let pill = g.strip[2];
+    o.open(g, None);
+    let centre = |r: IRect| PointF::new(f64::from(r.x + r.w / 2), f64::from(r.y + r.h / 2));
+    let from = centre(first);
+    o.press(from);
+    // A few pixels: still a click.
+    assert_eq!(o.pointer(PointF::new(from.x + 3.0, from.y)), Outcome::None);
+    assert!(!o.drag.unwrap().moving);
+    // Further: it follows the pointer.
+    assert_eq!(o.pointer(PointF::new(from.x + 50.0, from.y - 20.0)), Outcome::Changed);
+    assert_eq!(o.drag.unwrap().offset(), (50.0, -20.0));
+    assert_eq!(o.drag.unwrap().over, None);
+    assert_eq!(o.pointer(centre(pill)), Outcome::Changed);
+    assert_eq!(o.drag.unwrap().over, Some(2), "the strip's third workspace is lit");
+    assert_eq!(o.release(centre(pill)), Outcome::MoveTo(WindowId(1), 2));
+    assert_eq!(o.drag, None);
+
+    // Dropped anywhere else: back to its cell, nothing picked.
+    o.press(from);
+    o.pointer(PointF::new(from.x + 200.0, from.y + 100.0));
+    assert_eq!(o.release(PointF::new(from.x + 200.0, from.y + 100.0)), Outcome::Changed);
+    assert!(o.open);
+}
+
+#[test]
+fn a_middle_click_or_delete_closes_a_window() {
+    let mut o = Overview::default();
+    let g = layout(AREA, &items(&[(600, 400), (600, 400)]), 1, &Metrics::default());
+    let second = g.cells[1].rect;
+    o.open(g, Some(WindowId(1)));
+    let at = PointF::new(f64::from(second.x + 10), f64::from(second.y + 10));
+    assert_eq!(o.close_at(at), Outcome::Close(WindowId(2)));
+    assert_eq!(o.close_at(PointF::new(2.0, 700.0)), Outcome::None);
+    assert_eq!(o.key(Key::Delete), Outcome::Close(WindowId(1)), "the selected one");
+}
+
+#[test]
+fn typing_filters_and_escape_clears_before_it_leaves() {
+    use metator::chrome::overview::matches;
+    assert!(matches("", "anything", ""));
+    assert!(matches("FIRE", "Mozilla Firefox", "firefox"));
+    assert!(matches("foot", "~", "foot"));
+    assert!(!matches("calc", "~", "foot"));
+
+    let mut o = Overview::default();
+    o.open(layout(AREA, &items(&[(600, 400)]), 2, &Metrics::default()), None);
+    // Digits show a workspace while nothing is typed; then they are text.
+    assert!(o.takes(Key::Digit(2)));
+    assert_eq!(o.text("f"), Outcome::Changed);
+    assert_eq!(o.text("\u{8}"), Outcome::None, "no control characters");
+    assert!(!o.takes(Key::Digit(2)) && !o.takes(Key::Space));
+    assert_eq!(o.text("2"), Outcome::Changed);
+    assert_eq!(o.filter, "f2");
+    assert_eq!(o.key(Key::Backspace), Outcome::Changed);
+    assert_eq!(o.filter, "f");
+    assert_eq!(o.key(Key::Escape), Outcome::Changed, "the filter goes first");
+    assert_eq!(o.filter, "");
+    assert_eq!(o.key(Key::Backspace), Outcome::None);
+    assert_eq!(o.key(Key::Escape), Outcome::Leave);
+}
+
+#[test]
+fn keys_make_text_with_the_keymap() {
+    use metator::chrome::text::Composer;
+    let Some(mut c) = Composer::from_names("us") else {
+        eprintln!("no xkb data here: skipped");
+        return;
+    };
+    const KEY_A: u32 = 30;
+    const KEY_1: u32 = 2;
+    const KEY_ESC: u32 = 1;
+    assert_eq!(c.text(KEY_A).as_deref(), Some("a"));
+    assert_eq!(c.text(KEY_1).as_deref(), Some("1"));
+    assert_eq!(c.text(KEY_ESC), None, "no text for Escape");
+    c.modifiers(1, 0, 0, 0);
+    assert_eq!(c.text(KEY_A).as_deref(), Some("A"), "with Shift");
+    if let Some(de) = Composer::from_names("de") {
+        const KEY_Y: u32 = 21;
+        assert_eq!(de.text(KEY_Y).as_deref(), Some("z"), "the layout's own letter");
+    }
 }

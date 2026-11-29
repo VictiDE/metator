@@ -141,7 +141,11 @@ fn ipc_action_names_are_the_names_metator_toml_uses() {
     }
     assert!(parse("focus-workspace", &[]).is_err());
     assert!(parse("focus-workspace", &[String::from("0")]).is_err());
-    assert!(parse("focus-workspace", &[String::from("x")]).is_err());
+    // Not a number: a workspace's name.
+    assert_eq!(
+        parse("focus-workspace", &[String::from("web")]),
+        Ok(WmAction::Own(Own::FocusWorkspaceNamed("web".into())))
+    );
     assert!(parse("toggle-maximize", &[String::from("1")]).is_err());
     assert!(parse("nope", &[]).is_err());
 }

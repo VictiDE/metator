@@ -29,6 +29,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_device_v1::
 use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1::WpCursorShapeManagerV1;
 
 use super::keys::{Key, mask};
+use super::overview;
 use super::stage::{Mods, Pointer};
 use crate::conn::Wm;
 use crate::geom::PointF;
@@ -38,6 +39,7 @@ use crate::model::{SeatId, WindowId};
 /// title bar becomes a move.
 pub const DRAG_THRESHOLD: f64 = 4.0;
 const BTN_LEFT: u32 = 0x110;
+const BTN_MIDDLE: u32 = 0x112;
 
 /// Which of metator's surfaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -71,6 +73,8 @@ pub struct Input {
     /// The serial of the latest button press on metator's surfaces (a
     /// popup's grab names it).
     press_serial: u32,
+    /// Text from keys, once the compositor has sent its keymap.
+    composer: Option<super::text::Composer>,
 }
 
 impl Input {
@@ -105,6 +109,7 @@ impl Input {
             keyboard_on: None,
             mods: 0,
             press_serial: 0,
+            composer: None,
         }
     }
 
@@ -284,7 +289,11 @@ impl Wm {
             }
             Some(Owner::Overview) => {
                 if let Some(p) = self.global(at) {
-                    let o = self.chrome.overview.press(p);
+                    let o = match button {
+                        BTN_MIDDLE => self.chrome.overview.close_at(p),
+                        BTN_LEFT => self.chrome.overview.press(p),
+                        _ => overview::Outcome::None,
+                    };
                     self.overview_outcome(o);
                 }
             }
@@ -295,18 +304,31 @@ impl Wm {
     fn pointer_released(&mut self) {
         self.chrome.input.move_armed = None;
         self.chrome.input.press = None;
+        if self.chrome.input.pointer_on == Some(Owner::Overview)
+            && let Some(p) = self.global(self.chrome.input.at)
+        {
+            let o = self.chrome.overview.release(p);
+            self.overview_outcome(o);
+        }
     }
 
-    fn key_pressed(&mut self, key: Key) {
-        match self.chrome.input.keyboard_on {
-            Some(Owner::Menu) => self.menu_key(key),
-            Some(Owner::Switcher) => {
+    /// A key pressed on one of metator's surfaces: the key it is, if one
+    /// they act on, and the text it makes, if any.
+    fn key_pressed(&mut self, key: Option<Key>, text: Option<String>) {
+        match (self.chrome.input.keyboard_on, key) {
+            (Some(Owner::Menu), Some(key)) => self.menu_key(key),
+            (Some(Owner::Switcher), Some(key)) => {
                 let shift = self.chrome.input.mods & mask::SHIFT != 0;
                 let o = self.chrome.switcher.key(key, shift);
                 self.switcher_outcome(o);
             }
-            Some(Owner::Overview) => {
-                let o = self.chrome.overview.key(key);
+            (Some(Owner::Overview), key) => {
+                let o = match (key, text) {
+                    (Some(key), _) if self.chrome.overview.takes(key) => self.chrome.overview.key(key),
+                    (_, Some(text)) => self.chrome.overview.text(&text),
+                    (Some(key), None) => self.chrome.overview.key(key),
+                    (None, None) => overview::Outcome::None,
+                };
                 self.overview_outcome(o);
             }
             _ => {}
@@ -425,22 +447,42 @@ impl Dispatch<WlKeyboard, ()> for Wm {
                     stage.keyboard_focus(scene, sheet, false);
                 }
             }
+            wl_keyboard::Event::Keymap { format, fd, size } => {
+                wm.chrome.input.composer = match format {
+                    WEnum::Value(wl_keyboard::KeymapFormat::XkbV1) => super::text::Composer::from_fd(fd, size),
+                    _ => None,
+                };
+            }
             wl_keyboard::Event::Key { key, state, .. } => {
                 let pressed = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
-                let Some(k) = Key::from_code(key) else {
+                let text = pressed
+                    .then(|| wm.chrome.input.composer.as_ref().and_then(|c| c.text(key)))
+                    .flatten();
+                let k = Key::from_code(key);
+                if k.is_none() && text.is_none() {
                     return;
-                };
+                }
                 let mods = wm.chrome.input.mods();
-                if let Some((scene, _)) = wm.chrome.input.keyboard_on.and_then(|o| wm.scene_of(o))
+                if let Some(k) = k
+                    && let Some((scene, _)) = wm.chrome.input.keyboard_on.and_then(|o| wm.scene_of(o))
                     && let Some(stage) = wm.stage_mut()
                 {
                     stage.key(scene, k.keysym(), mods, key, pressed);
                 }
                 if pressed {
-                    wm.key_pressed(k);
+                    wm.key_pressed(k, text);
                 }
             }
-            wl_keyboard::Event::Modifiers { mods_depressed, .. } => {
+            wl_keyboard::Event::Modifiers {
+                mods_depressed,
+                mods_latched,
+                mods_locked,
+                group,
+                ..
+            } => {
+                if let Some(c) = wm.chrome.input.composer.as_mut() {
+                    c.modifiers(mods_depressed, mods_latched, mods_locked, group);
+                }
                 wm.chrome.input.mods = mods_depressed;
                 if wm.chrome.switcher.is_open() {
                     let o = wm.chrome.switcher.modifiers(mods_depressed);

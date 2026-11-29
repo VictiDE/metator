@@ -8,6 +8,15 @@
 //! takes the pointer and the keyboard, so the windows get no input while it
 //! is open.
 //!
+//! A press on a window picks it when the button comes up where it went
+//! down; dragged further than [`DRAG_THRESHOLD`] the window follows the
+//! pointer, and dropped on a workspace of the strip it moves there
+//! ([`Outcome::MoveTo`]; anywhere else it goes back to its cell). A middle
+//! click or Delete closes a window ([`Outcome::Close`]). Typing filters
+//! the windows by title and app id ([`Overview::text`], from xkbcommon's
+//! text for the key); Backspace takes a character back, Escape clears the
+//! filter before it leaves.
+//!
 //! Everything here is in global logical pixels, outer boxes (frames
 //! included).
 
@@ -21,6 +30,15 @@ use crate::model::WindowId;
 pub const MAX_WINDOWS: usize = 24;
 /// At most this many workspaces are shown in the strip.
 pub const MAX_WORKSPACES: usize = 10;
+
+/// How far a window is dragged before it follows the pointer.
+pub const DRAG_THRESHOLD: f64 = 8.0;
+
+/// Whether a window's title or app id has the filter in it (ignoring case).
+pub fn matches(filter: &str, title: &str, app_id: &str) -> bool {
+    let f = filter.trim().to_lowercase();
+    f.is_empty() || title.to_lowercase().contains(&f) || app_id.to_lowercase().contains(&f)
+}
 
 /// The sizes of the overview's layout.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -192,6 +210,33 @@ pub enum Outcome {
     Leave,
     /// Show this workspace of the output (from 0) and stay.
     Workspace(usize),
+    /// Move this window to workspace (from 0) of the output and stay.
+    MoveTo(WindowId, usize),
+    /// Ask this window to close.
+    Close(WindowId),
+}
+
+/// A press on a window, and where the pointer took it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Drag {
+    pub window: WindowId,
+    pub from: PointF,
+    pub at: PointF,
+    /// Past the threshold: the window follows the pointer.
+    pub moving: bool,
+    /// The workspace of the strip under the pointer.
+    pub over: Option<usize>,
+}
+
+impl Drag {
+    /// How far the window is moved from its cell.
+    pub fn offset(&self) -> (f64, f64) {
+        if self.moving {
+            (self.at.x - self.from.x, self.at.y - self.from.y)
+        } else {
+            (0.0, 0.0)
+        }
+    }
 }
 
 /// The overview while it is open on one output.
@@ -201,6 +246,10 @@ pub struct Overview {
     pub grid: Grid,
     pub selected: usize,
     pub hovered: Option<usize>,
+    /// What was typed: only windows whose title or app id has it are laid
+    /// out.
+    pub filter: String,
+    pub drag: Option<Drag>,
 }
 
 impl Overview {
@@ -234,6 +283,22 @@ impl Overview {
         self.grid.cells.get(self.selected).map(|c| c.window)
     }
 
+    /// Whether a key acts as itself now: digits and Space are text while
+    /// something is typed.
+    pub fn takes(&self, key: Key) -> bool {
+        !(matches!(key, Key::Digit(_) | Key::Space) && !self.filter.is_empty())
+    }
+
+    /// Text typed: added to the filter.
+    pub fn text(&mut self, text: &str) -> Outcome {
+        let printable: String = text.chars().filter(|c| !c.is_control()).collect();
+        if !self.open || printable.is_empty() {
+            return Outcome::None;
+        }
+        self.filter.push_str(&printable);
+        Outcome::Changed
+    }
+
     pub fn key(&mut self, key: Key) -> Outcome {
         if !self.open {
             return Outcome::None;
@@ -241,7 +306,19 @@ impl Overview {
         let n = self.grid.cells.len();
         let c = self.grid.columns.max(1);
         let to = match key {
+            Key::Escape if !self.filter.is_empty() => {
+                self.filter.clear();
+                return Outcome::Changed;
+            }
             Key::Escape => return Outcome::Leave,
+            Key::Backspace => {
+                return if self.filter.pop().is_some() {
+                    Outcome::Changed
+                } else {
+                    Outcome::None
+                };
+            }
+            Key::Delete => return self.selected_window().map_or(Outcome::None, Outcome::Close),
             Key::Return | Key::Space => {
                 return self.selected_window().map_or(Outcome::Leave, Outcome::Pick);
             }
@@ -284,6 +361,16 @@ impl Overview {
         if !self.open {
             return Outcome::None;
         }
+        if let Some(drag) = self.drag.as_mut() {
+            drag.at = p;
+            let (dx, dy) = (p.x - drag.from.x, p.y - drag.from.y);
+            if !drag.moving && dx.hypot(dy) < DRAG_THRESHOLD {
+                return Outcome::None;
+            }
+            drag.moving = true;
+            drag.over = self.grid.strip.iter().position(|r| r.contains(p));
+            return Outcome::Changed;
+        }
         let hovered = match self.at(p) {
             Some(Target::Window(i)) => Some(i),
             _ => None,
@@ -298,15 +385,51 @@ impl Overview {
         Outcome::Changed
     }
 
-    /// A press: a window is picked, a workspace shown; anywhere else leaves.
+    /// A press: on a window, it may be picked or dragged (decided when
+    /// the button comes up); a workspace is shown; anywhere else leaves.
     pub fn press(&mut self, p: PointF) -> Outcome {
         if !self.open {
             return Outcome::None;
         }
         match self.at(p) {
-            Some(Target::Window(i)) => Outcome::Pick(self.grid.cells[i].window),
+            Some(Target::Window(i)) => {
+                self.selected = i;
+                self.drag = Some(Drag {
+                    window: self.grid.cells[i].window,
+                    from: p,
+                    at: p,
+                    moving: false,
+                    over: None,
+                });
+                Outcome::Changed
+            }
             Some(Target::Workspace(k)) => Outcome::Workspace(k),
             None => Outcome::Leave,
+        }
+    }
+
+    /// The button came up: a window not dragged is picked; one dropped on
+    /// a workspace of the strip moves there; one dropped elsewhere goes
+    /// back.
+    pub fn release(&mut self, p: PointF) -> Outcome {
+        let Some(mut drag) = self.drag.take() else {
+            return Outcome::None;
+        };
+        drag.at = p;
+        if !drag.moving {
+            return Outcome::Pick(drag.window);
+        }
+        match self.grid.strip.iter().position(|r| r.contains(p)) {
+            Some(k) => Outcome::MoveTo(drag.window, k),
+            None => Outcome::Changed,
+        }
+    }
+
+    /// A middle click: the window under it closes.
+    pub fn close_at(&mut self, p: PointF) -> Outcome {
+        match self.at(p) {
+            Some(Target::Window(i)) if self.open => Outcome::Close(self.grid.cells[i].window),
+            _ => Outcome::None,
         }
     }
 }

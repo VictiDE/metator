@@ -272,6 +272,18 @@ pub enum Command {
     /// Snap the focused free window to the side of its output in a
     /// direction (Super + an arrow): halves, quarters, maximized, back.
     Snap(Direction),
+    /// Move the focused output's shown workspace to the output to the left
+    /// or right, where it is shown; focus follows.
+    MoveWorkspaceToOutput(Horizontal),
+    /// Show the workspace that was shown before the one shown now, on the
+    /// focused output (back and forth).
+    FocusWorkspacePrevious,
+    /// Move a window to workspace `workspace` (from 0) of its output,
+    /// without following it (the overview's strip).
+    MoveWindowTo {
+        window: WindowId,
+        workspace: usize,
+    },
     /// Keep the focused window above the others, or not.
     ToggleOnTop,
     /// Show the focused window on every workspace of its output, or not.
@@ -338,6 +350,17 @@ pub struct Targets {
     pub cover: Vec<OutputId>,
 }
 
+/// A workspace named in the settings (`[[workspaces]]`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NamedWorkspace {
+    pub name: String,
+    /// The output it is made on, by key (connector name); the first output
+    /// without one.
+    pub output: Option<String>,
+    /// Its layout, if not the default one.
+    pub layout: Option<Kind>,
+}
+
 /// Where a workspace is kept.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Place {
@@ -383,6 +406,8 @@ pub struct Model {
     layout_cycle: Vec<Kind>,
     /// Snapping and magnetic edges of free windows.
     snap: crate::stack::snap::SnapSettings,
+    /// Workspaces named in the settings, made when their output appears.
+    named: Vec<NamedWorkspace>,
     /// Sizes and places are kept per app id and used.
     remember: bool,
     remembered: BTreeMap<String, Remembered>,
@@ -412,6 +437,7 @@ impl Model {
             default_layout: Kind::Columns,
             layout_cycle: Kind::ALL.to_vec(),
             snap: crate::stack::snap::SnapSettings::default(),
+            named: Vec::new(),
             remember: true,
             remembered: BTreeMap::new(),
             remembered_version: 0,
@@ -587,6 +613,7 @@ impl Model {
         if self.carry_sticky() {
             self.normalize_all();
         }
+        self.note_shown();
         self.arrange();
         self.place_free_windows();
 
@@ -772,7 +799,7 @@ impl Model {
         // Workspaces without any output come along too.
         let rest: Vec<Workspace> = std::mem::take(&mut self.homeless)
             .into_iter()
-            .filter(|w| !w.is_empty())
+            .filter(|w| !w.is_disposable())
             .collect();
         for ws in &rest {
             if let Some(from) = ws.free_area {
@@ -786,6 +813,7 @@ impl Model {
         }));
         output.active = 0;
 
+        self.ensure_named();
         self.normalize_all();
         if self.focused_output.is_none() {
             self.focused_output = Some(id);
@@ -860,7 +888,7 @@ impl Model {
         let at = output
             .workspaces
             .iter()
-            .rposition(|w| !w.is_empty())
+            .rposition(|w| !w.is_disposable())
             .map_or(0, |i| i + 1);
         // An output showing nothing shows what came back.
         let active = output
@@ -916,6 +944,7 @@ impl Model {
         }
         self.outputs[index].key = key;
         self.reclaim(index);
+        self.ensure_named();
         self.normalize_all();
         if self.focus.is_none_or(|f| !self.is_visible(f)) {
             self.focus_workspace_of_output(self.focused_output);
@@ -941,7 +970,7 @@ impl Model {
         let moved: Vec<Workspace> = output
             .workspaces
             .into_iter()
-            .filter(|w| !w.is_empty())
+            .filter(|w| !w.is_disposable())
             .map(|mut w| {
                 if w.origin.is_none() {
                     w.origin = Some(output.key.clone());
@@ -1241,6 +1270,41 @@ impl Model {
             Command::FocusWindow(id) => self.bring(id),
             Command::SetLayout(kind) => self.set_layout(kind),
             Command::Snap(direction) => self.snap_focused(direction),
+            Command::MoveWorkspaceToOutput(side) => self.move_workspace_to_output(side),
+            Command::FocusWorkspacePrevious => {
+                let Some(o) = self.focused_output_index() else {
+                    return;
+                };
+                let Some(to) = self.outputs[o]
+                    .previous
+                    .and_then(|p| self.outputs[o].workspaces.iter().position(|w| w.id == p))
+                else {
+                    return;
+                };
+                self.focus_workspace(to + 1);
+            }
+            Command::MoveWindowTo { window, workspace } => {
+                let Some(Place::Output(o, from)) = self.windows.get(&window).and_then(|w| self.locate(w.workspace))
+                else {
+                    return;
+                };
+                let Some(to) = self.outputs[o].workspaces.get(workspace).map(|w| w.id) else {
+                    return;
+                };
+                if workspace == from {
+                    return;
+                }
+                if self.grab.as_ref().is_some_and(|g| g.window == window) {
+                    self.cancel_grab();
+                }
+                let refocus = self.focus == Some(window);
+                self.move_window(window, to, None, false);
+                if refocus {
+                    // It left: what had focus before it there takes it.
+                    self.focus = None;
+                    self.focus_workspace_of_output(self.focused_output);
+                }
+            }
             Command::ToggleOnTop => self.toggle_on_top(),
             Command::ToggleSticky => self.toggle_sticky(),
             Command::MoveColumnToWorkspace(direction) => {
@@ -1365,6 +1429,115 @@ impl Model {
             return None;
         }
         self.workspace(window.workspace)?.layout.tabs(id)
+    }
+
+    /// The workspaces named in the settings; the ones not made yet are made
+    /// on their output (or the first one) when it is there.
+    pub fn set_named_workspaces(&mut self, named: Vec<NamedWorkspace>) {
+        self.named = named;
+        self.ensure_named();
+        self.normalize_all();
+    }
+
+    /// Makes the named workspaces that do not exist yet, at the top of
+    /// their output in the order they are named.
+    fn ensure_named(&mut self) {
+        for i in 0..self.named.len() {
+            let entry = self.named[i].clone();
+            let exists = self
+                .outputs
+                .iter()
+                .flat_map(|o| o.workspaces.iter())
+                .chain(self.homeless.iter())
+                .any(|w| w.name.as_deref() == Some(entry.name.as_str()));
+            if exists {
+                continue;
+            }
+            let o = match &entry.output {
+                Some(key) => self.outputs.iter().position(|o| &o.key == key),
+                None => (!self.outputs.is_empty()).then_some(0),
+            };
+            let Some(o) = o else {
+                continue;
+            };
+            let mut ws = self.new_workspace();
+            ws.name = Some(entry.name.clone());
+            if let Some(kind) = entry.layout {
+                ws.layout = layout::make(kind, &self.params);
+            }
+            // After the named ones that come before it.
+            let earlier: Vec<&str> = self.named[..i].iter().map(|n| n.name.as_str()).collect();
+            let output = &mut self.outputs[o];
+            let at = output
+                .workspaces
+                .iter()
+                .take_while(|w| w.name.as_deref().is_some_and(|n| earlier.contains(&n)))
+                .count();
+            let shown = output.workspaces.get(output.active).map(|w| w.id);
+            output.workspaces.insert(at, ws);
+            output.active = shown
+                .and_then(|id| output.workspaces.iter().position(|w| w.id == id))
+                .unwrap_or(0);
+        }
+    }
+
+    /// A named workspace: its output and index (from 0).
+    pub fn named_workspace(&self, name: &str) -> Option<(OutputId, usize)> {
+        self.outputs.iter().find_map(|o| {
+            o.workspaces
+                .iter()
+                .position(|w| w.name.as_deref() == Some(name))
+                .map(|i| (o.id, i))
+        })
+    }
+
+    /// Moves the focused output's shown workspace (not the empty one at the
+    /// end) to the output beside, before its empty workspace, and shows it
+    /// there; free geometry comes along.
+    fn move_workspace_to_output(&mut self, side: Horizontal) {
+        let Some(o) = self.focused_output_index() else {
+            return;
+        };
+        let Some(to_id) = self.output_beside(self.outputs[o].id, side) else {
+            return;
+        };
+        let to = self.outputs.iter().position(|x| x.id == to_id).expect("output exists");
+        let a = self.outputs[o].active;
+        if self.outputs[o].workspaces.get(a).is_none_or(|w| w.is_disposable()) {
+            return;
+        }
+        self.cancel_grab();
+        let from_area = self.outputs[o].area;
+        let ws = self.outputs[o].workspaces.remove(a);
+        let output = &mut self.outputs[o];
+        output.active = a.min(output.workspaces.len().saturating_sub(1));
+        let to_area = self.outputs[to].area;
+        let windows = ws.windows.clone();
+        let id = ws.id;
+        self.carry_free(&windows, from_area, to_area);
+        self.outputs[to].adopt(vec![ws]);
+        let target = &mut self.outputs[to];
+        target.active = target.workspaces.iter().position(|w| w.id == id).unwrap_or(0);
+        self.focused_output = Some(to_id);
+        self.normalize_all();
+        let keep = self.focus.filter(|f| windows.contains(f));
+        match keep {
+            Some(f) => self.set_focus(f),
+            None => self.focus_workspace_of_output(Some(to_id)),
+        }
+    }
+
+    /// Notes which workspace each output shows, for back and forth.
+    fn note_shown(&mut self) {
+        for output in &mut self.outputs {
+            let now = output.workspaces.get(output.active).map(|w| w.id);
+            if now != output.last_shown {
+                if output.last_shown.is_some() {
+                    output.previous = output.last_shown;
+                }
+                output.last_shown = now;
+            }
+        }
     }
 
     /// The workspace a command without a window acts on: the focused

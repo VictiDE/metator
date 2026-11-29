@@ -72,6 +72,9 @@ pub struct WorkspaceState {
     pub layout: &'static str,
     /// What its layout says about itself.
     pub layout_state: LayoutState,
+    /// Its name, for a workspace named in the settings (`focus-workspace
+    /// NAME`), else null.
+    pub name: Option<String>,
 }
 
 /// What a workspace's layout says about itself (`Layout::info`): the
@@ -148,6 +151,7 @@ pub fn snapshot(model: &Model) -> State {
                     windows: ws.windows.len(),
                     layout: ws.layout().name(),
                     layout_state: LayoutState::of(&ws.layout().info()),
+                    name: ws.name.clone(),
                 })
                 .collect(),
         })

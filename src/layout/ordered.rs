@@ -297,7 +297,7 @@ impl<S: Shape> Layout for Ordered<S> {
     fn info(&self) -> LayoutInfo {
         let mut info = LayoutInfo {
             name: self.shape.name(),
-            index: (!self.windows.is_empty()).then_some(self.active.min(self.windows.len() - 1)),
+            index: (!self.windows.is_empty()).then(|| self.active.min(self.windows.len() - 1)),
             count: self.windows.len(),
             ..LayoutInfo::default()
         };

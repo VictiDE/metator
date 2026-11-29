@@ -134,7 +134,7 @@ impl Switcher {
                 open.selected = n - 1;
                 Outcome::Changed
             }
-            Key::Digit(_) => Outcome::None,
+            Key::Digit(_) | Key::Backspace | Key::Delete => Outcome::None,
         }
     }
 

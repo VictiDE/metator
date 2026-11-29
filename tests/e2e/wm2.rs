@@ -296,3 +296,95 @@ fn snapping_under_limen() {
     assert!(stack("a") > stack("b"), "a is drawn above b: {st}");
     s.picture("on-top");
 }
+
+#[test]
+fn the_overview_drags_filters_and_closes() {
+    let Some((bin, scenes)) = setup() else {
+        return;
+    };
+    let mut s = Session::start_with(
+        &bin,
+        Setup {
+            name: "overview",
+            outputs: None,
+            config: "",
+            scenes: Some(&scenes),
+            files: &[],
+            env: &[],
+        },
+    );
+    background(&mut s);
+    for (id, colour) in &COLOURS[..3] {
+        s.open_window(id, colour);
+    }
+    let mut ipc = s.ipc();
+    ipc.request("action toggle-overview");
+    let st = s.wait_for("the overview", |st| {
+        super::frames::shells(st) == 2 && super::frames::shells_shown(st) && rect(st, "a")[2] < 600
+    });
+    // The strip as metator lays it out: two workspaces (a, b and c's, and
+    // the empty one at the end).
+    let strip = metator::chrome::overview::layout(
+        metator::geom::IRect::new(0, 0, 1280, 720),
+        &[],
+        2,
+        &metator::chrome::overview::Metrics::default(),
+    )
+    .strip;
+    let pill = strip[1];
+    let to = (f64::from(pill.x + pill.w / 2), f64::from(pill.y + pill.h / 2));
+    let [x, y, w, h] = rect(&st, "a");
+    let from = ((x + w / 2) as f64, (y + h / 2) as f64);
+
+    // a dragged onto the second workspace's pill: it moves there.
+    s.debug(&format!("pointer {} {}", from.0, from.1));
+    s.settle();
+    s.debug(&format!("button {BTN_LEFT} press"));
+    s.settle();
+    for i in 1..=12 {
+        let t = f64::from(i) / 12.0;
+        s.debug(&format!(
+            "pointer {} {}",
+            from.0 + (to.0 - from.0) * t,
+            from.1 + (to.1 - from.1) * t
+        ));
+        s.settle();
+    }
+    s.picture("overview-drag");
+    s.debug(&format!("button {BTN_LEFT} release"));
+    let deadline = std::time::Instant::now() + super::TIMEOUT;
+    loop {
+        let st = ipc.request("state")["state"].clone();
+        if st["outputs"][0]["workspaces"][1]["windows"] == 1 {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "a never moved: {st}");
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    s.wait_for("a gone from the grid", |st| !visible(st, "a") && visible(st, "b"));
+    assert_eq!(
+        ipc.request("state")["state"]["outputs"][0]["workspaces"][0]["windows"],
+        2
+    );
+
+    // Typing filters: "c" leaves only c.
+    const KEY_C: u32 = 46;
+    s.key(KEY_C, true);
+    s.key(KEY_C, false);
+    s.wait_for("only c", |st| !visible(st, "b") && visible(st, "c"));
+    s.picture("overview-filter");
+    // Escape clears the filter (and stays).
+    s.key(super::frames::KEY_ESC, true);
+    s.key(super::frames::KEY_ESC, false);
+    let st = s.wait_for("b back", |st| visible(st, "b") && visible(st, "c"));
+    assert_eq!(super::frames::shells(&st), 2, "still in the overview");
+
+    // A middle click closes b.
+    const BTN_MIDDLE: u32 = 274;
+    let [x, y, w, h] = rect(&st, "b");
+    s.click(((x + w / 2) as f64, (y + h / 2) as f64), BTN_MIDDLE);
+    s.wait_for("b closed", |st| window(st, "b").is_none());
+    s.key(super::frames::KEY_ESC, true);
+    s.key(super::frames::KEY_ESC, false);
+    s.wait_for("the overview left", |st| super::frames::shells(st) == 0);
+}

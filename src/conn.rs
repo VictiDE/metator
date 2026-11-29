@@ -77,9 +77,9 @@ pub struct Options {
     /// Frames, the switcher and the overview (`crate::chrome`); nothing is
     /// drawn without a scene runtime.
     pub chrome: ChromeOptions,
-    /// Where the sizes and places of free windows are kept between runs;
-    /// without one, `METATOR_STATE_FILE`, then the seam's setting.
-    pub state_file: Option<PathBuf>,
+    /// The settings victi-config has no schema for yet (`policy::Seam`):
+    /// their built-in defaults unless set here.
+    pub seam: crate::policy::Seam,
 }
 
 impl Options {
@@ -92,7 +92,7 @@ impl Options {
             spawn: Box::new(actions::spawn),
             ipc_socket: None,
             chrome: ChromeOptions::default(),
-            state_file: None,
+            seam: crate::policy::Seam::default(),
         }
     }
 }
@@ -174,21 +174,20 @@ impl Wm {
         config: MetatorConfig,
         spawn: Spawner,
         chrome: Chrome,
-        state_file: Option<PathBuf>,
+        seam: crate::policy::Seam,
         wire: impl FnOnce(&mut Model) -> io::Result<Wire>,
     ) -> io::Result<Wm> {
         let mut model = Model::new(config::start_mode(&config), config::layout_params(&config.columns));
-        let seam = crate::policy::Seam::default();
         model.set_layouts(seam.default_layout, &seam.layout_cycle);
         model.set_snap(seam.snap);
+        model.set_named_workspaces(seam.workspaces.clone());
         model.set_remember(seam.remember_geometry);
-        let state_file = state_file
-            .or_else(|| {
-                std::env::var_os("METATOR_STATE_FILE")
-                    .filter(|p| !p.is_empty())
-                    .map(PathBuf::from)
-            })
-            .or(seam.state_file);
+        // The seam's file, else the one the environment names.
+        let state_file = seam.state_file.clone().or_else(|| {
+            std::env::var_os("METATOR_STATE_FILE")
+                .filter(|p| !p.is_empty())
+                .map(PathBuf::from)
+        });
         if let Some(path) = &state_file {
             model.set_remembered(crate::state_file::load(path));
             tracing::info!("sizes and places of free windows kept in {}", path.display());
@@ -198,7 +197,7 @@ impl Wm {
             manager,
             mirror: Mirror::default(),
             model,
-            bindings: KeyBindings::new(config.bindings.clone()),
+            bindings: KeyBindings::with_own(config.bindings.clone(), seam.chords()),
             pending: Vec::new(),
             wire,
             chrome,
@@ -269,6 +268,16 @@ impl Wm {
                     actions::Dispatch::Model(command) => self.model.apply(Input::Command(command)),
                     actions::Dispatch::Spawn(command) => (self.spawn)(&command),
                     actions::Dispatch::Chrome(action) => self.chrome_action(action, None),
+                    actions::Dispatch::Named(name) => match self.model.named_workspace(&name) {
+                        Some((output, i)) => {
+                            self.model
+                                .apply(Input::Command(crate::model::Command::FocusWorkspaceOn {
+                                    output,
+                                    workspace: i + 1,
+                                }))
+                        }
+                        None => tracing::info!("focus-workspace {name}: no workspace of that name"),
+                    },
                 },
             }
         }
@@ -571,14 +580,9 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
         ipc_socket: options.ipc_socket,
     };
     let chrome = Chrome::new(&globals, &qh, &conn, options.chrome);
-    let mut wm = Wm::new(
-        manager,
-        options.config,
-        options.spawn,
-        chrome,
-        options.state_file,
-        |model| Wire::new(globals, wire_options, model),
-    )
+    let mut wm = Wm::new(manager, options.config, options.spawn, chrome, options.seam, |model| {
+        Wire::new(globals, wire_options, model)
+    })
     .map_err(Error::Io)?;
     wm.chrome_start_watchers();
     let mut feed = options.config_events.map(feed).transpose().map_err(Error::Io)?;

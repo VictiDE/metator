@@ -133,7 +133,7 @@ fn the_shell_reads_state_follows_events_and_runs_actions() {
     assert_eq!(bad["ok"], false);
     assert!(bad["error"].as_str().unwrap().contains("no-such-thing"), "{bad}");
     assert_eq!(ipc.request("bogus")["ok"], false);
-    assert_eq!(ipc.request("action focus-workspace x")["ok"], false);
+    assert_eq!(ipc.request("action focus-workspace 0")["ok"], false);
 
     let mut events = Ipc::connect(&path);
     assert_eq!(events.request("subscribe")["ok"], true);

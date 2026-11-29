@@ -272,6 +272,7 @@ fn removing_the_active_window_hands_over_to_the_one_before() {
     layout.remove(w(3));
     assert_eq!(layout.active(), None);
     assert!(layout.arrange(SCREEN, 0.0).tiles.is_empty());
+    assert_eq!((layout.info().index, layout.info().count), (None, 0));
 }
 
 fn columns_with(n: u64, params: LayoutParams) -> Box<dyn Layout> {

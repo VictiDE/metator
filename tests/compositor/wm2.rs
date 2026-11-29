@@ -110,7 +110,7 @@ fn a_window_dragged_to_the_edge_snaps_and_its_place_is_kept_for_its_app() {
     let _ = std::fs::remove_file(&file);
     let mut h = Harness::new();
     let path = file.clone();
-    h.connect_with(stacking(), None, move |o| o.state_file = Some(path));
+    h.connect_with(stacking(), None, move |o| o.seam.state_file = Some(path));
     desktop(&mut h);
     h.add_window("w1");
     h.resize("w1", 800, 600);
@@ -155,7 +155,7 @@ fn a_window_dragged_to_the_edge_snaps_and_its_place_is_kept_for_its_app() {
     // A new metator reads it: a foot window opens there.
     let mut h = Harness::new();
     let path = file.clone();
-    h.connect_with(stacking(), None, move |o| o.state_file = Some(path));
+    h.connect_with(stacking(), None, move |o| o.seam.state_file = Some(path));
     desktop(&mut h);
     h.add_window("w2");
     let log = h.update();
@@ -166,3 +166,60 @@ fn a_window_dragged_to_the_edge_snaps_and_its_place_is_kept_for_its_app() {
 }
 
 const ALT: u32 = 8;
+
+#[test]
+fn named_workspaces_back_and_forth_and_a_workspace_to_another_output() {
+    use metator::model::NamedWorkspace;
+    let path = socket_path("named");
+    let mut h = Harness::new();
+    let socket = path.clone();
+    h.connect_with(MetatorConfig::default(), None, move |o| {
+        o.ipc_socket = Some(socket);
+        o.seam.workspaces = vec![NamedWorkspace {
+            name: "web".into(),
+            output: None,
+            layout: Some(metator::layout::Kind::Monocle),
+        }];
+    });
+    desktop(&mut h);
+    h.add_output(31, (1920, 0, 1920, 1080), (1920, 0, 1920, 1080));
+    h.add_window("w1");
+    h.update();
+    let mut ipc = Ipc::connect(&path);
+    let state = ipc.request("state")["state"].clone();
+    let ws = &state["outputs"][0]["workspaces"];
+    // The named workspace is the first: shown when the output comes, so w1
+    // opens there.
+    assert_eq!(
+        (&ws[0]["name"], &ws[0]["layout"]),
+        (&Value::from("web"), &Value::from("monocle"))
+    );
+    assert_eq!(ws[0]["windows"], 1);
+    assert_eq!(ws[1]["name"], Value::Null);
+
+    // Away and back by name.
+    let log = action(&mut h, &mut ipc, "focus-workspace 2");
+    assert!(log.contains(&Req::Hide(s("w1"))), "{log:?}");
+    let log = action(&mut h, &mut ipc, "focus-workspace web");
+    assert!(log.contains(&Req::Show(s("w1"))), "{log:?}");
+    // Super+grave: back to where it was, and again.
+    h.press(0x60, SUPER);
+    let log = h.update();
+    assert!(log.contains(&Req::Hide(s("w1"))), "{log:?}");
+    h.press(0x60, SUPER);
+    let log = h.update();
+    assert!(log.contains(&Req::Show(s("w1"))), "{log:?}");
+
+    // The shown workspace (w1's) to the output on the right.
+    let log = action(&mut h, &mut ipc, "move-workspace-to-output-right");
+    assert_eq!(position(&log, "w1"), Some((1928, 8)), "{log:?}");
+    let state = ipc.request("state")["state"].clone();
+    assert_eq!(state["focus"]["output"], state["outputs"][1]["name"]);
+    assert_eq!(state["outputs"][1]["workspaces"][0]["windows"], 1);
+    assert_eq!(
+        ipc.request("action focus-workspace nowhere")["ok"],
+        true,
+        "a name is taken as is"
+    );
+    assert_eq!(h.finish(), Exit::Finished);
+}

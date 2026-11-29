@@ -7,6 +7,7 @@ mod fit;
 mod focus;
 mod grab;
 mod layouts;
+mod named;
 mod opening;
 mod outputs;
 mod stacking;
