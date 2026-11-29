@@ -1253,7 +1253,7 @@ impl Wm {
             };
             let want = f.drawn.map(|(look, inner, _)| {
                 let p = geometry::placement(look, &self.chrome.metrics, inner);
-                (p.size.w as u32, p.size.h as u32)
+                (at_least_one(p.size.w), at_least_one(p.size.h))
             });
             if want.is_some() && stage.presented(f.scene, 0) == want {
                 tracing::debug!("window {}: its frame has drawn, shown", id.0);
@@ -1363,7 +1363,7 @@ impl Wm {
             let values = changed(&mut frame.values, values);
             if frame.drawn != Some(now) {
                 tracing::trace!("frame of window {}: redrawn round {}x{}", id.0, inner.w, inner.h);
-                let size = (p.size.w as u32, p.size.h as u32);
+                let size = (at_least_one(p.size.w), at_least_one(p.size.h));
                 if std::mem::take(&mut frame.catch_up) {
                     let ticket = stage.resize(frame.scene, 0, size, scale, &values, None);
                     chrome.catching_up.push((id, ticket));
@@ -1565,7 +1565,7 @@ impl Wm {
             .map(|(i, ((surface, _, _), r))| View {
                 surface: surface.clone(),
                 index: i,
-                size: (r.w.max(1) as u32, r.h.max(1) as u32),
+                size: (at_least_one(r.w), at_least_one(r.h)),
                 scale,
             })
             .collect();
@@ -1814,7 +1814,7 @@ impl Wm {
             let surface = compositor.create_surface(qh, ());
             let xdg_surface = wm_base.get_xdg_surface(&surface, qh, ());
             let positioner = wm_base.create_positioner(qh, ());
-            positioner.set_size(size.w, size.h);
+            positioner.set_size(size.w.max(1), size.h.max(1));
             positioner.set_anchor_rect(m.anchor.0, m.anchor.1, 1, 1);
             positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
             positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
@@ -1880,7 +1880,7 @@ impl Wm {
         let view = View {
             surface,
             index: 0,
-            size: (w.max(1) as u32, h.max(1) as u32),
+            size: (at_least_one(w), at_least_one(h)),
             scale,
         };
         match stage.start(Kind::Menu, vec![view], &values) {
@@ -2087,7 +2087,7 @@ impl Wm {
                 let t = stage.resize(
                     shell.scene,
                     0,
-                    (rect.w as u32, rect.h as u32),
+                    (at_least_one(rect.w), at_least_one(rect.h)),
                     scale,
                     &values,
                     Some(Box::new(move || shell_proxy.sync_next_commit())),
@@ -2760,5 +2760,22 @@ impl std::fmt::Debug for Chrome {
             .field("active", &self.active())
             .field("frames", &self.frames.len())
             .finish()
+    }
+}
+
+/// A size for a scene's sheet or a positioner, in whole logical pixels: never
+/// less than 1 (a box that collapsed, or went negative while it shrank, must
+/// not turn into a huge `u32` or an empty surface scaena cannot draw).
+fn at_least_one(v: i32) -> u32 {
+    v.max(1) as u32
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_sheet_is_never_smaller_than_one_pixel() {
+        assert_eq!(super::at_least_one(640), 640);
+        assert_eq!(super::at_least_one(0), 1);
+        assert_eq!(super::at_least_one(-12), 1);
     }
 }
