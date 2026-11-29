@@ -357,6 +357,22 @@ impl Wm {
             if window.node.is_none() {
                 window.node = Some(create_node(window, qh));
                 window.sent = Sent::for_new_node(window.current.as_ref());
+                if let Some(current) = window.current
+                    && let Some(node) = &window.node
+                {
+                    // The node keeps the scale, opacity and clip the previous
+                    // window manager left (the overview's, a frame's); what
+                    // metator sends assumes 1, 1 and none.
+                    if current.scale != 1.0 {
+                        node.set_scale(1.0);
+                    }
+                    if current.opacity != 1.0 {
+                        node.set_opacity(1.0);
+                    }
+                    if current.clip.is_some() {
+                        node.set_clip(0, 0, 0, 0, 0.0, 0.0, 0.0, 0.0);
+                    }
+                }
                 if window.current.is_some() && self.updates > 0 {
                     self.stack_unknown = true;
                 }
