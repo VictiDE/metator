@@ -196,23 +196,48 @@ fn typing_filters_and_escape_clears_before_it_leaves() {
     assert_eq!(o.key(Key::Escape), Outcome::Leave);
 }
 
+/// The text the overview is typed with is what scaena makes from the
+/// compositor's keymap (`Stage::key`, through `pleamar::embed::Keys` as the
+/// stage's host has it): a dead key composes with the letter after it, a
+/// non-Latin layout types its own letters, Shift its capitals.
 #[test]
-fn keys_make_text_with_the_keymap() {
-    use metator::chrome::text::Composer;
-    let Some(mut c) = Composer::from_names("us") else {
-        eprintln!("no xkb data here: skipped");
-        return;
-    };
+fn keys_make_composed_text_with_the_keymap() {
+    use pleamar::embed::{KeyState, Keys};
     const KEY_A: u32 = 30;
+    const KEY_E: u32 = 18;
     const KEY_1: u32 = 2;
     const KEY_ESC: u32 = 1;
-    assert_eq!(c.text(KEY_A).as_deref(), Some("a"));
-    assert_eq!(c.text(KEY_1).as_deref(), Some("1"));
-    assert_eq!(c.text(KEY_ESC), None, "no text for Escape");
-    c.modifiers(1, 0, 0, 0);
-    assert_eq!(c.text(KEY_A).as_deref(), Some("A"), "with Shift");
-    if let Some(de) = Composer::from_names("de") {
-        const KEY_Y: u32 = 21;
-        assert_eq!(de.text(KEY_Y).as_deref(), Some("z"), "the layout's own letter");
+    const KEY_APOSTROPHE: u32 = 40;
+    let keys = Keys::default();
+    if keys.keymap_names("us", "intl", None).is_err() {
+        eprintln!("no xkb data here: skipped");
+        return;
     }
+    let mut o = Overview::default();
+    o.open(layout(AREA, &items(&[(600, 400)]), 2, &Metrics::default()), None);
+    fn press(keys: &Keys, o: &mut Overview, code: u32) -> pleamar::embed::Typed {
+        let t = keys.translate(code, KeyState::Pressed).expect("a keymap");
+        let _ = keys.translate(code, KeyState::Released);
+        if let Some(text) = &t.text {
+            o.text(text);
+        }
+        t
+    }
+    // ' then e: é, one letter; the dead key alone types nothing.
+    let dead = press(&keys, &mut o, KEY_APOSTROPHE);
+    assert!(dead.composing && dead.text.is_none(), "{dead:?}");
+    assert_eq!(press(&keys, &mut o, KEY_E).text.as_deref(), Some("é"));
+    assert_eq!(press(&keys, &mut o, KEY_A).text.as_deref(), Some("a"));
+    assert_eq!(press(&keys, &mut o, KEY_1).text.as_deref(), Some("1"));
+    assert_eq!(press(&keys, &mut o, KEY_ESC).text, None, "no text for Escape");
+    keys.modifiers(1, 0, 0, 0);
+    assert_eq!(press(&keys, &mut o, KEY_A).text.as_deref(), Some("A"), "with Shift");
+    keys.modifiers(0, 0, 0, 0);
+    assert_eq!(o.filter, "éa1A");
+    // A non-Latin layout: д, о, м on L, J, V.
+    keys.keymap_names("ru", "", None).expect("the ru layout");
+    for code in [38, 36, 47] {
+        press(&keys, &mut o, code);
+    }
+    assert_eq!(o.filter, "éa1Aдом");
 }

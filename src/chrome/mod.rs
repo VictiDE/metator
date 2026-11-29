@@ -49,7 +49,6 @@ pub mod settings;
 pub mod sizes;
 pub mod stage;
 pub mod switcher;
-pub mod text;
 
 mod bindings;
 mod input;
