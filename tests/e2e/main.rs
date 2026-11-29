@@ -85,6 +85,10 @@ fn command(program: &Path, runtime: &Path) -> Command {
     command
 }
 
+fn gpu_hardware() -> bool {
+    std::env::var("VICTI_SCENARIO_GPU").as_deref() == Ok("hardware")
+}
+
 fn log(out: &Path, name: &str) -> (Stdio, Stdio) {
     let file = fs::File::create(out.join(name)).expect("creating a log file");
     (Stdio::from(file.try_clone().unwrap()), Stdio::from(file))
@@ -98,6 +102,8 @@ struct Setup<'a> {
     config: &'a str,
     /// The scenes metator draws with (`--scenes`); none: `--no-scenes`.
     scenes: Option<&'a Path>,
+    /// More files for the configuration directory (`victi.toml`).
+    files: &'a [(&'a str, &'a str)],
 }
 
 impl Session {
@@ -108,6 +114,7 @@ impl Session {
                 name: "e2e",
                 config: CONFIG,
                 scenes: None,
+                files: &[],
             },
         )
     }
@@ -118,6 +125,9 @@ impl Session {
         fs::create_dir_all(runtime.join("config")).unwrap();
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(runtime.join("config/metator.toml"), setup.config).unwrap();
+        for (name, text) in setup.files {
+            fs::write(runtime.join("config").join(name), text).unwrap();
+        }
         let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("e2e").join(setup.name);
         let _ = fs::remove_dir_all(&out);
         fs::create_dir_all(&out).unwrap();
@@ -126,6 +136,13 @@ impl Session {
         let limen = command(&bin.limen, &runtime)
             .args(["--backend", "headless", "--socket", SOCKET, "--size", "1280x720"])
             .args(["--debug-socket", DEBUG_SOCKET])
+            .args(std::env::var("E2E_LIMEN_ARGS").unwrap_or_default().split_whitespace())
+            // On a GPU, scaena's frames carry explicit-sync acquire points;
+            // limen applies such a commit when its fence signals, after the
+            // update that releases the window's matching buffer, so frame
+            // and window can be a frame apart. Without the global scaena
+            // waits for its rendering before it commits (limen's README).
+            .args(gpu_hardware().then_some("--no-explicit-sync"))
             .env("RUST_LOG", std::env::var("E2E_LIMEN_LOG").unwrap_or_else(|_| "info".into()))
             .stdout(stdout)
             .stderr(stderr)

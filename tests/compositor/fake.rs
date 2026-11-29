@@ -18,7 +18,9 @@ use limen_protocols::window_management::server::{
     limen_pointer_binding_v1, limen_seat_v1, limen_shell_surface_v1, limen_window_manager_v1, limen_window_v1,
 };
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
+use wayland_server::protocol::wl_compositor::{self, WlCompositor};
 use wayland_server::protocol::wl_output::{self, WlOutput};
+use wayland_server::protocol::wl_surface::{self, WlSurface};
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 
 use limen_key_binding_v1::LimenKeyBindingV1;
@@ -63,10 +65,39 @@ pub enum Req {
     /// A layer surface by namespace.
     LayerHide(String),
     LayerShow(String),
+    /// A decoration was made for this window, on this surface.
+    Decoration(String, u32),
+    DecorationOffset(String, i32, i32),
+    SyncNextCommit(String),
+    DecorationDestroyed(String),
+    /// A shell surface (by its number, from 1) on this surface.
+    ShellSurface(u32, u32),
+    ShellDestroyed(u32),
+    FocusShell(u32),
+    /// A wl_surface by its protocol id.
+    SurfaceCommit(u32),
+    SurfaceDestroyed(u32),
+    Scale(String, f64),
+    /// width, height, radii (top left, top right, bottom right, bottom left).
+    Clip(String, i32, i32, [f64; 4]),
+    PlaceBottom(String),
+    PlaceBelow(String),
     UpdateFinish,
     UpdateDirty,
     ManagerDestroyed,
     Other(String),
+}
+
+/// User data of a decoration: its window.
+pub struct DecorationData {
+    pub window: String,
+    pub surface: u32,
+}
+
+/// User data of a shell surface: its number.
+pub struct ShellData {
+    pub number: u32,
+    pub surface: u32,
 }
 
 /// User data of a window resource: the test's name for it.
@@ -149,6 +180,10 @@ pub struct Fake {
     pub pointer_op: bool,
     /// wl_output objects metator bound, by connector name.
     pub wl_outputs: Vec<String>,
+    /// Surfaces that made `sync_next_commit` and have not committed since.
+    pub syncs: BTreeSet<u32>,
+    /// Shell surfaces made so far.
+    pub shells: u32,
 }
 
 impl Fake {
@@ -176,6 +211,9 @@ impl Fake {
 
     /// True if requests on this window are still applied.
     fn window_open(&mut self, name: &str, what: &str) -> bool {
+        if name.starts_with("shell ") {
+            return true;
+        }
         match self.windows.get(name) {
             Some(w) if !w.closed => true,
             _ => {
@@ -259,6 +297,10 @@ impl Dispatch<LimenWindowManagerV1, ()> for Fake {
                     state.sequence_error("update_finish");
                     return;
                 }
+                if !state.syncs.is_empty() {
+                    let missing = std::mem::take(&mut state.syncs);
+                    state.errors.push(format!("no_commit: surfaces {missing:?}"));
+                }
                 state.in_update = false;
                 state.updates_finished += 1;
                 state.record(Req::UpdateFinish);
@@ -274,9 +316,12 @@ impl Dispatch<LimenWindowManagerV1, ()> for Fake {
             Request::Destroy => {
                 state.record(Req::ManagerDestroyed);
             }
-            Request::GetShellSurface { id, surface: _ } => {
-                init.init(id, ());
-                state.record(Req::Other("get_shell_surface".into()));
+            Request::GetShellSurface { id, surface } => {
+                state.shells += 1;
+                let number = state.shells;
+                let surface = surface.id().protocol_id();
+                init.init(id, ShellData { number, surface });
+                state.record(Req::ShellSurface(number, surface));
             }
             Request::ExitSession => state.record(Req::Other("exit_session".into())),
             other => state.record(Req::Other(format!("{other:?}"))),
@@ -312,9 +357,10 @@ impl Dispatch<LimenWindowV1, WindowData> for Fake {
                 state.nodes.insert(name.clone(), node);
                 state.record(Req::GetNode(name));
             }
-            Request::GetDecoration { id, .. } => {
-                init.init(id, ());
-                state.record(Req::Other(format!("get_decoration {name}")));
+            Request::GetDecoration { id, surface, .. } => {
+                let surface = surface.id().protocol_id();
+                init.init(id, DecorationData { window: name.clone(), surface });
+                state.record(Req::Decoration(name, surface));
             }
             request => {
                 if !state.update_state(&format!("window request {request:?}")) || !state.window_open(&name, "request") {
@@ -390,6 +436,37 @@ impl Dispatch<LimenNodeV1, NodeData> for Fake {
             Request::Show => state.record(Req::Show(name)),
             Request::Hide => state.record(Req::Hide(name)),
             Request::PlaceTop => state.record(Req::PlaceTop(name)),
+            Request::PlaceBottom => state.record(Req::PlaceBottom(name)),
+            Request::PlaceBelow { other } => {
+                let below = other.data::<NodeData>().map(|d| d.window.clone()).unwrap_or_default();
+                state.record(Req::PlaceBelow(format!("{name} below {below}")));
+            }
+            Request::SetScale { scale } => {
+                if scale <= 0.0 {
+                    state.errors.push(format!("invalid_scale: {name}"));
+                    node.post_error(limen_node_v1::Error::InvalidScale, "scale must be positive");
+                    return;
+                }
+                state.record(Req::Scale(name, scale));
+            }
+            Request::SetClip {
+                x: _,
+                y: _,
+                width,
+                height,
+                radius_top_left,
+                radius_top_right,
+                radius_bottom_right,
+                radius_bottom_left,
+            } => {
+                let radii = [radius_top_left, radius_top_right, radius_bottom_right, radius_bottom_left];
+                if width < 0 || height < 0 || radii.iter().any(|r| *r < 0.0) {
+                    state.errors.push(format!("invalid_clip: {name}"));
+                    node.post_error(limen_node_v1::Error::InvalidClip, "negative clip");
+                    return;
+                }
+                state.record(Req::Clip(name, width, height, radii));
+            }
             Request::SetOpacity { opacity } => {
                 if !(0.0..=1.0).contains(&opacity) {
                     state.errors.push(format!("invalid_opacity: {name}"));
@@ -491,6 +568,10 @@ impl Dispatch<limen_seat_v1::LimenSeatV1, ()> for Fake {
                         }
                     }
                     Request::ClearFocus => state.record(Req::ClearFocus),
+                    Request::FocusShellSurface { shell_surface } => {
+                        let number = shell_surface.data::<ShellData>().map_or(0, |d| d.number);
+                        state.record(Req::FocusShell(number));
+                    }
                     Request::StartPointerOp => {
                         state.pointer_op = true;
                         state.record(Req::StartPointerOp);
@@ -636,49 +717,119 @@ impl Dispatch<WlOutput, ()> for Fake {
     }
 }
 
-impl Dispatch<limen_decoration_v1::LimenDecorationV1, ()> for Fake {
+impl Dispatch<limen_decoration_v1::LimenDecorationV1, DecorationData> for Fake {
     fn request(
         state: &mut Self,
         _: &Client,
         _: &limen_decoration_v1::LimenDecorationV1,
         request: limen_decoration_v1::Request,
-        _: &(),
+        data: &DecorationData,
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
         use limen_decoration_v1::Request;
+        let name = data.window.clone();
         match request {
-            Request::Destroy => {}
+            Request::Destroy => state.record(Req::DecorationDestroyed(name)),
             request => {
-                if state.update_state("decoration request") {
-                    state.record(Req::Other(format!("decoration {request:?}")));
+                if !state.update_state("decoration request") {
+                    return;
+                }
+                if state.windows.get(&name).is_some_and(|w| w.closed) {
+                    // Inert, as limen makes it; not a mistake of metator's.
+                    return;
+                }
+                match request {
+                    Request::SetOffset { x, y } => state.record(Req::DecorationOffset(name, x, y)),
+                    Request::SyncNextCommit => {
+                        state.syncs.insert(data.surface);
+                        state.record(Req::SyncNextCommit(name));
+                    }
+                    other => state.record(Req::Other(format!("decoration {name} {other:?}"))),
                 }
             }
         }
     }
 }
 
-impl Dispatch<limen_shell_surface_v1::LimenShellSurfaceV1, ()> for Fake {
+impl Dispatch<limen_shell_surface_v1::LimenShellSurfaceV1, ShellData> for Fake {
     fn request(
         state: &mut Self,
         _: &Client,
         _: &limen_shell_surface_v1::LimenShellSurfaceV1,
         request: limen_shell_surface_v1::Request,
-        _: &(),
+        data: &ShellData,
         _: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
         use limen_shell_surface_v1::Request;
         match request {
-            Request::Destroy => {}
+            Request::Destroy => state.record(Req::ShellDestroyed(data.number)),
             Request::GetNode { id } => {
-                init.init(id, NodeData { window: "shell".into() });
+                init.init(
+                    id,
+                    NodeData {
+                        window: format!("shell {}", data.number),
+                    },
+                );
             }
             request => {
                 if state.update_state("shell surface request") {
+                    if let Request::SyncNextCommit = request {
+                        state.syncs.insert(data.surface);
+                    }
                     state.record(Req::Other(format!("shell surface {request:?}")));
                 }
             }
+        }
+    }
+}
+
+impl GlobalDispatch<WlCompositor, ()> for Fake {
+    fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, resource: New<WlCompositor>, _: &(), init: &mut DataInit<'_, Self>) {
+        init.init(resource, ());
+    }
+}
+
+impl Dispatch<WlCompositor, ()> for Fake {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &WlCompositor,
+        request: wl_compositor::Request,
+        _: &(),
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        if let wl_compositor::Request::CreateSurface { id } = request {
+            init.init(id, ());
+        }
+    }
+}
+
+impl Dispatch<WlSurface, ()> for Fake {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        surface: &WlSurface,
+        request: wl_surface::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        let id = surface.id().protocol_id();
+        match request {
+            wl_surface::Request::Commit => {
+                state.syncs.remove(&id);
+                state.record(Req::SurfaceCommit(id));
+            }
+            wl_surface::Request::Destroy => {
+                if state.syncs.contains(&id) {
+                    state.errors.push(format!("surface {id} destroyed between sync_next_commit and its commit"));
+                }
+                state.record(Req::SurfaceDestroyed(id));
+            }
+            _ => {}
         }
     }
 }

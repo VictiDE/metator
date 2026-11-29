@@ -6,6 +6,7 @@
 
 mod fake;
 mod features;
+mod frames;
 
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Sender};

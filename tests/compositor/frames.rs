@@ -1,0 +1,361 @@
+//! What metator asks of the compositor for its frames, menu, switcher and
+//! overview, against the fake compositor, with a stage that draws nothing:
+//! it commits the surface itself where scaena would present a frame.
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::net::UnixStream;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use limen_protocols::window_management::server::limen_window_v1::DecorationHint;
+use metator::chrome::stage::{
+    BeforeCommit, Committed, Kind, Mods, Pointer, SceneId, Stage, StageEvent, Ticket, Value, View,
+};
+use victi_config::MetatorConfig;
+use wayland_client::Proxy;
+use wayland_client::protocol::wl_surface::WlSurface;
+use wayland_server::protocol::wl_compositor::WlCompositor;
+
+use super::fake::{Fake, Req};
+use super::{Harness, count, desktop, index, s};
+
+/// What the stage was asked, for the test to read.
+#[derive(Default)]
+pub struct StageLog {
+    /// Each scene started: kind, id, surface (protocol id).
+    pub started: Vec<(Kind, SceneId, u32)>,
+    pub stopped: Vec<SceneId>,
+    /// Each redraw at a new size: scene, size.
+    pub resized: Vec<(SceneId, (u32, u32))>,
+    pub values: Vec<(SceneId, Value)>,
+}
+
+#[derive(Clone, Default)]
+pub struct Shared {
+    pub log: Arc<Mutex<StageLog>>,
+    events: Arc<Mutex<Vec<(SceneId, StageEvent)>>>,
+    waker: Arc<Mutex<Option<UnixStream>>>,
+}
+
+impl Shared {
+    /// A scene asks for something, as scaena's events would.
+    pub fn send(&self, scene: SceneId, event: StageEvent) {
+        self.events.lock().unwrap().push((scene, event));
+        if let Some(w) = self.waker.lock().unwrap().as_mut() {
+            let _ = w.write_all(&[1]);
+        }
+    }
+
+    pub fn scene_on(&self, surface: u32) -> SceneId {
+        let log = self.log.lock().unwrap();
+        log.started.iter().find(|(_, _, s)| *s == surface).map(|(_, id, _)| *id).expect("a scene on that surface")
+    }
+
+    pub fn kinds(&self) -> Vec<Kind> {
+        self.log.lock().unwrap().started.iter().map(|(k, _, _)| *k).collect()
+    }
+}
+
+struct TestStage {
+    shared: Shared,
+    surfaces: HashMap<SceneId, Vec<WlSurface>>,
+    wake: UnixStream,
+    next: u64,
+}
+
+struct Done;
+
+impl Ticket for Done {
+    fn wait(&mut self, _: Duration) -> Committed {
+        Committed::Synced
+    }
+
+    fn poll(&mut self) -> Option<Committed> {
+        Some(Committed::Synced)
+    }
+}
+
+impl Stage for TestStage {
+    fn start(&mut self, kind: Kind, views: Vec<View>, values: &[Value]) -> Result<SceneId, String> {
+        self.next += 1;
+        let id = SceneId(self.next);
+        let surface = views.first().map_or(0, |v| v.surface.id().protocol_id());
+        let mut log = self.shared.log.lock().unwrap();
+        log.started.push((kind, id, surface));
+        log.values.extend(values.iter().map(|v| (id, v.clone())));
+        // scaena attaches a buffer from its first frame on.
+        for v in &views {
+            v.surface.commit();
+        }
+        self.surfaces.insert(id, views.into_iter().map(|v| v.surface).collect());
+        Ok(id)
+    }
+
+    fn set(&mut self, id: SceneId, values: &[Value]) {
+        self.shared.log.lock().unwrap().values.extend(values.iter().map(|v| (id, v.clone())));
+    }
+
+    fn resize(
+        &mut self,
+        id: SceneId,
+        sheet: usize,
+        size: (u32, u32),
+        _: f64,
+        values: &[Value],
+        before_commit: Option<BeforeCommit>,
+    ) -> Box<dyn Ticket> {
+        self.set(id, values);
+        self.shared.log.lock().unwrap().resized.push((id, size));
+        if let Some(f) = before_commit {
+            f();
+        }
+        if let Some(surface) = self.surfaces.get(&id).and_then(|s| s.get(sheet)) {
+            surface.commit();
+        }
+        Box::new(Done)
+    }
+
+    fn pointer(&mut self, _: SceneId, _: usize, _: Pointer) {}
+    fn key(&mut self, _: SceneId, _: u32, _: Mods, _: u32, _: bool) {}
+    fn keyboard_focus(&mut self, _: SceneId, _: usize, _: bool) {}
+    fn emit(&mut self, _: SceneId, _: &str, _: Option<f32>) {}
+
+    fn stop(&mut self, id: SceneId) {
+        self.surfaces.remove(&id);
+        self.shared.log.lock().unwrap().stopped.push(id);
+    }
+
+    fn presented(&self, _: SceneId, _: usize) -> bool {
+        true
+    }
+
+    fn drain(&mut self) -> Vec<(SceneId, StageEvent)> {
+        let mut sink = [0u8; 64];
+        while matches!(self.wake.read(&mut sink), Ok(n) if n > 0) {}
+        std::mem::take(&mut *self.shared.events.lock().unwrap())
+    }
+
+    fn fd(&self) -> Option<BorrowedFd<'_>> {
+        Some(self.wake.as_fd())
+    }
+}
+
+impl Harness {
+    /// metator with a compositor global and the test stage, on the usual
+    /// desktop (one output, one seat).
+    fn with_stage() -> (Harness, Shared) {
+        let mut h = Harness::new();
+        h.handle.create_global::<Fake, WlCompositor, ()>(6, ());
+        h.globals += 1;
+        let shared = Shared::default();
+        let stage_shared = shared.clone();
+        h.connect_with(MetatorConfig::default(), None, move |options| {
+            options.chrome.stage = Some(Box::new(move |_| {
+                let (wake, waker) = UnixStream::pair().map_err(|e| e.to_string())?;
+                wake.set_nonblocking(true).map_err(|e| e.to_string())?;
+                *stage_shared.waker.lock().unwrap() = Some(waker);
+                Ok(Box::new(TestStage {
+                    shared: stage_shared,
+                    surfaces: HashMap::new(),
+                    wake,
+                    next: 0,
+                }) as Box<dyn Stage>)
+            }));
+        });
+        desktop(&mut h);
+        (h, shared)
+    }
+
+    /// Lets metator read what the stage sent and ask for an update.
+    fn settle_stage(&mut self) {
+        let dirty = self.fake.dirty_requests;
+        self.pump_until("metator to ask for an update", |f| f.dirty_requests > dirty);
+    }
+}
+
+fn decoration_surface(log: &[Req], name: &str) -> u32 {
+    log.iter()
+        .find_map(|r| match r {
+            Req::Decoration(w, surface) if w == name => Some(*surface),
+            _ => None,
+        })
+        .expect("a decoration")
+}
+
+fn propose(log: &[Req], name: &str) -> Option<(i32, i32)> {
+    log.iter().rev().find_map(|r| match r {
+        Req::Propose(w, x, y) if w == name => Some((*x, *y)),
+        _ => None,
+    })
+}
+
+#[test]
+fn a_frame_follows_its_window() {
+    // The same window without frames, for its slot.
+    let mut plain = Harness::new();
+    plain.connect(MetatorConfig::default(), None);
+    desktop(&mut plain);
+    plain.add_window("w1");
+    let bare = plain.update();
+    let slot = super::position(&bare, "w1").unwrap();
+    let slot_size = propose(&bare, "w1").unwrap();
+
+    let (mut h, stage) = Harness::with_stage();
+    h.add_window("w1");
+    let log = h.update();
+    // Server-side decorations, a decoration below the window, a scene on it.
+    assert!(log.contains(&Req::DecorationMode(s("w1"), 1)), "{log:?}");
+    let surface = decoration_surface(&log, "w1");
+    assert!(index(&log, &Req::GetNode(s("w1"))) < index(&log, &Req::Decoration(s("w1"), surface)));
+    assert_eq!(stage.kinds(), [Kind::Frame]);
+    // Tiled: a 2 px border is part of the slot; the client gets the rest.
+    assert_eq!(super::position(&log, "w1"), Some((slot.0 + 2, slot.1 + 2)));
+    assert_eq!(propose(&log, "w1"), Some((slot_size.0 - 4, slot_size.1 - 4)));
+    assert!(!log.iter().any(|r| matches!(r, Req::SyncNextCommit(_))), "nothing to draw round yet");
+
+    // The window commits that size: the frame is drawn round it in this
+    // update, committed after sync_next_commit and before update_finish.
+    let (w, h_) = (slot_size.0 - 4, slot_size.1 - 4);
+    h.resize("w1", w, h_);
+    let log = h.update();
+    assert!(log.contains(&Req::DecorationOffset(s("w1"), -10, -10)), "reach 8 + border 2: {log:?}");
+    let sync = index(&log, &Req::SyncNextCommit(s("w1")));
+    let commit = index(&log, &Req::SurfaceCommit(surface));
+    assert!(sync < commit && commit < index(&log, &Req::UpdateFinish));
+    assert!(log.contains(&Req::Clip(s("w1"), w, h_, [10.0; 4])), "rounded like the frame: {log:?}");
+    let scene = stage.scene_on(surface);
+    assert_eq!(stage.log.lock().unwrap().resized.last(), Some(&(scene, ((w + 20) as u32, (h_ + 20) as u32))));
+    // Its model size is the outer one: nothing moves.
+    assert_eq!(propose(&log, "w1"), None);
+
+    // A new title: drawn, no new size, no sync.
+    h.window("w1").title(Some("other".into()));
+    let log = h.update();
+    assert!(!log.contains(&Req::SyncNextCommit(s("w1"))));
+    assert!(
+        stage.log.lock().unwrap().values.contains(&(scene, Value::text("frame.title", "other"))),
+        "the title reached the scene"
+    );
+
+    // Closed: the scene stops, the decoration and its surface go.
+    h.close("w1");
+    let log = h.update();
+    assert!(log.contains(&Req::DecorationDestroyed(s("w1"))));
+    assert!(index(&log, &Req::DecorationDestroyed(s("w1"))) < index(&log, &Req::SurfaceDestroyed(surface)));
+    assert_eq!(stage.log.lock().unwrap().stopped, [scene]);
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+#[test]
+fn windows_that_draw_their_own_get_no_frame() {
+    let (mut h, stage) = Harness::with_stage();
+    let w = h.add_window("w1");
+    w.decoration_hint(DecorationHint::OnlyClient);
+    let log = h.update();
+    assert!(!log.iter().any(|r| matches!(r, Req::DecorationMode(..) | Req::Decoration(..))), "{log:?}");
+    assert!(stage.kinds().is_empty());
+}
+
+#[test]
+fn a_stacked_window_gets_a_title_bar_and_loses_it_maximized() {
+    let (mut h, stage) = Harness::with_stage();
+    h.update(); // bindings
+    h.press(super::KEY_SPACE, super::SUPER); // toggle-mode: stacking
+    h.update();
+    h.add_window("w1");
+    let log = h.update();
+    let surface = decoration_surface(&log, "w1");
+    h.resize("w1", 400, 300);
+    let log = h.update();
+    assert!(log.contains(&Req::DecorationOffset(s("w1"), -10, -40)), "{log:?}");
+    assert!(log.contains(&Req::Clip(s("w1"), 400, 300, [0.0, 0.0, 10.0, 10.0])));
+    let scene = stage.scene_on(surface);
+
+    // The frame asks: maximize. The window is maximized, its frame goes.
+    stage.send(scene, StageEvent::Maximize);
+    h.settle_stage();
+    let log = h.update();
+    assert!(log.iter().any(|r| matches!(r, Req::States(w, bits) if w == "w1" && bits & 1 != 0)), "{log:?}");
+    assert!(log.contains(&Req::DecorationOffset(s("w1"), 0, 0)));
+    assert!(log.contains(&Req::SyncNextCommit(s("w1"))), "redrawn without a frame, in step");
+    assert!(log.contains(&Req::Clip(s("w1"), 0, 0, [0.0; 4])), "no clip when maximized");
+
+    // The frame asks: close.
+    stage.send(scene, StageEvent::Close);
+    h.settle_stage();
+    let log = h.update();
+    assert!(log.contains(&Req::Close(s("w1"))));
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+#[test]
+fn minimize_hides_until_the_switcher_brings_it_back() {
+    let (mut h, stage) = Harness::with_stage();
+    h.add_window("w1");
+    h.add_window("w2");
+    let log = h.update();
+    let surface = decoration_surface(&log, "w2");
+    let scene = stage.scene_on(surface);
+    stage.send(scene, StageEvent::Minimize);
+    h.settle_stage();
+    let log = h.update();
+    assert!(log.contains(&Req::Hide(s("w2"))));
+    assert!(log.contains(&Req::Focus(s("w1"))), "focus goes back");
+
+    // Alt+Tab: the switcher, a shell surface with the keyboard.
+    h.press(0xff09, 8);
+    let log = h.update();
+    let shell = log
+        .iter()
+        .find_map(|r| match r {
+            Req::ShellSurface(n, _) => Some(*n),
+            _ => None,
+        })
+        .expect("a shell surface");
+    assert!(log.contains(&Req::FocusShell(shell)));
+    assert_eq!(stage.kinds().last(), Some(&Kind::Switcher));
+    let log = stage.log.lock().unwrap();
+    assert!(log.values.iter().any(|(_, v)| *v == Value::fact("sw.1.minimized", true)), "w2 listed as minimized");
+}
+
+#[test]
+fn the_overview_scales_the_windows_and_comes_back() {
+    let (mut h, stage) = Harness::with_stage();
+    h.add_window("w1");
+    h.add_window("w2");
+    h.update();
+    h.resize("w1", 944, 1020);
+    h.resize("w2", 944, 1020);
+    h.update();
+    h.press(0xff09, 64); // Super+Tab
+    let log = h.update();
+    // Two shell surfaces: the backdrop at the bottom, the overlay on top
+    // with the keyboard; both windows scaled down.
+    let shells: Vec<u32> = log
+        .iter()
+        .filter_map(|r| match r {
+            Req::ShellSurface(n, _) => Some(*n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shells.len(), 2, "{log:?}");
+    assert!(log.contains(&Req::PlaceBottom(format!("shell {}", shells[0]))));
+    assert!(log.contains(&Req::PlaceTop(format!("shell {}", shells[1]))));
+    assert!(log.contains(&Req::FocusShell(shells[1])));
+    for w in ["w1", "w2"] {
+        assert!(log.iter().any(|r| matches!(r, Req::Scale(n, s) if n == w && *s < 1.0)), "{w} scaled: {log:?}");
+    }
+    assert_eq!(count(&log, |r| matches!(r, Req::Propose(..))), 0, "the windows keep their size");
+    assert_eq!(stage.kinds().iter().filter(|k| **k == Kind::Overview).count(), 2);
+
+    // Super+Tab again: back at scale 1, the surfaces go, focus comes back.
+    h.press(0xff09, 64);
+    let log = h.update();
+    assert!(log.contains(&Req::Scale(s("w1"), 1.0)) && log.contains(&Req::Scale(s("w2"), 1.0)));
+    assert!(log.contains(&Req::ShellDestroyed(shells[0])) && log.contains(&Req::ShellDestroyed(shells[1])));
+    let log2 = h.update();
+    assert!(log.contains(&Req::Focus(s("w2"))) || log2.contains(&Req::Focus(s("w2"))));
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
