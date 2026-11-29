@@ -229,6 +229,15 @@ focus = true                     # take focus when it opens
 opacity = 0.95                   # 0 to 1
 ```
 
+Four rule keys are metator's before victi-config has them (the seam, below; `rules::Rule` has them, `policy.rs` leaves them unset until victi-config reads them):
+
+```toml
+layout = "monocle"               # the layout of the workspace it opens on, when it is the first window there
+always_on_top = true             # kept above the other windows
+all_workspaces = true            # on every workspace of its output (and free)
+snap = "left"                    # its free geometry: "left" | "right" | "top-left" | "top-right" | "bottom-left" | "bottom-right" | "maximize"
+```
+
 Regular expressions are compiled here, not in victi-config, which has no regex dependency and only checks their delimiters. So a configuration that victi-config accepts can still be refused by metator when an expression does not compile (`rules[N]: invalid regular expression ...`). It is then treated like any invalid file: at start metator uses the default configuration, on a reload it keeps the last good one, and the error is logged. A rule that matches every window is written `app_id = "*"` (victi-config requires a matcher).
 
 Rules apply once, when a window opens, with the app id and title it has then (limen sends both before the update that announces the window). Matching by glob covers almost every real rule and is what people write without thinking; regular expressions (between slashes) are there for the rest.
@@ -419,7 +428,7 @@ Measured on the test machine (a dev build with optimized dependencies, headless 
 
 ## What the shell learns
 
-The bar needs the list of workspaces, the focused window and the mode. metator serves them on a socket of its own, `$XDG_RUNTIME_DIR/metator-<display>.sock`: line-delimited JSON with `state`, `subscribe` (an event stream of what changed after each update) and `action NAME [ARGS...]` for every action, versioned; `metator msg ...` is its command-line client. [docs/ipc.md](ipc.md) describes it and how it maps to `ext-workspace-v1` once limen serves that. The socket's threads never touch the model: the main loop publishes a snapshot (`state_out.rs`) after every update, and actions reach the main loop through the inbox.
+The bar needs the list of workspaces (with their layouts and names), the focused window and the mode; the screenshot tool needs every window's geometry as drawn. metator serves them on a socket of its own, `$XDG_RUNTIME_DIR/metator-<display>.sock`: line-delimited JSON with `state`, `subscribe` (an event stream of what changed after each update) and `action NAME [ARGS...]` for every action, versioned; `metator msg ...` is its command-line client. [docs/ipc.md](ipc.md) describes it and how it maps to `ext-workspace-v1` once limen serves that. The socket's threads never touch the model: the main loop publishes a snapshot (`state_out.rs`) after every update, and actions reach the main loop through the inbox. Every window is in it with its box as drawn (`Model::drawn_rect`: where it is shown, a tiled window clipped to its slot) and its content inside the frame (`Chrome::content_of`, the frame's insets), with its flags.
 
 ## Tests
 

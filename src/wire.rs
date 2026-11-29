@@ -473,7 +473,10 @@ impl Wm {
     pub(crate) fn publish_state(&mut self) {
         let bells = std::mem::take(&mut self.wire.bells);
         if let Some(server) = &self.wire.ipc {
-            server.publish(state_out::snapshot(&self.model));
+            let chrome = &self.chrome;
+            server.publish(state_out::snapshot_with(&self.model, |id, outer| {
+                chrome.content_of(id, outer)
+            }));
             for window in bells {
                 server.bell(window);
             }

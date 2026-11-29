@@ -720,6 +720,34 @@ impl Model {
         Some(rect)
     }
 
+    /// Where a window is drawn (its outer box, frame included): where it is
+    /// shown, and for a tiled window larger than its slot only the slot's
+    /// size of it (the rest is clipped). Outside the overview.
+    pub fn drawn_rect(&self, id: WindowId) -> Option<IRect> {
+        let window = self.windows.get(&id)?;
+        let mut rect = self.shown_rect(id)?;
+        if !self.uses_free(window)
+            && !window.fullscreen
+            && let Some(slot) = window.slot
+        {
+            rect.w = rect.w.min(slot.w);
+            rect.h = rect.h.min(slot.h);
+        }
+        Some(rect)
+    }
+
+    /// Whether a window is shown: on a shown workspace, not minimized, not
+    /// hidden by its layout (monocle, a tabbed column).
+    pub fn is_shown(&self, id: WindowId) -> bool {
+        let Some(window) = self.windows.get(&id) else {
+            return false;
+        };
+        self.is_visible(id)
+            && self
+                .workspace(window.workspace)
+                .is_none_or(|ws| !self.covered(ws, window))
+    }
+
     /// The topmost shown window under a point.
     pub fn window_at(&self, at: PointF) -> Option<WindowId> {
         self.stacking()

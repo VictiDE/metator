@@ -137,3 +137,50 @@ fn a_window_moves_to_a_workspace_and_the_view_stays() {
     );
     assert_eq!(model.focus(), None);
 }
+
+#[test]
+fn the_shell_sees_every_window_with_where_it_is_drawn() {
+    use metator::layout::Message;
+    use metator::model::WindowInfo;
+    let mut model = model(Mode::Tiling);
+    for n in 1..=3 {
+        model.apply(Input::WindowOpened {
+            id: w(n),
+            info: WindowInfo {
+                identifier: Some(format!("win-{n}")),
+                app_id: Some("foot".into()),
+                ..WindowInfo::default()
+            },
+        });
+    }
+    // w3 in w2's column, tabbed; w1 floating.
+    command(
+        &mut model,
+        Command::Layout(Message::ConsumeIntoColumn(Horizontal::Left)),
+    );
+    command(&mut model, Command::Layout(Message::ToggleTabbed));
+    command(&mut model, Command::FocusWindow(w(1)));
+    command(&mut model, Command::ToggleFloating);
+    command(&mut model, Command::ToggleOnTop);
+    model.targets();
+    let state = metator::state_out::snapshot(&model);
+    let ids: Vec<_> = state.windows.iter().map(|w| w.id.clone().unwrap()).collect();
+    assert_eq!(
+        ids,
+        ["win-2", "win-3", "win-1"],
+        "the layout's order, then the free ones"
+    );
+    let w2 = &state.windows[0];
+    assert!(w2.tiled && w2.tabbed && !w2.visible, "behind its tab");
+    assert_eq!(w2.rect, Some([8, 8, 948, 1064]));
+    assert_eq!(w2.content, w2.rect, "no frame here");
+    let w3 = &state.windows[1];
+    assert!(w3.visible && w3.tabbed);
+    let w1 = &state.windows[2];
+    assert!(w1.floating && w1.always_on_top && w1.focused && !w1.tiled);
+    assert_eq!((w1.output.as_deref(), w1.workspace), (Some("DP-1"), Some(1)));
+    assert_eq!(
+        state.outputs[0].workspaces[0].window_ids,
+        [Some("win-2".into()), Some("win-3".into()), Some("win-1".into())]
+    );
+}

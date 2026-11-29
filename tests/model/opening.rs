@@ -216,3 +216,54 @@ fn rules_open_windows_maximized_or_fullscreen_and_without_focus() {
     let at = |n| stack.iter().position(|&x| x == w(n)).unwrap();
     assert!(at(3) < at(2), "it opens behind the focused window: {stack:?}");
 }
+
+#[test]
+fn rules_choose_a_layout_on_top_all_workspaces_and_a_snap_zone() {
+    use metator::layout::Kind;
+    use metator::stack::snap::Zone;
+    let mut model = model(Mode::Tiling);
+    model.apply(Input::Rules(vec![
+        Rule {
+            layout: Some(Kind::Monocle),
+            ..rule("browser")
+        },
+        Rule {
+            always_on_top: Some(true),
+            all_workspaces: Some(true),
+            ..rule("clock")
+        },
+        Rule {
+            snap: Some(Zone::Right),
+            floating: Some(true),
+            ..rule("notes")
+        },
+        Rule {
+            snap: Some(Zone::Maximize),
+            floating: Some(true),
+            ..rule("big")
+        },
+    ]));
+    // The first window of a workspace chooses its layout; a later one does
+    // not change it.
+    open(&mut model, 1, app("browser"));
+    assert_eq!(model.outputs()[0].workspaces[0].layout().name(), "monocle");
+    command(&mut model, Command::SetLayout(Kind::Grid));
+    open(&mut model, 2, app("browser"));
+    assert_eq!(model.outputs()[0].workspaces[0].layout().name(), "grid");
+
+    open(&mut model, 3, app("clock"));
+    let clock = model.window(w(3)).unwrap();
+    assert!(clock.on_top && clock.sticky && clock.floating);
+    command(&mut model, Command::FocusWorkspace(2));
+    assert!(visible(&model.targets(), 3), "on the other workspace too");
+    command(&mut model, Command::FocusWorkspace(1));
+
+    open(&mut model, 4, app("notes"));
+    let t = model.targets();
+    assert_eq!(rect(&t, 4), IRect::new(960, 0, 960, 1080));
+    assert_eq!(model.window(w(4)).unwrap().snapped.unwrap().zone, Zone::Right);
+    assert_eq!(t.stack.last(), Some(&w(3)), "the clock on top of it");
+
+    open(&mut model, 5, app("big"));
+    assert!(model.targets().windows[&w(5)].maximized);
+}

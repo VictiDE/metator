@@ -171,6 +171,9 @@ pub fn events(old: Option<&State>, new: &State) -> Vec<Value> {
     if old.is_none_or(|o| o.attention != new.attention) {
         out.push(json!({ "event": "attention", "attention": new.attention }));
     }
+    if old.is_none_or(|o| o.windows != new.windows) {
+        out.push(json!({ "event": "windows", "windows": new.windows }));
+    }
     out
 }
 
@@ -441,7 +444,7 @@ mod tests {
     fn events_name_what_changed() {
         let mut model = Model::new(Mode::Tiling, crate::layout::LayoutParams::default());
         let before = crate::state_out::snapshot(&model);
-        assert_eq!(events(None, &before).len(), 4, "everything is new to a new subscriber");
+        assert_eq!(events(None, &before).len(), 5, "everything is new to a new subscriber");
         assert!(events(Some(&before), &before).is_empty());
         model.apply(crate::model::Input::Command(Command::ToggleMode));
         let after = crate::state_out::snapshot(&model);

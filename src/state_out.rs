@@ -1,5 +1,6 @@
 //! What the shell needs to know, as plain data: outputs with their
-//! workspaces (shown, occupied, urgent), the focused window and the mode.
+//! workspaces (shown, occupied, urgent, layout), the focused window, the
+//! mode, and every window with its geometry as drawn and its flags.
 //!
 //! [`snapshot`] reads it off the model after every update; the IPC
 //! (`crate::ipc`) serves it as JSON and sends the parts that changed to
@@ -7,7 +8,8 @@
 
 use serde::Serialize;
 
-use crate::model::{Mode, Model};
+use crate::geom::IRect;
+use crate::model::{Mode, Model, WindowId};
 
 /// The version of the IPC and of this state's shape.
 pub const VERSION: u32 = 1;
@@ -26,6 +28,47 @@ pub struct State {
     /// The windows that ask for attention (urgent, or rang the bell while
     /// another had focus), until they get focus.
     pub attention: Vec<WindowState>,
+    /// Every window, output by output, workspace by workspace, in each in
+    /// the layout's order and then the free ones.
+    pub windows: Vec<WindowEntry>,
+}
+
+/// One window with where it is drawn and what it is (`windows` in the
+/// state; `docs/ipc.md`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WindowEntry {
+    /// The compositor's identifier of the window.
+    pub id: Option<String>,
+    pub app_id: Option<String>,
+    pub title: Option<String>,
+    pub output: Option<String>,
+    /// The workspace's index on its output, from 1, and its id.
+    pub workspace: Option<usize>,
+    pub workspace_id: u64,
+    /// The box drawn on screen, frame included (x, y, width, height in
+    /// global logical pixels); null while it has no place yet.
+    pub rect: Option<[i32; 4]>,
+    /// The window's own content inside its frame (the same as `rect`
+    /// without a frame).
+    pub content: Option<[i32; 4]>,
+    /// On screen: its workspace shown, not minimized, not hidden by its
+    /// layout (monocle, a tabbed column's other tabs).
+    pub visible: bool,
+    pub focused: bool,
+    /// In the tiled layout (tiling mode, not floating).
+    pub tiled: bool,
+    pub floating: bool,
+    pub maximized: bool,
+    pub fullscreen: bool,
+    pub minimized: bool,
+    pub urgent: bool,
+    pub always_on_top: bool,
+    pub all_workspaces: bool,
+    /// The zone a free window is snapped to (`left`, `top-right`...), or
+    /// null.
+    pub snapped: Option<&'static str>,
+    /// One of a tabbed column's tabs.
+    pub tabbed: bool,
 }
 
 /// A window, as the shell names it.
@@ -75,6 +118,8 @@ pub struct WorkspaceState {
     /// Its name, for a workspace named in the settings (`focus-workspace
     /// NAME`), else null.
     pub name: Option<String>,
+    /// Its windows' `id`s, in the order of `windows`.
+    pub window_ids: Vec<Option<String>>,
 }
 
 /// What a workspace's layout says about itself (`Layout::info`): the
@@ -125,8 +170,15 @@ pub struct FocusState {
     pub fullscreen: bool,
 }
 
-/// The state of a model.
+/// The state of a model, with the windows' content where their box is (no
+/// frames known).
 pub fn snapshot(model: &Model) -> State {
+    snapshot_with(model, |_, _| None)
+}
+
+/// The state of a model; `content` says where a window's content lies in
+/// its outer box (from its frame), if it is not the whole box.
+pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<IRect>) -> State {
     let focus = model.focus().and_then(|id| model.window(id));
     let focused_ws = focus.map(|w| w.workspace);
     let outputs = model
@@ -152,6 +204,11 @@ pub fn snapshot(model: &Model) -> State {
                     layout: ws.layout().name(),
                     layout_state: LayoutState::of(&ws.layout().info()),
                     name: ws.name.clone(),
+                    window_ids: ordered(ws)
+                        .into_iter()
+                        .filter_map(|w| model.window(w))
+                        .map(|w| w.info.identifier.clone())
+                        .collect(),
                 })
                 .collect(),
         })
@@ -193,6 +250,40 @@ pub fn snapshot(model: &Model) -> State {
             }
         })
         .collect();
+    let mut windows = Vec::new();
+    for output in model.outputs() {
+        for (i, ws) in output.workspaces.iter().enumerate() {
+            for id in ordered(ws) {
+                let Some(window) = model.window(id) else {
+                    continue;
+                };
+                let rect = model.drawn_rect(id);
+                let tabbed = model.tabs(id).is_some();
+                windows.push(WindowEntry {
+                    id: window.info.identifier.clone(),
+                    app_id: window.info.app_id.clone(),
+                    title: window.info.title.clone(),
+                    output: Some(output.key.clone()),
+                    workspace: Some(i + 1),
+                    workspace_id: ws.id.0,
+                    rect: rect.map(self::rect),
+                    content: rect.map(|r| self::rect(content(id, r).unwrap_or(r))),
+                    visible: model.is_shown(id),
+                    focused: model.focus() == Some(id),
+                    tiled: model.mode() == Mode::Tiling && !window.floating && !window.minimized,
+                    floating: window.floating,
+                    maximized: window.maximized,
+                    fullscreen: window.fullscreen,
+                    minimized: window.minimized,
+                    urgent: window.urgent,
+                    always_on_top: window.on_top,
+                    all_workspaces: window.sticky,
+                    snapped: window.snapped.map(|s| s.zone.name()),
+                    tabbed,
+                });
+            }
+        }
+    }
     State {
         version: VERSION,
         mode: match model.mode() {
@@ -210,7 +301,18 @@ pub fn snapshot(model: &Model) -> State {
         outputs,
         focus,
         attention,
+        windows,
     }
+}
+
+/// A workspace's windows: the layout's order, then the others in the
+/// order they came.
+fn ordered(ws: &crate::model::Workspace) -> Vec<WindowId> {
+    let mut order = ws.layout().windows();
+    let rest: Vec<WindowId> = ws.windows.iter().copied().filter(|w| !order.contains(w)).collect();
+    order.extend(rest);
+    order.retain(|w| ws.windows.contains(w));
+    order
 }
 
 fn rect(r: crate::geom::IRect) -> [i32; 4] {

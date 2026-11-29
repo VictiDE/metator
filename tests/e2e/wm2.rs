@@ -137,6 +137,28 @@ fn every_layout_with_one_three_and_six_windows() {
     let st = s.wait_for("a in f's cell", |st| rect(st, "a")[..2] == [fx, fy]);
     assert_eq!(rect(&st, "b")[..2], [ax, ay], "b moved up to the first cell");
     s.picture("layout-grid-dragged");
+
+    // The shell's view of every window is where limen draws it: the
+    // content inside the frame, the box with it.
+    let state = ipc.request("state")["state"].clone();
+    for w in state["windows"].as_array().unwrap() {
+        let id = w["app_id"].as_str().unwrap();
+        let content: Vec<i64> = w["content"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap())
+            .collect();
+        assert_eq!(content, rect(&st, id), "{id}: {w}");
+        assert_eq!(w["visible"], true);
+        let outer: Vec<i64> = w["rect"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_i64().unwrap())
+            .collect();
+        assert!(outer[2] > content[2], "the frame is part of the box");
+    }
 }
 
 /// Whether the scenes have what `scenes-proposed/` adds (the frame's tabs).

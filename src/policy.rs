@@ -219,6 +219,12 @@ fn rule(rule: &victi_config::Rule) -> Result<Rule, String> {
         maximized: rule.maximized,
         focus: rule.focus,
         opacity: rule.opacity,
+        // victi-config's rules have no such keys yet (the seam): see
+        // docs/architecture.md, "Settings victi-config does not have yet".
+        layout: None,
+        always_on_top: None,
+        all_workspaces: None,
+        snap: None,
     })
 }
 

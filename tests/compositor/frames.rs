@@ -944,3 +944,23 @@ fn a_tabbed_column_s_frame_names_its_tabs_and_a_click_on_one_shows_it() {
     assert!(log.contains(&Req::Focus(s("w1"))));
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
+
+#[test]
+fn the_shell_sees_where_a_framed_window_and_its_content_are() {
+    let path = super::features::socket_path("framed");
+    let socket = path.clone();
+    let (mut h, _stage) = Harness::with_stage_and(move |o| o.ipc_socket = Some(socket));
+    h.add_window("w1");
+    h.update();
+    // It takes the size it is proposed: the slot less the border.
+    h.resize("w1", 944, 1020);
+    h.update();
+    let mut ipc = super::features::Ipc::connect(&path);
+    let state = ipc.request("state")["state"].clone();
+    let w1 = &state["windows"][0];
+    // The column's slot is the outer box; the 2 px border is the frame's.
+    assert_eq!(w1["rect"], serde_json::json!([8, 48, 948, 1024]), "{w1}");
+    assert_eq!(w1["content"], serde_json::json!([10, 50, 944, 1020]));
+    assert_eq!(w1["visible"], true);
+    assert_eq!(h.finish(), metator::Exit::Finished);
+}

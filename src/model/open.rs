@@ -34,7 +34,15 @@ impl Model {
         let rule = rules::resolve(&self.rules, &info);
         let parent = info.parent.filter(|p| self.windows.contains_key(p));
         let ws_id = self.workspace_for(&rule, parent);
-        let floating = rule.floating.unwrap_or(parent.is_some() || info.fixed_size().is_some());
+        // On every workspace means free.
+        let sticky = rule.all_workspaces.unwrap_or(false);
+        let floating = sticky || rule.floating.unwrap_or(parent.is_some() || info.fixed_size().is_some());
+        // The first window of a workspace may choose its layout.
+        if let Some(kind) = rule.layout
+            && self.workspace(ws_id).is_some_and(|w| w.is_empty())
+        {
+            self.set_workspace_layout(ws_id, kind);
+        }
 
         let mut window = Window::new(id, ws_id);
         window.floating = floating;
@@ -44,6 +52,22 @@ impl Model {
         let (free, centre) = self.initial_free(&rule, &info, parent, ws_id, floating);
         window.free = free;
         window.centre_on_commit = centre;
+        window.on_top = rule.always_on_top.unwrap_or(false);
+        window.sticky = sticky;
+        // Snapped from the start: the zone's rectangle, and what it had
+        // otherwise (or the middle of the area) to go back to.
+        if let (Some(zone), Some(area)) = (rule.snap, self.area_of(ws_id)) {
+            if zone == crate::stack::snap::Zone::Maximize {
+                window.maximized = true;
+            } else {
+                let restore = free
+                    .filter(|_| !centre)
+                    .unwrap_or_else(|| area.centred(crate::stack::place::fallback_size(area)));
+                window.free = Some(zone.rect(area));
+                window.centre_on_commit = false;
+                window.snapped = Some(super::window::Snapped { zone, restore });
+            }
+        }
         window.info = info;
         let take_focus = rule.focus.unwrap_or(true);
 

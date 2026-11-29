@@ -150,6 +150,10 @@ fn the_shell_reads_state_follows_events_and_runs_actions() {
     let mode = events.read();
     assert_eq!(mode["event"], "mode", "{mode}");
     assert_eq!(mode["mode"], "stacking");
+    // The windows are no longer tiled.
+    let windows = events.read();
+    assert_eq!(windows["event"], "windows", "{windows}");
+    assert_eq!(windows["windows"][0]["tiled"], false);
 
     // The empty workspace: the windows are hidden, focus goes.
     assert_eq!(ipc.request("action focus-workspace 2")["ok"], true);
@@ -165,6 +169,9 @@ fn the_shell_reads_state_follows_events_and_runs_actions() {
     let focus = events.read();
     assert_eq!(focus["event"], "focus");
     assert_eq!(focus["focus"], Value::Null);
+    let windows = events.read();
+    assert_eq!(windows["event"], "windows");
+    assert_eq!(windows["windows"][0]["visible"], false, "hidden with their workspace");
 
     // Window titles reach the shell.
     h.window("w1").title(Some("renamed".into()));

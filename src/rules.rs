@@ -22,7 +22,9 @@
 use std::fmt;
 
 use crate::geom::{Point, Size};
+use crate::layout::Kind;
 use crate::model::WindowInfo;
+use crate::stack::snap::Zone;
 
 /// An app id or title pattern.
 #[derive(Clone)]
@@ -141,6 +143,16 @@ pub struct Rule {
     pub focus: Option<bool>,
     /// The opacity of the window, 0 to 1.
     pub opacity: Option<f64>,
+    /// The layout of the workspace the window opens on, when it is the
+    /// first window there.
+    pub layout: Option<Kind>,
+    /// Kept above the other windows.
+    pub always_on_top: Option<bool>,
+    /// On every workspace of its output (and free).
+    pub all_workspaces: Option<bool>,
+    /// Its free geometry is this zone of the usable area (a half, a
+    /// quarter; `maximize` maximizes it).
+    pub snap: Option<Zone>,
 }
 
 impl Rule {
@@ -167,6 +179,10 @@ pub struct Resolved {
     pub maximized: Option<bool>,
     pub focus: Option<bool>,
     pub opacity: Option<f64>,
+    pub layout: Option<Kind>,
+    pub always_on_top: Option<bool>,
+    pub all_workspaces: Option<bool>,
+    pub snap: Option<Zone>,
 }
 
 /// Merges every rule that matches, later ones overriding earlier ones.
@@ -188,7 +204,11 @@ pub fn resolve(rules: &[Rule], info: &WindowInfo) -> Resolved {
             fullscreen,
             maximized,
             focus,
-            opacity
+            opacity,
+            layout,
+            always_on_top,
+            all_workspaces,
+            snap
         );
     }
     out

@@ -479,6 +479,13 @@ impl Chrome {
     }
 
     /// A content size the window reported, as an outer size.
+    /// Where a window's content lies in its outer box (`outer`), when it
+    /// has a frame.
+    pub fn content_of(&self, id: WindowId, outer: IRect) -> Option<IRect> {
+        let insets = self.decided.get(&id)?.insets;
+        (insets != Insets::NONE).then(|| insets.inner_rect(outer))
+    }
+
     pub fn outer_size(&self, id: WindowId, inner: Size) -> Size {
         self.insets(id).outer(inner)
     }

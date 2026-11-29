@@ -83,9 +83,10 @@ metator's own actions, which victi-config cannot bind yet (they have built-in ch
       "usable_area": [0, 40, 1920, 1040],
       "workspaces": [
         {"index": 1, "id": 0, "active": true, "occupied": true, "urgent": false, "focused": true, "windows": 2,
-         "layout": "monocle", "layout_state": {"index": 2, "count": 2, "tabbed": false}, "name": "web"},
+         "layout": "monocle", "layout_state": {"index": 2, "count": 2, "tabbed": false}, "name": "web",
+         "window_ids": ["limen-window-3", "limen-window-7"]},
         {"index": 2, "id": 3, "active": false, "occupied": false, "urgent": false, "focused": false, "windows": 0,
-         "layout": "columns", "layout_state": {"count": 0, "tabbed": false}, "name": null}
+         "layout": "columns", "layout_state": {"count": 0, "tabbed": false}, "name": null, "window_ids": []}
       ]
     }
   ],
@@ -101,6 +102,12 @@ metator's own actions, which victi-config cannot bind yet (they have built-in ch
   },
   "attention": [
     {"window": "limen-window-9", "app_id": "org.gnome.Calendar", "title": "Calendar", "output": "DP-1", "workspace": 2}
+  ],
+  "windows": [
+    {"id": "limen-window-7", "app_id": "foot", "title": "~", "output": "DP-1", "workspace": 1, "workspace_id": 0,
+     "rect": [8, 48, 948, 1024], "content": [10, 50, 944, 1020], "visible": true, "focused": true,
+     "tiled": true, "floating": false, "maximized": false, "fullscreen": false, "minimized": false, "urgent": false,
+     "always_on_top": false, "all_workspaces": false, "snapped": null, "tabbed": false}
   ]
 }
 ```
@@ -111,6 +118,8 @@ metator's own actions, which victi-config cannot bind yet (they have built-in ch
 - `name` of a workspace: its name for a workspace named in the settings (which stays when empty), else `null`.
 - `layout_state` of a workspace, what its layout says about itself: `count` (tiled windows; for columns, columns), `index` (the active window's place from 1, for columns the active column's: monocle shows window `index` of `count`), `tabbed` (columns: the active column shows its windows as tabs), and for the layouts that have them `ratio` (master area, first split; two decimals), `masters`, `orientation` (`left`, `top`, `right`, `bottom`). Fields a layout has no notion of are left out.
 - `focus`: the focused window, or `null`. `window` is limen's window identifier (`limen_window_v1.identifier`), unique for the compositor's lifetime. `workspace` is the index on its output.
+- `windows`: every window, output by output, workspace by workspace (as `outputs` lists them), in each the layout's order and then the free ones. `id` is limen's identifier (as `focus.window`), `workspace` the index on its output (from 1) and `workspace_id` the workspace's `id`. `rect` is the box drawn on screen, frame included, `content` the window's own surface inside its frame (the same without a frame), both `[x, y, width, height]` in global logical pixels, or `null` while the window has no place yet (no output). A tiled window larger than its slot is drawn clipped to it, and so is `rect`. While the overview is open the windows are drawn scaled on its grid; `rect` stays where they are outside it. `visible`: on screen (its workspace shown, not minimized, not hidden by its layout: monocle's others, a tabbed column's other tabs). The flags: `tiled` (in the layout, tiling mode), `floating`, `maximized`, `fullscreen`, `minimized`, `urgent`, `always_on_top`, `all_workspaces`, `snapped` (the zone of a snapped free window: `left`, `right`, `top-left`, `top-right`, `bottom-left`, `bottom-right`, or `null`), `tabbed` (one of a tabbed column's tabs). What a screenshot tool needs for "this window" is `content` (or `rect` with the frame).
+- `window_ids` of a workspace: its windows' `id`s in the order of `windows`.
 - `attention`: the windows that ask for attention, until they get focus: urgent ones (limen's `urgent`, an activation the focus policy only marks) and ones that rang the bell while another had focus. Each as the `focus` names a window (no states). Their workspaces are also `urgent`.
 
 ## Events
@@ -123,13 +132,14 @@ After `subscribe`: `{"ok":true}`, then `{"event":"state","state":STATE}` with ev
 | `focus` | `focus` (as in the state, or `null`) | another window has focus, or the focused one changed title, app id or state |
 | `mode` | `mode`, `layout` | the mode or the focused workspace's layout changed |
 | `attention` | `attention` (as in the state) | a window began or stopped asking for attention |
+| `windows` | `windows` (as in the state) | a window came or went, moved, was resized, or a flag changed; sent after the others of the same update |
 | `bell` | `window` (the identifier, or `null` for a bell of no window) | a client rang the bell (`xdg_system_bell_v1`); one per ring, after the update that reported it, with no state of its own |
 
 A client that reads too slowly does not hold metator up: events queue for it; a client that has gone is dropped at the next event.
 
 ## Versioning
 
-`version` (in the state and the `version` reply) is 1. Additions that old clients can ignore (a new field, a new event, a new request, a new action) keep the version. Anything that changes or removes what is described here raises it. Clients should ignore fields and events they do not know.
+`version` (in the state and the `version` reply) is 1. Additions that old clients can ignore (a new field, a new event, a new request, a new action) keep the version. Added within version 1 so far: `layouts`, each workspace's `layout`, `layout_state`, `name` and `window_ids`, `windows` and its event, metator's own actions, `focus-workspace NAME`. Anything that changes or removes what is described here raises it. Clients should ignore fields and events they do not know.
 
 ## Later: `ext-workspace-v1`
 
