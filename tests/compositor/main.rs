@@ -430,10 +430,15 @@ fn metator_lays_out_windows_and_follows_bindings() {
     // Nothing else: the box follows the content, nodes start shown.
     assert_eq!(count(&log, |r| matches!(r, Req::Size(..) | Req::Hide(_))), 0);
 
-    // The windows answer with the size they were given: nothing to change.
+    // The windows answer with the size they were given: nothing to change
+    // but their tags (they have a size now).
     h.resize("w1", 948, 1024);
     h.resize("w2", 948, 1024);
-    assert_eq!(h.update(), [Req::UpdateFinish]);
+    let log = h.update();
+    assert!(
+        log.iter().all(|r| matches!(r, Req::UpdateFinish | Req::Tag(..))),
+        "{log:?}"
+    );
 
     // Closing the first window moves the second into the first column.
     h.close("w1");
