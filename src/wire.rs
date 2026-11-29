@@ -349,9 +349,11 @@ impl Wm {
     }
 
     /// A queued input, completed from the mirror: a new window comes with
-    /// what it said about itself.
-    pub(crate) fn enrich(&mut self, input: Input) -> Input {
-        match input {
+    /// what it said about itself. `None` for a window that came and went
+    /// between two updates: it never enters the model (the mirror forgot it
+    /// at `closed`), and its closing is nothing to the model either.
+    pub(crate) fn enrich(&mut self, input: Input) -> Option<Input> {
+        Some(match input {
             Input::WindowAdded { id } => match self.mirror.windows.get(&id) {
                 Some(window) => {
                     let info = framed_info(&self.chrome, id, window);
@@ -375,13 +377,17 @@ impl Wm {
                     }
                     Input::WindowOpened { id, info }
                 }
-                None => input,
+                None => {
+                    tracing::debug!("window {} closed before it was managed", id.0);
+                    return None;
+                }
             },
             Input::WindowClosed { id } => {
                 self.wire.fed_info.remove(&id);
                 self.wire.sent_opacity.remove(&id);
                 self.wire.direct.remove(&id);
                 self.chrome_forget(id);
+                self.model.window(id)?;
                 input
             }
             // The model works in outer boxes: a committed content size gets
@@ -395,7 +401,7 @@ impl Wm {
                 input
             }
             input => input,
-        }
+        })
     }
 
     /// After focus: pointer bindings on new seats, opacity, the layers a

@@ -288,7 +288,9 @@ impl Wm {
         for pending in std::mem::take(&mut self.pending) {
             match pending {
                 Pending::Input(input) => {
-                    let input = self.enrich(input);
+                    let Some(input) = self.enrich(input) else {
+                        continue;
+                    };
                     self.model.apply(input);
                     for after in std::mem::take(&mut self.wire.after) {
                         self.model.apply(after);
