@@ -26,7 +26,13 @@ use crate::rules::{self, Position, Resolved};
 use super::{Model, Window, WindowId, WindowInfo, WorkspaceId};
 
 impl Model {
-    pub(super) fn open_window(&mut self, id: WindowId, info: WindowInfo) {
+    pub(super) fn open_window(&mut self, id: WindowId, mut info: WindowInfo) {
+        // A window that names this one as its parent before it opened (as
+        // windows are announced to a restarted metator) cannot be its
+        // parent too: no loops.
+        if self.descends_from(info.parent, id) {
+            info.parent = None;
+        }
         if let Some(window) = self.windows.get_mut(&id) {
             window.info = info;
             return;

@@ -572,7 +572,12 @@ impl Model {
             Input::OutputIdentity { id, identity } => self.set_output_identity(id, identity),
             Input::WindowAdded { id } => self.open_window(id, WindowInfo::default()),
             Input::WindowOpened { id, info } => self.open_window(id, info),
-            Input::WindowInfo { id, info } => {
+            Input::WindowInfo { id, mut info } => {
+                // A parent that is the window's own dialog (or further down)
+                // would make a loop: such a window has none.
+                if self.descends_from(info.parent, id) {
+                    info.parent = None;
+                }
                 if let Some(window) = self.windows.get_mut(&id) {
                     window.info = info;
                 }
@@ -808,6 +813,21 @@ impl Model {
         let mut order: Vec<WindowId> = rest.into_iter().chain(fullscreen).collect();
         self.lift_children(&mut order);
         order
+    }
+
+    /// Whether `window` is `id` or one of its dialogs, or theirs.
+    pub(super) fn descends_from(&self, window: Option<WindowId>, id: WindowId) -> bool {
+        let mut at = window;
+        // Parents form no loops (this keeps it so); the bound only guards:
+        // a chain through every window and one that is not there yet.
+        for _ in 0..self.windows.len() + 2 {
+            match at {
+                Some(w) if w == id => return true,
+                Some(w) => at = self.windows.get(&w).and_then(|w| w.info.parent),
+                None => return false,
+            }
+        }
+        true
     }
 
     /// Moves every window with a parent to just above its parent, if it is

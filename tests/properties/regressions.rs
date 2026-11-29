@@ -222,3 +222,26 @@ fn a_restored_window_leaves_the_view_on_the_focused_one() {
     let slot = model.window(focus).unwrap().slot.unwrap();
     assert!(slot.x >= 0 && slot.right() <= 640, "focused {focus:?} at {slot:?}");
 }
+
+/// loop: a restart used to hang focusing a modal dialog's modal parent.
+#[test]
+fn parents_never_form_a_loop() {
+    let mut model = model(Mode::Tiling);
+    let modal_of = |p: u64| WindowInfo {
+        parent: Some(w(p)),
+        modal: true,
+        ..WindowInfo::default()
+    };
+    // 1 names 2 before 2 is there; 2 then names 1.
+    open_with(&mut model, 1, modal_of(2));
+    open_with(&mut model, 2, modal_of(1));
+    model.apply(Input::WindowClicked { id: w(1) });
+    model.apply(Input::WindowInfo {
+        id: w(1),
+        info: modal_of(2),
+    });
+    model.apply(Input::WindowClicked { id: w(2) });
+    let targets = model.targets();
+    assert!(targets.focus.is_some());
+    assert_eq!(model.window(w(2)).unwrap().info.parent, None);
+}
