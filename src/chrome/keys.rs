@@ -2,9 +2,10 @@
 //! overview).
 //!
 //! metator gets `wl_keyboard` events for its shell surfaces on its own
-//! connection. It does not link xkbcommon: the few keys its surfaces act on
-//! are the same on every layout, so they are read by their Linux key code.
-//! Typing into a filter (a later step) needs xkbcommon and the keymap.
+//! connection. The few keys its surfaces act on are the same on every
+//! layout, so they are read by their Linux key code. What a key types (the
+//! overview's filter) is scaena's to make, with the compositor's keymap
+//! (`stage::Stage::key`); so are the keysyms its scenes hear.
 
 /// A key one of metator's surfaces acts on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -46,25 +47,6 @@ impl Key {
             11 => Key::Digit(0),
             _ => return None,
         })
-    }
-
-    /// Its xkb keysym, as scenes name keys (`on key Escape`).
-    pub fn keysym(self) -> u32 {
-        match self {
-            Key::Escape => 0xff1b,
-            Key::Return => 0xff0d,
-            Key::Tab => 0xff09,
-            Key::Space => 0x20,
-            Key::Left => 0xff51,
-            Key::Up => 0xff52,
-            Key::Right => 0xff53,
-            Key::Down => 0xff54,
-            Key::Home => 0xff50,
-            Key::End => 0xff57,
-            Key::Backspace => 0xff08,
-            Key::Delete => 0xffff,
-            Key::Digit(d) => 0x30 + u32::from(d),
-        }
     }
 }
 

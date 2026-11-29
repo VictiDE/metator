@@ -1451,7 +1451,6 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-server",
- "xkbcommon",
 ]
 
 [[package]]

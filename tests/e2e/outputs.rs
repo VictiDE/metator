@@ -20,6 +20,7 @@ fn start(bin: &Binaries, name: &str, outputs: &str, config: &str) -> Session {
         Setup {
             env: &[],
             name,
+            limen_args: &[],
             config,
             scenes: None,
             files: &[],

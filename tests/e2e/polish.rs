@@ -77,6 +77,7 @@ fn a_new_window_never_shows_without_its_frame() {
         Setup {
             outputs: None,
             name: "first-frame",
+            limen_args: &[],
             config: "",
             scenes: Some(&scenes),
             files: &[],
@@ -161,6 +162,7 @@ fn a_scene_whose_render_fails_is_started_again() {
         Setup {
             outputs: None,
             name: "revive",
+            limen_args: &[],
             config: "",
             scenes: Some(&scenes),
             files: &[],
@@ -221,6 +223,7 @@ fn the_overview_hides_the_bar_not_the_notifications() {
         Setup {
             outputs: None,
             name: "overview-layers",
+            limen_args: &[],
             config: "",
             scenes: Some(&scenes),
             files: &[],
