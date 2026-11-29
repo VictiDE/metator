@@ -55,6 +55,11 @@ metator's own actions, which victi-config cannot bind yet (they have built-in ch
 | `swap-left`, `swap-right`, `swap-up`, `swap-down` | the focused window changes places with its neighbour on that side (columns: left and right move the column, up and down move the window in its column) |
 | `increase-masters`, `decrease-masters` | master and stack: one more or one fewer window in the master area |
 | `rotate-layout` | master and stack: the master area a quarter turn on (left, top, right, bottom); spiral and dwindle: the first split across or down |
+| `cycle-column-width`, `cycle-column-width-back` | columns: the next or previous preset width (a third, a half, two thirds, the full width) for the focused column |
+| `toggle-tabbed-column` | columns: the focused column's windows as tabs (one shown, its frame naming all), or stacked again |
+| `centre-column` | columns: scrolls the strip so the focused column is in the middle |
+| `move-column-to-workspace-up`, `-down` | the focused window's column (in the other layouts: the window) to the workspace above or below; the view follows |
+| `move-column-to-output-left`, `-right` | the same to the shown workspace of the output on that side; focus follows |
 
 ## The state
 

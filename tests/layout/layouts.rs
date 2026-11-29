@@ -273,3 +273,118 @@ fn removing_the_active_window_hands_over_to_the_one_before() {
     assert_eq!(layout.active(), None);
     assert!(layout.arrange(SCREEN, 0.0).tiles.is_empty());
 }
+
+fn columns_with(n: u64, params: LayoutParams) -> Box<dyn Layout> {
+    let mut layout = layout::make(Kind::Columns, &params);
+    for i in 1..=n {
+        layout.insert(w(i));
+    }
+    layout
+}
+
+#[test]
+fn a_column_steps_through_the_preset_widths() {
+    let mut layout = with(Kind::Columns, 1);
+    let width = |layout: &dyn Layout| rects(layout)[0].w;
+    assert_eq!(width(&*layout), 948);
+    assert!(layout.message(Message::CyclePresetWidth(true)));
+    assert_eq!(width(&*layout), 1267, "two thirds");
+    layout.message(Message::CyclePresetWidth(true));
+    assert_eq!(width(&*layout), 1904, "the full width");
+    layout.message(Message::CyclePresetWidth(true));
+    assert_eq!(width(&*layout), 629, "round again to a third");
+    layout.message(Message::CyclePresetWidth(false));
+    assert_eq!(width(&*layout), 1904, "back round to the full width");
+    assert_eq!(layout.column_width(w(1)), Some(1.0));
+
+    // Other presets.
+    let params = LayoutParams {
+        presets: layout::Presets::new(&[0.75, 0.25]),
+        ..LayoutParams::default()
+    };
+    let mut layout = columns_with(1, params);
+    layout.message(Message::CyclePresetWidth(true));
+    assert_eq!(layout.column_width(w(1)), Some(0.75));
+    layout.message(Message::CyclePresetWidth(true));
+    assert_eq!(layout.column_width(w(1)), Some(0.25));
+}
+
+#[test]
+fn the_view_keeps_the_active_column_in_the_middle_when_asked() {
+    use metator::layout::Centre;
+    // Always: one column of half the width in the middle of the screen.
+    let layout = columns_with(
+        1,
+        LayoutParams {
+            centre: Centre::Always,
+            ..LayoutParams::default()
+        },
+    );
+    assert_eq!(rects(&*layout), [IRect::new(486, 8, 948, 1064)]);
+
+    // On overflow: only when the active column would not be shown whole,
+    // and then as near the middle as the strip allows.
+    let narrow = |centre| LayoutParams {
+        default_width: 0.25,
+        centre,
+        ..LayoutParams::default()
+    };
+    for (centre, scroll) in [(Centre::Never, 478.0), (Centre::OnOverflow, 956.0)] {
+        let mut layout = columns_with(6, narrow(centre));
+        layout.set_active(w(4));
+        assert_eq!(layout.arrange(SCREEN, 0.0).scroll, 0.0, "{centre:?}: the fourth fits");
+        layout.set_active(w(5));
+        assert_eq!(layout.arrange(SCREEN, 0.0).scroll, scroll, "{centre:?}");
+    }
+
+    // centre-column, once.
+    let mut layout = with(Kind::Columns, 3);
+    let mut scroll = 0.0;
+    arrange(&*layout, SCREEN, &mut scroll);
+    assert_eq!(scroll, 956.0);
+    layout.set_active(w(2));
+    assert!(layout.message(Message::CentreColumn));
+    arrange(&*layout, SCREEN, &mut scroll);
+    assert_eq!(scroll, 478.0);
+    arrange(&*layout, SCREEN, &mut scroll);
+    assert_eq!(scroll, 478.0, "it stays there");
+}
+
+#[test]
+fn a_tabbed_column_shows_one_window_and_names_them_all() {
+    let mut layout = with(Kind::Columns, 3);
+    layout.message(Message::ConsumeIntoColumn(Horizontal::Left));
+    assert_eq!(layout.tabs(w(3)), None);
+    assert!(layout.message(Message::ToggleTabbed));
+    let a = layout.arrange(SCREEN, 0.0);
+    let r: Vec<IRect> = a.tiles.iter().map(|t| t.rect.round()).collect();
+    assert_eq!(r[1], r[2], "both as large as the column");
+    assert_eq!(r[1].h, 1064);
+    assert_eq!(a.hidden, [w(2)]);
+    let tabs = layout.tabs(w(2)).unwrap();
+    assert_eq!((tabs.windows, tabs.active), (vec![w(2), w(3)], 1));
+    assert!(layout.info().tabbed);
+    // Up and down go from tab to tab.
+    assert_eq!(layout.neighbour(w(3), Direction::Up), Some(w(2)));
+    layout.set_active(w(2));
+    assert_eq!(layout.arrange(SCREEN, 0.0).hidden, [w(3)]);
+    // A height share means nothing in tabs.
+    assert!(!layout.message(Message::SetWindowHeight(0.3)));
+    // Stacked again.
+    layout.message(Message::ToggleTabbed);
+    assert!(layout.arrange(SCREEN, 0.0).hidden.is_empty());
+    assert_eq!(layout.group(w(2)), [w(2), w(3)], "a column moves as one");
+}
+
+#[test]
+fn a_window_swaps_with_the_one_above_or_below_in_its_column() {
+    let mut layout = with(Kind::Columns, 2);
+    layout.message(Message::ConsumeIntoColumn(Horizontal::Left));
+    assert_eq!(layout.windows(), [w(1), w(2)]);
+    assert!(layout.message(Message::Swap(Direction::Up)));
+    assert_eq!(layout.windows(), [w(2), w(1)]);
+    assert_eq!(layout.active(), Some(w(2)));
+    assert!(!layout.message(Message::Swap(Direction::Up)));
+    assert!(layout.message(Message::Swap(Direction::Down)));
+    assert_eq!(layout.windows(), [w(1), w(2)]);
+}

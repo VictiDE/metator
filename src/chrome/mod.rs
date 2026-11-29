@@ -287,6 +287,8 @@ pub struct Chrome {
     watchers: Option<Option<Receiver<ConfigEvent<SharedConfig>>>>,
     /// What the scenes say about their sizes.
     sizes: sizes::Sizes,
+    /// What the scenes can show beyond what every version of them has.
+    can: Can,
     finder: icons::Finder,
     /// The PNG written for each window's own icon, and which of its icons.
     icon_files: BTreeMap<WindowId, (u64, PathBuf)>,
@@ -302,6 +304,25 @@ pub struct Chrome {
     /// A wake-up asked for this time ([`ChromeMessage::Wake`]).
     timer: Option<Instant>,
 }
+
+/// What the scenes found can show that older ones cannot: newer facts are
+/// only sent to a scene that declares them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Can {
+    /// The frame draws a tabbed column's tabs (`frame.tabs`).
+    pub tabs: bool,
+}
+
+impl Can {
+    fn read(stage: &mut dyn Stage) -> Can {
+        Can {
+            tabs: stage.declares(Kind::Frame, "frame.tabs"),
+        }
+    }
+}
+
+/// At most this many tabs are named in a frame.
+pub const MAX_TABS: usize = 8;
 
 /// How long an update waits for the frames redrawn at a new size: under
 /// limen's hold of a window's new buffer (300 ms), so the window never shows
@@ -369,6 +390,11 @@ impl Chrome {
             None => sizes::Sizes::default(),
         };
         tracing::debug!("chrome: sizes from the scenes: {sizes:?}");
+        let can = match stage.as_mut() {
+            Some(stage) => Can::read(stage.as_mut()),
+            None => Can::default(),
+        };
+        tracing::info!("chrome: the scenes can show {can:?}");
         let metrics = Metrics::with(
             &sizes.frame,
             options.settings.title_height,
@@ -409,6 +435,7 @@ impl Chrome {
             input,
             watchers: Some(options.appearance_events),
             sizes,
+            can,
             finder: icons::Finder::new(),
             icon_files: BTreeMap::new(),
             clips: BTreeMap::new(),
@@ -726,6 +753,18 @@ impl Wm {
                 }
             }
             StageEvent::Menu => self.open_menu(id),
+            // A click on a tab of a tabbed column's frame: that window.
+            StageEvent::Emitted(name, Some(value)) if name == "wm_tab" => {
+                let to = self
+                    .model
+                    .tabs(id)
+                    .and_then(|t| t.windows.get(value.max(0.0) as usize).copied());
+                if let Some(to) = to {
+                    self.pending
+                        .push(Pending::Input(Input::Command(Command::FocusWindow(to))));
+                    self.manager.update_dirty();
+                }
+            }
             StageEvent::Emitted(name, value) => tracing::debug!("frame {}: event {name} {value:?}", id.0),
             StageEvent::Cursor(..) | StageEvent::Lost(_) | StageEvent::Committed => {}
         }
@@ -1081,8 +1120,14 @@ impl Wm {
                 maximized: target.maximized,
                 fullscreen: target.fullscreen,
             };
+            // A tabbed column's windows have a title bar with the tabs.
+            let tiled_look = if target.tiled && self.model.tabs(*id).is_some() {
+                geometry::TiledLook::Title
+            } else {
+                self.chrome.settings.tiled
+            };
             let look = if framed {
-                Some(geometry::look(state, self.chrome.settings.tiled))
+                Some(geometry::look(state, tiled_look))
             } else if active && known && info.is_some_and(|i| self.chrome.settings.wants_ring(i)) {
                 // Its own decorations, and the tiled border round them.
                 Some(geometry::look(state, geometry::TiledLook::Border)).filter(|l| *l == Look::Border)
@@ -1328,6 +1373,11 @@ impl Wm {
             let app_id = self.mirror.windows[&id].app_id.clone().unwrap_or_default();
             let focused = targets.focus == Some(id);
             let urgent = self.model.window(id).is_some_and(|w| w.urgent);
+            let tabs = if self.chrome.can.tabs {
+                self.tab_values(id)
+            } else {
+                Vec::new()
+            };
             let theme = if self.chrome.theme_changed {
                 self.chrome.theme_values()
             } else {
@@ -1370,6 +1420,7 @@ impl Wm {
                 urgent,
             );
             values.extend(theme);
+            values.extend(tabs);
             let p = geometry::placement(look, &chrome.metrics, inner);
             if frame.offset != Some(p.offset) {
                 frame.decoration.set_offset(p.offset.x, p.offset.y);
@@ -1409,6 +1460,27 @@ impl Wm {
             });
             self.send_clip(id, &node, clip);
         }
+    }
+
+    /// The tabs a frame names: how many (0 for a window that is not in a
+    /// tabbed column), which is shown, their titles.
+    fn tab_values(&self, id: WindowId) -> Vec<Value> {
+        let tabs = self.model.tabs(id);
+        let count = tabs.as_ref().map_or(0, |t| t.windows.len().min(MAX_TABS));
+        let mut v = vec![
+            Value::fact("frame.tabs", count),
+            Value::fact("frame.tab_sel", tabs.as_ref().map_or(0, |t| t.active)),
+        ];
+        for i in 0..MAX_TABS {
+            let title = tabs
+                .as_ref()
+                .and_then(|t| t.windows.get(i))
+                .and_then(|w| self.mirror.windows.get(w))
+                .map(|w| w.title.clone().or(w.app_id.clone()).unwrap_or_default())
+                .unwrap_or_default();
+            v.push(Value::text(format!("frame.tab.{i}"), title));
+        }
+        v
     }
 
     /// Sets a window's node clip if it is not the one sent.

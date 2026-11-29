@@ -126,7 +126,14 @@ What scrolling columns needed for the others was little: a name, `Insertion::At`
 
 The model keeps `hidden` and `raised` of each workspace's last arrangement: hidden tiled windows get `visible = false` (their frames go with them), raised ones are stacked above the other tiled windows, below floating ones.
 
-Scrolling columns is the first. The strip is wider than the screen; `arrange` also returns the scroll offset, which the workspace keeps and passes back, so the view moves only as far as needed to show the active column whole. There is no strip node in the protocol, so the scroll reaches the compositor as new position targets for the windows. Columns have a width that follows `default_width` until a column is resized; windows in a column share its height.
+Scrolling columns is the first (and the default). The strip is wider than the screen; `arrange` also returns the scroll offset, which the workspace keeps and passes back, so the view moves only as far as needed to show the active column whole. There is no strip node in the protocol, so the scroll reaches the compositor as new position targets for the windows. Columns have a width that follows `default_width` until a column is resized; windows in a column share its height.
+
+- **Centring.** `[columns] centre` (seam): `never` (default) scrolls as little as possible; `always` keeps the active column in the middle, also at the strip's ends (niri's "always"); `on-overflow` centres it only when it would not be shown whole, as near the middle as the strip allows. `centre-column` centres the active column once.
+- **Preset widths.** `cycle-column-width` / `-back` step the active column through `[columns] presets` (a third, a half, two thirds, the full width); past the last it starts again.
+- **Consume and expel.** `consume-into-column-left` / `-right` put the focused window at the bottom of the neighbouring column, `expel-from-column` takes it out into a new column on the right (these were there).
+- **Tabbed columns.** `toggle-tabbed-column` makes the active column's windows tabs: each as large as the column, only the active one shown (the others are `Arrangement::hidden`), focus up and down from tab to tab. The shown window's frame gets a title bar (as `tiled = "title"`, whatever `[frames] tiled` says) naming every tab (`Layout::tabs`; facts `frame.tabs`, `frame.tab_sel`, `frame.tab.N`), and a press on a tab (the scene's `wm_tab(N)`) shows and focuses that window. The frame scene that draws tabs is proposed in `scenes-proposed/wm/frame/frame.scn`; the tab facts are only sent to a frame scene that declares `frame.tabs` (`Stage::declares`, `chrome::Can`), so victi-shell's current scene shows a tabbed column's window with an ordinary title bar.
+- **Whole columns elsewhere.** `move-column-to-workspace-up` / `-down` and `move-column-to-output-left` / `-right` move the focused window's column (`Layout::group`) next to the active column there, in order, tabbed if it was; the view and focus follow. In the list layouts the group is the window alone.
+- **Touchpad scrolling.** Not built: the window manager gets no gestures. `limen_window_management_v1` has key and pointer bindings but no swipe events, and limen-protocols lists "touchpad gestures (swipe, pinch)" with direct mode for them as deferred (`docs/window-management.md`). Needed: a gesture binding on `limen_seat_v1` (`get_gesture_binding(kind: swipe, fingers: 3, modifiers)`) with `begin`, `update(dx, dy)` and `end(cancelled)` events, delivered while the binding holds the gesture (the client under the pointer gets nothing); the strip would follow `update` with every window's node in direct mode (or, better, one direct offset for a group of nodes, which the protocol does not have either) and settle on a column with the release velocity at `end`.
 
 Gaps come from the `Gaps` wrapper, which works for any layout that tiles its area edge to edge: the inner layout gets the area grown or shrunk by `outer_gap - gap / 2`, every tile is shrunk by `gap / 2`. A column of width 0.5 is then half the area including its share of the gap, so two fill the screen exactly.
 
@@ -227,6 +234,10 @@ orientation = "left"             # "left" | "top" | "right" | "bottom"
 
 [layout.spiral]                  # spiral and dwindle
 ratio = 0.5                      # 0.1 to 0.9
+
+[columns]                        # beside victi-config's default_width, gap, outer_gap
+centre = "never"                 # "never" | "always" | "on-overflow"
+presets = [0.33333, 0.5, 0.66667, 1.0]   # cycle-column-width, 0.1 to 1, at most 8
 ```
 
 metator's own actions (`bindings::actions::Own`) have no name in victi-config's `Action` either, so `[[bindings]]` cannot bind them; they run from the shell's socket by name (`docs/ipc.md`) and have built-in chords, each registered only when the configured `[[bindings]]` do not use its chord (`KeyBindings::effective`). With victi-config's `Action` extended they become ordinary `[[bindings]]` entries:
@@ -239,6 +250,11 @@ metator's own actions (`bindings::actions::Own`) have no name in victi-config's 
 | `swap-left`, `swap-right` | none |
 | `increase-masters`, `decrease-masters` | Super+I, Super+Shift+I |
 | `rotate-layout` | Super+O |
+| `cycle-column-width`, `cycle-column-width-back` | Super+R, Super+Shift+R |
+| `toggle-tabbed-column` | Super+W |
+| `centre-column` | Super+C |
+| `move-column-to-workspace-up`, `-down` | Super+Ctrl+Page_Up, Super+Ctrl+Page_Down |
+| `move-column-to-output-left`, `-right` | none |
 
 ## Starting programs
 

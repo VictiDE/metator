@@ -210,4 +210,12 @@ pub trait Stage {
         let _ = (kind, name);
         None
     }
+
+    /// Whether a scene declares a fact or text of this name: what a newer
+    /// scene can show (a tabbed column's tabs, the overview's filter) is
+    /// only sent to scenes that have it.
+    fn declares(&mut self, kind: Kind, name: &str) -> bool {
+        let _ = (kind, name);
+        false
+    }
 }

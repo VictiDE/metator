@@ -54,6 +54,17 @@ pub enum Own {
     /// `rotate-layout`: the master area or the spiral's first split a
     /// quarter turn on.
     RotateLayout,
+    /// `cycle-column-width`, `cycle-column-width-back`: the next or
+    /// previous preset width for the focused column.
+    CycleColumnWidth(bool),
+    /// `toggle-tabbed-column`.
+    ToggleTabbed,
+    /// `centre-column`.
+    CentreColumn,
+    /// `move-column-to-workspace-up`, `-down`.
+    MoveColumnToWorkspace(Vertical),
+    /// `move-column-to-output-left`, `-right`.
+    MoveColumnToOutput(Horizontal),
 }
 
 pub fn dispatch(action: &WmAction) -> Dispatch {
@@ -70,6 +81,11 @@ fn own_command(action: &Own) -> Command {
         Own::Swap(direction) => Command::Layout(Message::Swap(*direction)),
         Own::MasterCount(by) => Command::Layout(Message::MasterCount(*by)),
         Own::RotateLayout => Command::Layout(Message::Rotate),
+        Own::CycleColumnWidth(forward) => Command::Layout(Message::CyclePresetWidth(*forward)),
+        Own::ToggleTabbed => Command::Layout(Message::ToggleTabbed),
+        Own::CentreColumn => Command::Layout(Message::CentreColumn),
+        Own::MoveColumnToWorkspace(direction) => Command::MoveColumnToWorkspace(*direction),
+        Own::MoveColumnToOutput(side) => Command::MoveColumnToOutput(*side),
     }
 }
 
@@ -163,6 +179,20 @@ pub const OWN_ACTIONS: &[(&str, Own)] = &[
     ("increase-masters", Own::MasterCount(1)),
     ("decrease-masters", Own::MasterCount(-1)),
     ("rotate-layout", Own::RotateLayout),
+    ("cycle-column-width", Own::CycleColumnWidth(true)),
+    ("cycle-column-width-back", Own::CycleColumnWidth(false)),
+    ("toggle-tabbed-column", Own::ToggleTabbed),
+    ("centre-column", Own::CentreColumn),
+    ("move-column-to-workspace-up", Own::MoveColumnToWorkspace(Vertical::Up)),
+    (
+        "move-column-to-workspace-down",
+        Own::MoveColumnToWorkspace(Vertical::Down),
+    ),
+    ("move-column-to-output-left", Own::MoveColumnToOutput(Horizontal::Left)),
+    (
+        "move-column-to-output-right",
+        Own::MoveColumnToOutput(Horizontal::Right),
+    ),
 ];
 
 /// Every action name the IPC accepts: all the actions victi-config can bind

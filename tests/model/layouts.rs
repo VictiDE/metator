@@ -166,3 +166,66 @@ fn new_workspaces_get_the_default_layout() {
     assert_eq!(model.outputs()[0].workspaces[1].layout().name(), "spiral");
     assert_eq!(model.outputs()[0].area, SCREEN);
 }
+
+#[test]
+fn a_column_moves_to_another_workspace_whole_and_tabbed() {
+    let mut model = model(Mode::Tiling);
+    for n in 1..=3 {
+        add(&mut model, n);
+    }
+    // w3 joins w2's column; the column is tabbed.
+    command(
+        &mut model,
+        Command::Layout(Message::ConsumeIntoColumn(metator::layout::Horizontal::Left)),
+    );
+    command(&mut model, Command::Layout(Message::ToggleTabbed));
+    let t = model.targets();
+    assert!(!visible(&t, 2) && visible(&t, 3));
+    assert_eq!(model.tabs(w(3)).map(|t| t.windows), Some(vec![w(2), w(3)]));
+
+    command(
+        &mut model,
+        Command::MoveColumnToWorkspace(metator::model::Vertical::Down),
+    );
+    let output = &model.outputs()[0];
+    assert_eq!(output.active, 1, "the view follows the column");
+    assert_eq!(output.workspaces[1].layout().windows(), [w(2), w(3)]);
+    assert_eq!(output.workspaces[0].windows, [w(1)]);
+    assert_eq!(model.focus(), Some(w(3)));
+    let t = model.targets();
+    assert!(visible(&t, 3) && !visible(&t, 2), "still tabbed");
+    assert_eq!(rect(&t, 3), IRect::new(8, 8, 948, 1064));
+
+    // Back up: w1's workspace, beside its column.
+    command(&mut model, Command::MoveColumnToWorkspace(metator::model::Vertical::Up));
+    let output = &model.outputs()[0];
+    assert_eq!(output.workspaces[0].layout().windows(), [w(1), w(2), w(3)]);
+    assert_eq!(output.workspaces.len(), 2, "the emptied workspace went");
+}
+
+#[test]
+fn a_column_moves_to_the_output_beside() {
+    let mut model = model(Mode::Tiling);
+    model.apply(Input::OutputAdded {
+        id: metator::model::OutputId(2),
+        key: "DP-2".into(),
+        area: IRect::new(1920, 0, 1920, 1080),
+    });
+    for n in 1..=2 {
+        add(&mut model, n);
+    }
+    command(
+        &mut model,
+        Command::Layout(Message::ConsumeIntoColumn(metator::layout::Horizontal::Left)),
+    );
+    command(
+        &mut model,
+        Command::MoveColumnToOutput(metator::layout::Horizontal::Right),
+    );
+    let right = &model.outputs()[1];
+    assert_eq!(right.workspaces[0].layout().windows(), [w(1), w(2)]);
+    assert_eq!(model.focused_output(), Some(metator::model::OutputId(2)));
+    let t = model.targets();
+    assert_eq!(rect(&t, 1), IRect::new(1928, 8, 948, 528));
+    assert_eq!(rect(&t, 2), IRect::new(1928, 544, 948, 528));
+}

@@ -209,6 +209,11 @@ impl Stage for TestStage {
     fn fd(&self) -> Option<BorrowedFd<'_>> {
         Some(self.wake.as_fd())
     }
+
+    /// The test's scenes have everything: the newest facts are sent.
+    fn declares(&mut self, _: Kind, _: &str) -> bool {
+        true
+    }
 }
 
 impl Harness {
@@ -886,5 +891,56 @@ fn a_modal_dialog_takes_the_focus_its_parent_is_given() {
     h.seat().window_interaction(&w1);
     let log = h.update();
     assert!(!log.contains(&Req::Focus(s("w1"))), "{log:?}");
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+#[test]
+fn a_tabbed_column_s_frame_names_its_tabs_and_a_click_on_one_shows_it() {
+    let (mut h, stage) = Harness::with_stage();
+    h.add_window("w1").dimensions(944, 1020);
+    h.add_window("w2").dimensions(944, 1020);
+    let log = h.update();
+    let surface = decoration_surface(&log, "w2");
+    let scene = stage.scene_on(surface);
+    let tabs_of = |stage: &Shared| {
+        let log = stage.log.lock().unwrap();
+        let last = |name: &str| {
+            log.values
+                .iter()
+                .rev()
+                .find(|(id, v)| *id == scene && v.name() == name)
+                .map(|(_, v)| v.clone())
+        };
+        (
+            last("frame.tabs"),
+            last("frame.tab_sel"),
+            last("frame.tab.0"),
+            last("frame.look"),
+        )
+    };
+    assert_eq!(tabs_of(&stage).0, Some(Value::fact("frame.tabs", 0)));
+
+    // Super+[ then Super+W: one tabbed column. w1 is hidden; w2's frame has
+    // a title bar naming both, the window shrinks by it.
+    h.press(super::KEY_BRACKETLEFT, super::SUPER);
+    h.press(0x77, super::SUPER);
+    let log = h.update();
+    assert!(log.contains(&Req::Hide(s("w1"))), "{log:?}");
+    let (tabs, sel, first, look) = tabs_of(&stage);
+    assert_eq!(tabs, Some(Value::fact("frame.tabs", 2)));
+    assert_eq!(sel, Some(Value::fact("frame.tab_sel", 1)));
+    assert_eq!(first, Some(Value::text("frame.tab.0", "w1 - foot")));
+    assert_eq!(look, Some(Value::fact("frame.look", "full")));
+    assert_eq!(propose(&log, "w2"), Some((944, 990)), "less the title bar: {log:?}");
+
+    // A press on the first tab: w1 is shown and focused, w2 hidden.
+    stage.send(scene, StageEvent::Emitted("wm_tab".into(), Some(0.0)));
+    h.settle_stage();
+    let log = h.update();
+    assert!(
+        log.contains(&Req::Show(s("w1"))) && log.contains(&Req::Hide(s("w2"))),
+        "{log:?}"
+    );
+    assert!(log.contains(&Req::Focus(s("w1"))));
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }

@@ -22,7 +22,7 @@ use victi_config::{Chord, MetatorConfig, Modifiers};
 use crate::bindings::actions::Own;
 use crate::geom::{Point, Size};
 use crate::layout::{Centre, Direction, Kind, Orientation};
-use crate::model::{Activation, FocusPolicy, PointerAction};
+use crate::model::{Activation, FocusPolicy, PointerAction, Vertical};
 use crate::rules::{Pattern, Position, Rule};
 
 /// Linux input event codes of the pointer buttons (`BTN_*`), as victi-config
@@ -108,6 +108,12 @@ impl Default for Seam {
                 ("Super+I", Own::MasterCount(1)),
                 ("Super+Shift+I", Own::MasterCount(-1)),
                 ("Super+O", Own::RotateLayout),
+                ("Super+R", Own::CycleColumnWidth(true)),
+                ("Super+Shift+R", Own::CycleColumnWidth(false)),
+                ("Super+W", Own::ToggleTabbed),
+                ("Super+C", Own::CentreColumn),
+                ("Super+Ctrl+Page_Up", Own::MoveColumnToWorkspace(Vertical::Up)),
+                ("Super+Ctrl+Page_Down", Own::MoveColumnToWorkspace(Vertical::Down)),
             ],
         }
     }

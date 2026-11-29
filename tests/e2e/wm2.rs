@@ -138,3 +138,62 @@ fn every_layout_with_one_three_and_six_windows() {
     assert_eq!(rect(&st, "b")[..2], [ax, ay], "b moved up to the first cell");
     s.picture("layout-grid-dragged");
 }
+
+/// Whether the scenes have what `scenes-proposed/` adds (the frame's tabs).
+fn proposed(scenes: &std::path::Path) -> bool {
+    std::fs::read_to_string(scenes.join("wm/frame/frame.scn")).is_ok_and(|s| s.contains("frame.tabs"))
+}
+
+#[test]
+fn a_tabbed_column_under_limen() {
+    let Some((bin, scenes)) = setup() else {
+        return;
+    };
+    let mut s = Session::start_with(
+        &bin,
+        Setup {
+            name: "tabbed",
+            outputs: None,
+            config: "",
+            scenes: Some(&scenes),
+            files: &[],
+            env: &[],
+        },
+    );
+    background(&mut s);
+    for (id, colour) in &COLOURS[..3] {
+        s.open_window(id, colour);
+    }
+    let mut ipc = s.ipc();
+    // c joins b's column; the column becomes tabbed: b is hidden, c has a
+    // title bar.
+    act(&mut s, &mut ipc, "consume-into-column-left", |st| {
+        st["outputs"][0]["workspaces"][0]["layout_state"]["count"] == 2
+    });
+    act(&mut s, &mut ipc, "toggle-tabbed-column", |st| {
+        st["outputs"][0]["workspaces"][0]["layout_state"]["tabbed"] == true
+    });
+    let full = super::frames::expected(metator::chrome::geometry::Look::Full);
+    let st = s.wait_for("c tabbed", |st| {
+        !visible(st, "b") && visible(st, "c") && super::frames::frame_of(st, "c") == Some(full)
+    });
+    let [bx, by, bw, bh] = rect(&st, "c");
+    assert!(bh > 600 && bw > 600, "the whole column: {:?}", rect(&st, "c"));
+    s.picture("tabbed-column");
+
+    // With the proposed frame scene the tabs are buttons: a press on the
+    // first shows b.
+    if proposed(&scenes) {
+        let at = (bx as f64 + bw as f64 * 0.3, by as f64 - 16.0);
+        s.click(at, BTN_LEFT);
+        let st = s.wait_for("b shown", |st| visible(st, "b") && !visible(st, "c"));
+        assert!(super::frames::focused(&st, "b"));
+        assert_eq!(rect(&st, "b"), [bx, by, bw, bh]);
+        s.picture("tabbed-column-first");
+    } else {
+        eprintln!("the scenes have no tabs (not the proposed frame scene): the click is not tried");
+    }
+    // Focus moves between the tabs with up and down as well.
+    act(&mut s, &mut ipc, "focus-down", |st| st["focus"]["app_id"] == "c");
+    s.wait_for("c shown again", |st| visible(st, "c") && !visible(st, "b"));
+}

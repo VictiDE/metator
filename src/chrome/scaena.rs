@@ -310,4 +310,8 @@ impl Stage for ScaenaStage {
             }
         }
     }
+
+    fn declares(&mut self, kind: Kind, name: &str) -> bool {
+        self.scene(kind).is_ok_and(|scene| scene.declares(name))
+    }
 }

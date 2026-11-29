@@ -267,6 +267,13 @@ pub enum Command {
     SetLayout(Kind),
     /// The next (true) or previous layout of the cycle on that workspace.
     CycleLayout(bool),
+    /// Move the focused window's column (its group in the layout: the
+    /// windows of its column) to the workspace above or below; the view
+    /// and focus follow.
+    MoveColumnToWorkspace(Vertical),
+    /// Move the focused window's column to the shown workspace of the
+    /// output to the left or right; focus follows.
+    MoveColumnToOutput(Horizontal),
 }
 
 /// What the model wants done that is not a target.
@@ -1206,6 +1213,46 @@ impl Model {
             }
             Command::FocusWindow(id) => self.bring(id),
             Command::SetLayout(kind) => self.set_layout(kind),
+            Command::MoveColumnToWorkspace(direction) => {
+                let Some(focus) = self.focus else {
+                    return;
+                };
+                let Some(Place::Output(o, from)) = self.windows.get(&focus).and_then(|w| self.locate(w.workspace))
+                else {
+                    return;
+                };
+                let to = match direction {
+                    Vertical::Up if from > 0 => from - 1,
+                    Vertical::Down if from + 1 < self.outputs[o].workspaces.len() => from + 1,
+                    _ => return,
+                };
+                let to_id = self.outputs[o].workspaces[to].id;
+                if self.move_column(focus, to_id) {
+                    // Show it there; the old workspace goes if now empty.
+                    if let Some(Place::Output(o, w)) = self.locate(to_id) {
+                        self.outputs[o].active = w;
+                    }
+                    self.normalize_all();
+                    self.set_focus(focus);
+                }
+            }
+            Command::MoveColumnToOutput(side) => {
+                let Some(focus) = self.focus else {
+                    return;
+                };
+                let Some(from) = self.output_of(self.windows[&focus].workspace).map(|o| o.id) else {
+                    return;
+                };
+                let Some(to) = self.output_beside(from, side) else {
+                    return;
+                };
+                let o = self.outputs.iter().position(|x| x.id == to).expect("output exists");
+                let to_id = self.outputs[o].workspaces[self.outputs[o].active].id;
+                if self.move_column(focus, to_id) {
+                    self.normalize_all();
+                    self.set_focus(focus);
+                }
+            }
             Command::CycleLayout(forward) => {
                 let Some(ws) = self.command_workspace().and_then(|id| self.workspace(id)) else {
                     return;
@@ -1222,6 +1269,72 @@ impl Model {
                 self.set_layout(next);
             }
         }
+    }
+
+    /// Moves the column (layout group) of a tiled window to another
+    /// workspace, next to that workspace's active column, keeping its order
+    /// and whether it is tabbed. A floating window (or one in stacking
+    /// mode) goes alone. Returns whether anything moved.
+    fn move_column(&mut self, id: WindowId, to: WorkspaceId) -> bool {
+        let Some(from) = self.windows.get(&id).map(|w| w.workspace) else {
+            return false;
+        };
+        if from == to {
+            return false;
+        }
+        if self.grab.is_some() {
+            self.cancel_grab();
+        }
+        let tiled = self.mode == Mode::Tiling && !self.windows[&id].floating;
+        let Some(source) = self.workspace(from) else {
+            return false;
+        };
+        let group = if tiled { source.layout.group(id) } else { vec![id] };
+        let tabbed = tiled && source.layout.tabs(id).is_some();
+        if !tiled {
+            self.move_window(id, to, None, true);
+            return true;
+        }
+        let (from_area, to_area) = (self.area_of(from), self.area_of(to));
+        for (i, &w) in group.iter().enumerate() {
+            self.saved_free.remove(&w);
+            if let Some(ws) = self.workspace_mut(from) {
+                ws.forget(w);
+                ws.layout.remove(w);
+            }
+            let Some(ws) = self.workspace_mut(to) else {
+                return false;
+            };
+            ws.windows.push(w);
+            // The first opens a column, the others join it below.
+            ws.layout.insert(w);
+            if i > 0 {
+                ws.layout.message(Message::ConsumeIntoColumn(Horizontal::Left));
+            }
+            if let Some(window) = self.windows.get_mut(&w) {
+                window.workspace = to;
+            }
+            if let (Some(a), Some(b)) = (from_area, to_area) {
+                self.carry_free(&[w], a, b);
+            }
+        }
+        if let Some(ws) = self.workspace_mut(to) {
+            if tabbed {
+                ws.layout.message(Message::ToggleTabbed);
+            }
+            ws.layout.set_active(id);
+        }
+        true
+    }
+
+    /// The windows a tiled window is shown among as tabs (a tabbed column),
+    /// if it is.
+    pub fn tabs(&self, id: WindowId) -> Option<layout::Tabs> {
+        let window = self.windows.get(&id)?;
+        if self.uses_free(window) {
+            return None;
+        }
+        self.workspace(window.workspace)?.layout.tabs(id)
     }
 
     /// The workspace a command without a window acts on: the focused
