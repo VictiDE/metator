@@ -896,6 +896,11 @@ impl Wm {
         }
         match part {
             Part::Frame(id) => {
+                // Its window menu, a popup of the frame's decoration, goes
+                // before the decoration may.
+                if self.chrome.menu.as_ref().is_some_and(|m| m.window == id) {
+                    self.close_menu();
+                }
                 if let Some(frame) = self.chrome.frames.remove(&id) {
                     self.chrome.tickets.retain(|(w, _)| *w != id);
                     self.chrome.catching_up.retain(|(w, _)| *w != id);
@@ -1731,6 +1736,12 @@ impl Wm {
         // A window held for its frame's first picture has none to wait for
         // now (it went fullscreen, or draws its own decorations).
         self.chrome.held.remove(&id);
+        // The window menu is a popup of the frame: it goes first, never
+        // outliving its parent (and a menu left without its frame would be
+        // made again as a shell surface beside the popup).
+        if self.chrome.menu.as_ref().is_some_and(|m| m.window == id) {
+            self.close_menu();
+        }
         if let Some(frame) = self.chrome.frames.remove(&id) {
             self.watchdog
                 .step(format!("stopping the frame scene of window {}", id.0));
@@ -2012,19 +2023,23 @@ impl Wm {
                 self.destroy_shell(shell);
             }
             if let Some(p) = m.popup.take() {
-                // The scene lets go of the surface first (an xdg_surface
-                // keeps its role object while buffers come); destroying the
-                // popup ends its grab.
-                let scene = p.scene;
-                let (popup, xdg_surface, surface) = (p.popup, p.xdg_surface, p.surface);
-                let gone = move || {
-                    popup.destroy();
-                    xdg_surface.destroy();
-                    surface.destroy();
-                };
-                match (self.chrome.stage.as_mut(), scene) {
-                    (Some(stage), Some(scene)) => stage.stop(scene, Box::new(gone)),
-                    _ => gone(),
+                // The popup goes now, in this order, before anything else is
+                // sent: destroying it unmaps it and ends its grab, so a menu
+                // opened next (a second right click, another window's frame)
+                // grabs on the frame again and not beside a popup still
+                // holding the grab, which the compositor answers with
+                // `xdg_wm_base.not_the_topmost_popup` and the end of the
+                // connection. Only the `wl_surface` waits for the scene to
+                // let go of it: buffers committed to an xdg_surface's
+                // surface after its role object is gone are only not shown.
+                // A configure still on its way is for a destroyed object
+                // and never acked.
+                p.popup.destroy();
+                p.xdg_surface.destroy();
+                let surface = p.surface;
+                match (self.chrome.stage.as_mut(), p.scene) {
+                    (Some(stage), Some(scene)) => stage.stop(scene, Box::new(move || surface.destroy())),
+                    _ => surface.destroy(),
                 }
             }
             if m.focused {
@@ -2054,10 +2069,13 @@ impl Wm {
             return;
         };
         let decoration = self.chrome.frames.get(&m.window).map(|f| f.decoration.clone());
-        if let (Some(wm_base), Some(decoration), Some(seat)) =
-            (self.chrome.wm_base.clone(), decoration, self.chrome.input.wl_seat())
-        {
-            self.sync_menu_popup(&wm_base, &decoration, &seat, qh);
+        if let (Some(wm_base), Some(seat)) = (self.chrome.wm_base.clone(), self.chrome.input.wl_seat()) {
+            match decoration {
+                Some(decoration) => self.sync_menu_popup(&wm_base, &decoration, &seat, qh),
+                // A popup of a frame that is not there (any more): never a
+                // shell surface beside it.
+                None => self.close_menu(),
+            }
             return;
         }
         let rect = m.rect;
