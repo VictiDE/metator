@@ -465,3 +465,30 @@ end)
     assert_eq!(st["layouts"], 6);
     assert_eq!(st["frozen"], true, "snapshots are read-only");
 }
+
+#[test]
+fn the_stores_go_into_the_state_file_beside_the_remembered_places() {
+    let path = std::env::temp_dir().join(format!("metator-script-state-{}.json", std::process::id()));
+    let mut remembered = BTreeMap::new();
+    remembered.insert(
+        "foot".to_owned(),
+        metator::model::Remembered {
+            size: metator::geom::Size::new(800, 600),
+            at: metator::geom::Point::new(40, 30),
+            output: "DP-1".into(),
+        },
+    );
+    let mut stores = BTreeMap::new();
+    stores.insert("init".to_owned(), json!({ "starts": 3, "seen": ["a", "b"] }));
+    metator::state_file::save_all(&path, &remembered, &stores).unwrap();
+    assert_eq!(metator::state_file::load_scripts(&path), stores);
+    assert_eq!(
+        metator::state_file::load(&path).len(),
+        1,
+        "the places are read as before"
+    );
+    // A file written without stores has none.
+    metator::state_file::save(&path, &remembered).unwrap();
+    assert!(metator::state_file::load_scripts(&path).is_empty());
+    let _ = std::fs::remove_file(&path);
+}
