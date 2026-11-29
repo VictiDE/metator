@@ -1,0 +1,86 @@
+//! Messages from other threads to the main loop: actions from the IPC,
+//! changes of `metator-extra.toml`. Each send also writes a byte to a
+//! socket the main loop polls, so it wakes up.
+
+use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::net::UnixStream;
+use std::sync::mpsc::{self, Receiver, Sender};
+
+use victi_config::ConfigEvent;
+
+use crate::bindings::actions::Named;
+use crate::policy::ExtraConfig;
+
+/// One message for the main loop.
+#[derive(Debug, Clone)]
+pub enum Inbound {
+    /// Run an action (from the IPC).
+    Action(Named),
+    /// `metator-extra.toml` changed.
+    Extra(ConfigEvent<ExtraConfig>),
+}
+
+/// The receiving end, owned by the main loop.
+pub struct Inbox {
+    rx: Receiver<Inbound>,
+    tx: Sender<Inbound>,
+    wake: UnixStream,
+    waker: UnixStream,
+}
+
+/// A sending end, for any thread.
+pub struct InboxSender {
+    tx: Sender<Inbound>,
+    waker: UnixStream,
+}
+
+impl Inbox {
+    pub fn new() -> io::Result<Inbox> {
+        let (wake, waker) = UnixStream::pair()?;
+        wake.set_nonblocking(true)?;
+        waker.set_nonblocking(true)?;
+        let (tx, rx) = mpsc::channel();
+        Ok(Inbox { rx, tx, wake, waker })
+    }
+
+    pub fn sender(&self) -> io::Result<InboxSender> {
+        Ok(InboxSender {
+            tx: self.tx.clone(),
+            waker: self.waker.try_clone()?,
+        })
+    }
+
+    /// The socket that becomes readable when something was sent.
+    pub fn fd(&self) -> BorrowedFd<'_> {
+        self.wake.as_fd()
+    }
+
+    /// Everything sent so far.
+    pub fn drain(&self) -> Vec<Inbound> {
+        let mut buf = [0u8; 64];
+        loop {
+            match (&self.wake).read(&mut buf) {
+                Ok(0) => break,
+                Ok(_) => continue,
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+                Err(_) => break,
+            }
+        }
+        self.rx.try_iter().collect()
+    }
+}
+
+impl InboxSender {
+    /// Sends a message; false if the main loop is gone.
+    pub fn send(&self, message: Inbound) -> bool {
+        if self.tx.send(message).is_err() {
+            return false;
+        }
+        // A full socket means a wake-up is pending already.
+        match (&self.waker).write_all(&[1]) {
+            Ok(()) => true,
+            Err(e) => e.kind() == io::ErrorKind::WouldBlock,
+        }
+    }
+}

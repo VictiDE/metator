@@ -3,10 +3,11 @@
 //!
 //! Every binding is created on every seat. When the configuration changes,
 //! all bindings are destroyed and created again from the new list.
-//! Pointer bindings and gestures are not built yet.
+//! Pointer bindings are in `pointer.rs`; gestures are not built yet.
 
 pub mod actions;
 pub mod keys;
+pub mod pointer;
 
 use std::collections::HashMap;
 

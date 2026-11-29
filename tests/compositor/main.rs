@@ -5,6 +5,7 @@
 //! metator asked for before `update_finish`.
 
 mod fake;
+mod features;
 
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Sender};
@@ -13,14 +14,19 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use limen_protocols::window_management::server::{
-    limen_output_v1::LimenOutputV1, limen_seat_v1::LimenSeatV1, limen_window_manager_v1::LimenWindowManagerV1,
+    limen_layer_v1::{self, LimenLayerV1},
+    limen_output_v1::LimenOutputV1,
+    limen_seat_v1::LimenSeatV1,
+    limen_window_manager_v1::LimenWindowManagerV1,
     limen_window_v1::LimenWindowV1,
 };
+use wayland_server::backend::GlobalId;
+use wayland_server::protocol::wl_output::WlOutput;
 use metator::{Exit, Options};
 use victi_config::{Binding, ConfigEvent, MetatorConfig};
 use wayland_server::{Client, Display, DisplayHandle, Resource};
 
-use fake::{Fake, Req, WindowData, WindowState};
+use fake::{Fake, LayerData, OutputGlobal, Req, WindowData, WindowState};
 
 const SUPER: u32 = 64;
 const KEY_SPACE: u32 = 0x20;
@@ -37,9 +43,11 @@ struct Harness {
     handle: DisplayHandle,
     fake: Fake,
     client: Option<Client>,
-    seat: Option<LimenSeatV1>,
     wm: Option<JoinHandle<Result<Exit, metator::Error>>>,
     spawned: Arc<Mutex<Vec<Vec<String>>>>,
+    /// Globals created so far; their protocol names are 1, 2, ... in order.
+    globals: u32,
+    seat: Option<LimenSeatV1>,
 }
 
 impl Harness {
@@ -52,15 +60,26 @@ impl Harness {
             handle,
             fake: Fake::default(),
             client: None,
-            seat: None,
             wm: None,
             spawned: Arc::default(),
+            globals: 1,
+            seat: None,
         }
     }
 
     /// Starts metator on a new connection and waits until it has bound the
     /// global.
     fn connect(&mut self, config: MetatorConfig, config_events: Option<mpsc::Receiver<ConfigEvent<MetatorConfig>>>) {
+        self.connect_with(config, config_events, |_| {});
+    }
+
+    /// Like [`Harness::connect`], with more options set by `setup`.
+    fn connect_with(
+        &mut self,
+        config: MetatorConfig,
+        config_events: Option<mpsc::Receiver<ConfigEvent<MetatorConfig>>>,
+        setup: impl FnOnce(&mut Options) + Send + 'static,
+    ) {
         let (client_socket, server_socket) = UnixStream::pair().unwrap();
         self.client = Some(
             self.handle
@@ -73,6 +92,7 @@ impl Harness {
             let mut options = Options::new(config);
             options.config_events = config_events;
             options.spawn = Box::new(move |command| spawned.lock().unwrap().push(command.to_vec()));
+            setup(&mut options);
             metator::run(conn, options)
         }));
         self.pump_until("metator to bind the global", |f| {
@@ -157,6 +177,91 @@ impl Harness {
         let window = self.add_window(name);
         window.current_node(position.0, position.1, 0, 0, 1.0, 1.0, u32::from(shown));
         window
+    }
+
+    fn seat(&self) -> LimenSeatV1 {
+        self.seat.clone().expect("a seat was added")
+    }
+
+    /// A wl_output global with a connector name; returns its protocol name
+    /// (what `limen_output_v1.wl_output` sends) and its id.
+    fn add_wl_output(&mut self, connector: &str) -> (u32, GlobalId) {
+        let id = self.handle.create_global::<Fake, WlOutput, OutputGlobal>(
+            4,
+            OutputGlobal {
+                name: connector.into(),
+            },
+        );
+        self.globals += 1;
+        (self.globals, id)
+    }
+
+    /// A layer surface of `layer` on `output`.
+    fn add_layer(&mut self, namespace: &str, output: &LimenOutputV1, layer: limen_layer_v1::Layer) -> LimenLayerV1 {
+        self.between_updates();
+        let resource = self
+            .client()
+            .create_resource::<LimenLayerV1, LayerData, Fake>(
+                &self.handle,
+                1,
+                LayerData {
+                    namespace: namespace.into(),
+                },
+            )
+            .unwrap();
+        self.manager().layer(&resource);
+        resource.namespace(namespace.into());
+        resource.output(output);
+        resource.layer(layer);
+        resource.keyboard_interactivity(limen_layer_v1::KeyboardInteractivity::None);
+        resource.geometry(0, 0, 1920, 40);
+        resource
+    }
+
+    fn window(&self, name: &str) -> LimenWindowV1 {
+        self.fake.windows[name].resource.clone()
+    }
+
+    fn pointer_at(&mut self, x: f64, y: f64) {
+        self.between_updates();
+        self.seat().pointer_position(x, y);
+    }
+
+    /// Presses the pointer binding of a button with modifiers.
+    fn press_button(&mut self, button: u32, modifiers: u32) {
+        self.between_updates();
+        let binding = self
+            .fake
+            .pointer_binding(button, modifiers)
+            .unwrap_or_else(|| panic!("no enabled pointer binding for {button:#x} + {modifiers}"));
+        binding.resource.pressed();
+    }
+
+    /// The pointer moved by this much since the pointer operation began.
+    fn drag(&mut self, dx: f64, dy: f64) {
+        self.between_updates();
+        assert!(self.fake.pointer_op, "no pointer operation is in progress");
+        self.seat().pointer_op_motion(dx, dy);
+    }
+
+    /// Every button is released, then the binding's button.
+    fn release(&mut self, vx: f64, vy: f64, button: Option<(u32, u32)>) {
+        self.between_updates();
+        if self.fake.pointer_op {
+            self.seat().pointer_op_release(vx, vy);
+        }
+        if let Some((button, modifiers)) = button
+            && let Some(binding) = self.fake.pointer_binding(button, modifiers)
+        {
+            binding.resource.released();
+        }
+    }
+
+    /// The node entered direct mode at this position.
+    fn direct_started(&mut self, name: &str, x: f64, y: f64) {
+        self.between_updates();
+        assert!(self.fake.direct.contains(name), "{name} is not in direct mode");
+        self.fake.nodes[name].direct_started(x, y);
     }
 
     fn add_window(&mut self, name: &str) -> LimenWindowV1 {

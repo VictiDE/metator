@@ -144,6 +144,11 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
             wm.pending.push(Pending::Input(Input::WindowClosed { id }));
             return;
         }
+        // Move, resize, maximize, fullscreen and minimize requests (`wire.rs`).
+        if let Some(request) = crate::wire::window_request(&wm.mirror, &event) {
+            wm.pending.push(Pending::Input(Input::Request { id, request }));
+            return;
+        }
         let parent = match &event {
             Event::Parent { parent } => parent.as_ref().and_then(|p| wm.mirror.window_id(&p.id())),
             _ => None,
@@ -211,8 +216,6 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
                     ));
                 }
             }
-            // Interactive move and resize, maximize, fullscreen and minimize
-            // are not handled yet; ignoring them is allowed.
             other => tracing::debug!("window {}: ignored {other:?}", id.0),
         }
     }

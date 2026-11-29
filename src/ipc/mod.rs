@@ -1,0 +1,415 @@
+//! The shell's socket: state, events and actions as line-delimited JSON.
+//!
+//! metator listens on `$XDG_RUNTIME_DIR/metator-<display>.sock` (see
+//! [`socket_path`]). Each request is one line of text, each reply one line
+//! of JSON; `subscribe` turns the connection into an event stream. The
+//! protocol is described in `docs/ipc.md`.
+//!
+//! Threads: one accepts connections, one serves each connection. They never
+//! touch the model: the main loop publishes a [`State`] after every update
+//! ([`Server::publish`]), `state` answers from the last one, events go out
+//! from `publish`, and actions are handed to the main loop through the
+//! [`Inbox`](crate::inbox::Inbox), which applies them in the next update.
+
+pub mod client;
+
+use std::io::{self, BufRead, BufReader, Write};
+use std::os::unix::net::{UnixListener, UnixStream};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+
+use serde_json::{Value, json};
+
+use crate::bindings::actions;
+use crate::inbox::{Inbound, InboxSender};
+use crate::state_out::{State, VERSION};
+
+/// The socket a metator on `display` listens on: `METATOR_SOCKET` if set,
+/// else `$XDG_RUNTIME_DIR/metator-<display>.sock`. `display` is the
+/// client display (`WAYLAND_DISPLAY` of the shell, `limen-0`); metator's own
+/// `WAYLAND_DISPLAY` is the window-manager socket, `limen-0-wm`, and the
+/// `-wm` is dropped so both sides arrive at the same name.
+pub fn socket_path(display: Option<&str>) -> Option<PathBuf> {
+    socket_path_from(
+        std::env::var_os("METATOR_SOCKET").as_deref(),
+        std::env::var_os("XDG_RUNTIME_DIR").as_deref(),
+        display,
+    )
+}
+
+/// [`socket_path`] with the environment given.
+pub fn socket_path_from(
+    explicit: Option<&std::ffi::OsStr>,
+    runtime: Option<&std::ffi::OsStr>,
+    display: Option<&str>,
+) -> Option<PathBuf> {
+    if let Some(path) = explicit.filter(|p| !p.is_empty()) {
+        return Some(PathBuf::from(path));
+    }
+    let runtime = runtime.filter(|d| !d.is_empty())?;
+    let display = display.unwrap_or("wayland-0");
+    let name = Path::new(display).file_name()?.to_str()?;
+    let name = name.strip_suffix("-wm").unwrap_or(name);
+    Some(PathBuf::from(runtime).join(format!("metator-{name}.sock")))
+}
+
+/// A request line.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Request {
+    State,
+    Version,
+    Subscribe,
+    Action(actions::Named),
+}
+
+/// Splits a line into words: spaces separate, double quotes group (with
+/// `\"` and `\\` inside).
+pub fn split_words(line: &str) -> Result<Vec<String>, String> {
+    let mut words = Vec::new();
+    let mut word = String::new();
+    let mut in_word = false;
+    let mut quoted = false;
+    let mut chars = line.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' => {
+                quoted = !quoted;
+                in_word = true;
+            }
+            '\\' if quoted => match chars.next() {
+                Some(c) => word.push(c),
+                None => return Err("a backslash ends the line".into()),
+            },
+            c if c.is_whitespace() && !quoted => {
+                if in_word {
+                    words.push(std::mem::take(&mut word));
+                    in_word = false;
+                }
+            }
+            c => {
+                word.push(c);
+                in_word = true;
+            }
+        }
+    }
+    if quoted {
+        return Err("unterminated quote".into());
+    }
+    if in_word {
+        words.push(word);
+    }
+    Ok(words)
+}
+
+/// Parses one request line.
+pub fn parse(line: &str) -> Result<Request, String> {
+    let words = split_words(line)?;
+    let Some((first, rest)) = words.split_first() else {
+        return Err("empty request".into());
+    };
+    let no_args = |request: Request| {
+        if rest.is_empty() {
+            Ok(request)
+        } else {
+            Err(format!("\"{first}\" takes no arguments"))
+        }
+    };
+    match first.as_str() {
+        "state" => no_args(Request::State),
+        "version" => no_args(Request::Version),
+        "subscribe" => no_args(Request::Subscribe),
+        "action" => {
+            let Some((name, args)) = rest.split_first() else {
+                return Err(format!(
+                    "\"action\" needs an action name: {}",
+                    actions::names().join(", ")
+                ));
+            };
+            actions::parse(name, args).map(Request::Action)
+        }
+        other => Err(format!(
+            "unknown request \"{other}\" (expected state, subscribe, version or action NAME [ARGS...])"
+        )),
+    }
+}
+
+/// The events that tell subscribers what changed between two states.
+pub fn events(old: Option<&State>, new: &State) -> Vec<Value> {
+    let mut out = Vec::new();
+    if old.is_none_or(|o| o.outputs != new.outputs) {
+        out.push(json!({ "event": "workspaces", "outputs": new.outputs }));
+    }
+    if old.is_none_or(|o| o.focus != new.focus) {
+        out.push(json!({ "event": "focus", "focus": new.focus }));
+    }
+    if old.is_none_or(|o| o.mode != new.mode || o.layout != new.layout) {
+        out.push(json!({ "event": "mode", "mode": new.mode, "layout": new.layout }));
+    }
+    out
+}
+
+struct Inner {
+    state: State,
+    subscribers: Vec<Sender<String>>,
+}
+
+struct Shared {
+    inner: Mutex<Inner>,
+    inbox: InboxSender,
+}
+
+/// The listening socket and its threads.
+pub struct Server {
+    path: PathBuf,
+    shared: Arc<Shared>,
+    stop: Arc<AtomicBool>,
+    accept: Option<JoinHandle<()>>,
+}
+
+impl Server {
+    /// Listens on `path`. A socket file left behind by a metator that is
+    /// gone is replaced; one that still answers is not.
+    pub fn start(path: &Path, inbox: InboxSender, state: State) -> io::Result<Server> {
+        if path.exists() {
+            if UnixStream::connect(path).is_ok() {
+                return Err(io::Error::new(
+                    io::ErrorKind::AddrInUse,
+                    format!("{} is in use by another metator", path.display()),
+                ));
+            }
+            std::fs::remove_file(path)?;
+        }
+        let listener = UnixListener::bind(path)?;
+        let shared = Arc::new(Shared {
+            inner: Mutex::new(Inner {
+                state,
+                subscribers: Vec::new(),
+            }),
+            inbox,
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let accept = {
+            let (shared, stop) = (shared.clone(), stop.clone());
+            thread::Builder::new().name("metator-ipc".into()).spawn(move || {
+                for stream in listener.incoming() {
+                    if stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let Ok(stream) = stream else {
+                        continue;
+                    };
+                    let shared = shared.clone();
+                    let spawned = thread::Builder::new()
+                        .name("metator-ipc-client".into())
+                        .spawn(move || serve(stream, &shared));
+                    if let Err(e) = spawned {
+                        tracing::warn!("ipc: cannot start a thread for a client: {e}");
+                    }
+                }
+            })?
+        };
+        tracing::info!("ipc: listening on {}", path.display());
+        Ok(Server {
+            path: path.to_path_buf(),
+            shared,
+            stop,
+            accept: Some(accept),
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// The state after an update: kept for `state`, and what changed goes
+    /// to every subscriber.
+    pub fn publish(&self, state: State) {
+        let mut inner = self.shared.inner.lock().expect("ipc state lock");
+        if inner.state == state {
+            return;
+        }
+        let lines: Vec<String> = events(Some(&inner.state), &state)
+            .into_iter()
+            .map(|e| e.to_string())
+            .collect();
+        inner.state = state;
+        inner
+            .subscribers
+            .retain(|tx| lines.iter().all(|line| tx.send(line.clone()).is_ok()));
+    }
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        // Wake the accept thread so it sees the flag and drops the
+        // listener. It is not joined: if the socket file was removed from
+        // under us, nothing can wake it, and it must not hold up the exit.
+        if UnixStream::connect(&self.path).is_ok()
+            && let Some(accept) = self.accept.take()
+        {
+            let _ = accept.join();
+        }
+        let _ = std::fs::remove_file(&self.path);
+        if let Ok(mut inner) = self.shared.inner.lock() {
+            inner.subscribers.clear();
+        }
+    }
+}
+
+fn reply(stream: &mut UnixStream, value: &Value) -> io::Result<()> {
+    let mut line = value.to_string();
+    line.push('\n');
+    stream.write_all(line.as_bytes())
+}
+
+/// Serves one connection until it closes.
+fn serve(stream: UnixStream, shared: &Shared) {
+    let Ok(mut out) = stream.try_clone() else {
+        return;
+    };
+    let reader = BufReader::new(stream);
+    for line in reader.lines() {
+        let Ok(line) = line else {
+            return;
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let answer = match parse(&line) {
+            Ok(Request::State) => {
+                let inner = shared.inner.lock().expect("ipc state lock");
+                json!({ "ok": true, "state": inner.state })
+            }
+            Ok(Request::Version) => json!({ "ok": true, "version": VERSION, "metator": env!("CARGO_PKG_VERSION") }),
+            Ok(Request::Subscribe) => {
+                subscribe(out, shared);
+                return;
+            }
+            Ok(Request::Action(action)) => {
+                if shared.inbox.send(Inbound::Action(action)) {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
+            Err(error) => json!({ "ok": false, "error": error }),
+        };
+        if reply(&mut out, &answer).is_err() {
+            return;
+        }
+    }
+}
+
+/// Turns the connection into an event stream: the whole state first, then
+/// what changes, until the client goes away.
+fn subscribe(mut out: UnixStream, shared: &Shared) {
+    let (tx, rx) = mpsc::channel();
+    let state = {
+        let mut inner = shared.inner.lock().expect("ipc state lock");
+        inner.subscribers.push(tx);
+        inner.state.clone()
+    };
+    if reply(&mut out, &json!({ "ok": true })).is_err()
+        || reply(&mut out, &json!({ "event": "state", "state": state })).is_err()
+    {
+        return;
+    }
+    for line in rx {
+        if out.write_all(line.as_bytes()).is_err() || out.write_all(b"\n").is_err() {
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::{Command, Mode, Model};
+
+    #[test]
+    fn words_split_on_spaces_and_group_in_quotes() {
+        assert_eq!(
+            split_words("  action  spawn foot ").unwrap(),
+            ["action", "spawn", "foot"]
+        );
+        assert_eq!(
+            split_words(r#"action spawn sh -c "echo \"hi\" there""#).unwrap(),
+            ["action", "spawn", "sh", "-c", r#"echo "hi" there"#]
+        );
+        assert_eq!(split_words(r#"a "" b"#).unwrap(), ["a", "", "b"]);
+        assert!(split_words(r#"a "b"#).is_err());
+    }
+
+    #[test]
+    fn requests_parse() {
+        assert_eq!(parse("state"), Ok(Request::State));
+        assert_eq!(parse("subscribe"), Ok(Request::Subscribe));
+        assert!(parse("state now").is_err());
+        assert_eq!(
+            parse("action toggle-fullscreen"),
+            Ok(Request::Action(actions::Named::Command(Command::ToggleFullscreen)))
+        );
+        assert_eq!(
+            parse("action focus-workspace 3"),
+            Ok(Request::Action(actions::Named::Command(Command::FocusWorkspace(3))))
+        );
+        assert_eq!(
+            parse("action spawn foot -e top"),
+            Ok(Request::Action(actions::Named::Config(victi_config::Action::Spawn {
+                command: vec!["foot".into(), "-e".into(), "top".into()],
+            })))
+        );
+        assert!(parse("action spawn").is_err());
+        assert!(parse("action close-window now").is_err());
+        assert!(parse("action").is_err());
+        assert!(parse("").is_err());
+    }
+
+    #[test]
+    fn events_name_what_changed() {
+        let mut model = Model::new(Mode::Tiling, crate::layout::LayoutParams::default());
+        let before = crate::state_out::snapshot(&model);
+        assert_eq!(events(None, &before).len(), 3, "everything is new to a new subscriber");
+        assert!(events(Some(&before), &before).is_empty());
+        model.apply(crate::model::Input::Command(Command::ToggleMode));
+        let after = crate::state_out::snapshot(&model);
+        let events = events(Some(&before), &after);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0]["event"], "mode");
+        assert_eq!(events[0]["mode"], "stacking");
+    }
+
+    #[test]
+    fn the_socket_is_named_after_the_client_display() {
+        use std::ffi::OsStr;
+        let rt = Some(OsStr::new("/run/user/1000"));
+        let path =
+            |explicit, runtime, display| socket_path_from(explicit, runtime, display).map(|p| p.display().to_string());
+        // metator sees the window-manager socket, the shell the display.
+        assert_eq!(
+            path(None, rt, Some("limen-0-wm")).as_deref(),
+            Some("/run/user/1000/metator-limen-0.sock")
+        );
+        assert_eq!(
+            path(None, rt, Some("limen-0")).as_deref(),
+            Some("/run/user/1000/metator-limen-0.sock")
+        );
+        assert_eq!(
+            path(None, rt, Some("/tmp/x/wayland-1")).as_deref(),
+            Some("/run/user/1000/metator-wayland-1.sock")
+        );
+        assert_eq!(
+            path(None, rt, None).as_deref(),
+            Some("/run/user/1000/metator-wayland-0.sock")
+        );
+        assert_eq!(
+            path(Some(OsStr::new("/tmp/m.sock")), rt, None).as_deref(),
+            Some("/tmp/m.sock")
+        );
+        assert_eq!(path(None, None, Some("limen-0")), None);
+    }
+}

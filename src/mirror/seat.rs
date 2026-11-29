@@ -57,9 +57,15 @@ impl Dispatch<LimenSeatV1, ()> for Wm {
         let Some(id) = wm.mirror.seat_id(&proxy.id()) else {
             return;
         };
+        // Pointer position and pointer operations (`wire.rs`).
+        if let Some(input) = crate::wire::seat_input(id, &event) {
+            wm.pending.push(Pending::Input(input));
+            return;
+        }
         match event {
             Event::Removed => {
                 wm.bindings.remove_seat(id);
+                wm.wire.pointer.remove_seat(id);
                 wm.mirror.remove_seat(id);
             }
             Event::WlSeat { name } => {
@@ -84,8 +90,6 @@ impl Dispatch<LimenSeatV1, ()> for Wm {
                     wm.pending.push(Pending::Input(Input::WindowClicked { id: window }));
                 }
             }
-            // Pointer position and pointer operations come with moving and
-            // resizing by pointer, which is not built yet.
             other => tracing::trace!("seat {}: ignored {other:?}", id.0),
         }
     }

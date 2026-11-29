@@ -1,0 +1,114 @@
+# metator's socket (IPC version 1)
+
+The shell (the bar, a launcher, scripts) learns from metator what the workspaces are, which window has focus and which mode is on, and asks metator to run actions. This is a socket of metator's own; see the end for how it maps to `ext-workspace-v1` later.
+
+Code: `src/ipc/` (server and `metator msg`), `src/state_out.rs` (the state), `src/bindings/actions.rs` (action names).
+
+## The socket
+
+`$XDG_RUNTIME_DIR/metator-<display>.sock`, where `<display>` is the client display the shell connects to (`WAYLAND_DISPLAY` of the shell, for example `limen-0`). metator itself runs with `WAYLAND_DISPLAY` set to limen's window-manager socket (`limen-0-wm`); it drops a trailing `-wm` from the name, so both sides arrive at `metator-limen-0.sock`. A `WAYLAND_DISPLAY` that is a path counts by its file name. `METATOR_SOCKET` (a path) overrides all of this, on both sides.
+
+The runtime directory is private to the user; the socket has no authentication of its own. A socket file left behind by a metator that is gone is replaced; if another metator still answers on it, the new one does not listen (and says so in its log). metator removes the socket when it exits.
+
+## Requests and replies
+
+Text, one request per line. Words are separated by spaces; double quotes group words with spaces (`\"` and `\\` inside quotes). Every reply is one line of JSON: `{"ok":true,...}` or `{"ok":false,"error":"..."}`.
+
+| Request | Reply |
+|---|---|
+| `state` | `{"ok":true,"state":STATE}` — the state after the last update |
+| `version` | `{"ok":true,"version":1,"metator":"0.1.0"}` |
+| `subscribe` | `{"ok":true}`, then the connection is an event stream (below); further requests on it are ignored |
+| `action NAME [ARGS...]` | `{"ok":true}` once the action is queued; it is applied in the next update (metator asks limen for one). An unknown name or wrong arguments: `{"ok":false,"error":...}` |
+
+`metator msg REQUEST...` sends one request and prints the reply (for `subscribe`: every event, until interrupted). It exits non-zero on an error reply, with the error on stderr. `metator msg --socket PATH ...` names the socket.
+
+```
+$ metator msg action focus-workspace 2
+$ metator msg state | jq '.state.focus.title'
+$ metator msg subscribe
+{"event":"state","state":{...}}
+{"event":"focus","focus":{"window":"limen-window-7","app_id":"foot",...}}
+```
+
+### Actions
+
+Every action victi-config can bind, by the name `metator.toml` uses: `close-window`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `move-column-left`, `move-column-right`, `toggle-mode`, `toggle-floating`, `switch-workspace-up`, `switch-workspace-down`, `consume-into-column-left`, `consume-into-column-right`, `expel-from-column`, `grow-column`, `shrink-column`, `move-window-to-workspace-up`, `move-window-to-workspace-down`, `focus-output-left`, `focus-output-right`, and `spawn PROGRAM [ARGS...]`.
+
+And metator's own, which victi-config cannot bind yet:
+
+| Action | What it does |
+|---|---|
+| `toggle-maximize` | the focused window: a free one covers the usable area, a tiled one's column takes the full width; again to restore |
+| `toggle-fullscreen` | the focused window covers its whole output, above the bar; again to restore |
+| `move-window-to-output-left`, `-right` | the focused window goes to the shown workspace of the nearest output on that side; focus follows |
+| `focus-workspace N` | shows workspace N (from 1) of the focused output; past the last, the empty one at the end |
+
+## The state
+
+```json
+{
+  "version": 1,
+  "mode": "tiling",
+  "layout": "columns",
+  "outputs": [
+    {
+      "name": "DP-1",
+      "focused": true,
+      "rect": [0, 0, 1920, 1080],
+      "usable_area": [0, 40, 1920, 1040],
+      "workspaces": [
+        {"index": 1, "id": 0, "active": true, "occupied": true, "urgent": false, "focused": true, "windows": 2},
+        {"index": 2, "id": 3, "active": false, "occupied": false, "urgent": false, "focused": false, "windows": 0}
+      ]
+    }
+  ],
+  "focus": {
+    "window": "limen-window-7",
+    "app_id": "foot",
+    "title": "~",
+    "output": "DP-1",
+    "workspace": 1,
+    "floating": false,
+    "maximized": false,
+    "fullscreen": false
+  }
+}
+```
+
+- `mode`: `tiling` or `stacking`, one for the whole system. `layout`: the layout of tiled workspaces (`columns`, the only one so far).
+- `outputs`, in the order they appeared. `name` is the connector name when metator could learn it from the output's `wl_output` (version 4, `name`); until then, and on compositors without it, `wl_output-N` (the global's name). `focused`: new windows open here. Rectangles are `[x, y, width, height]` in global logical pixels; `usable_area` is what is left beside the bar.
+- `workspaces` of an output, top to bottom. Workspaces are dynamic: there is always exactly one empty workspace at the end, and an empty workspace elsewhere goes away once it is left, so `index` changes as workspaces come and go; `id` does not (ids are never reused). `active`: shown on its output (each output shows one). `occupied`: has windows. `urgent`: a window on it asks for attention. `focused`: holds the focused window.
+- `focus`: the focused window, or `null`. `window` is limen's window identifier (`limen_window_v1.identifier`), unique for the compositor's lifetime. `workspace` is the index on its output.
+
+## Events
+
+After `subscribe`: `{"ok":true}`, then `{"event":"state","state":STATE}` with everything, then one line per change. After every update, metator compares the new state with the last one and sends, in this order, whichever parts changed, each carrying that part whole:
+
+| Event | Fields | When |
+|---|---|---|
+| `workspaces` | `outputs` (as in the state) | outputs or workspaces changed: one appeared or went, shown, occupied, urgent, focused |
+| `focus` | `focus` (as in the state, or `null`) | another window has focus, or the focused one changed title, app id or state |
+| `mode` | `mode`, `layout` | the mode or the layout changed |
+
+A client that reads too slowly does not hold metator up: events queue for it; a client that has gone is dropped at the next event.
+
+## Versioning
+
+`version` (in the state and the `version` reply) is 1. Additions that old clients can ignore (a new field, a new event, a new request, a new action) keep the version. Anything that changes or removes what is described here raises it. Clients should ignore fields and events they do not know.
+
+## Later: `ext-workspace-v1`
+
+`ext-workspace-v1` is a Wayland protocol served by the compositor, so with it the bar needs no socket of metator's: limen would serve it and metator would feed it through `limen_window_management_v1` (a request to describe workspace groups and workspaces, and an event for the bar's requests). The mapping:
+
+| ext-workspace-v1 | here |
+|---|---|
+| `ext_workspace_group_handle_v1` | an output (`output_enter` with its `wl_output`) |
+| `ext_workspace_handle_v1` | a workspace; `id` → `id`, `name` → the index as text |
+| `state`: `active` | `active` |
+| `state`: `urgent` | `urgent` |
+| `state`: `hidden` | the empty workspace at the end, if the bar should not show it |
+| `capabilities`: `activate` | `focus-workspace N` (and `activate` → the same) |
+| `create_workspace`, `remove`, `assign` | not offered: workspaces are dynamic and belong to one output |
+
+The rest (focus, title, mode) has no place in `ext-workspace-v1`; focus and title are what `ext-foreign-toplevel-list-v1` / `zwlr-foreign-toplevel-management-v1` carry, and the mode stays on this socket. So the socket remains for the mode and for actions even then.

@@ -1,6 +1,8 @@
 //! Free (stacking) windows.
 //!
-//! `place` decides where a free window appears. Moving and resizing with the
-//! pointer, and snapping (`interact.rs` in the design), are not built yet.
+//! `place` decides where a free window appears; `interact` computes moves
+//! and resizes with the pointer (the model runs them). Snapping is not
+//! built yet.
 
+pub mod interact;
 pub mod place;

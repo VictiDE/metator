@@ -1,0 +1,128 @@
+//! Where a new window goes.
+//!
+//! 1. Window rules ([`crate::rules`]) are merged for the window's app id and
+//!    title.
+//! 2. The workspace: a dialog (a window with a parent) opens on its parent's
+//!    workspace; otherwise a rule's output and workspace, or the shown
+//!    workspace of the focused output.
+//! 3. Floating: a rule says so, or the window is a dialog or cannot be
+//!    resized (minimum size = maximum size). Floating windows stay out of
+//!    the tiled layout and above it.
+//! 4. Free geometry: a rule's size and position, or, for a floating window
+//!    whose size is not known yet, centred over its parent (or its output)
+//!    once it commits its first size; it is proposed no size meanwhile, so
+//!    it picks its own. Other windows get a cascade place when they first
+//!    need one (`place_free_windows`).
+//! 5. Focus: the new window takes focus if its workspace is shown and no
+//!    rule says otherwise; on a hidden workspace it is remembered there.
+//!    Without focus, the view stays where it is.
+
+use crate::geom::{IRect, Size};
+use crate::layout::Message;
+use crate::rules::{self, Position, Resolved};
+
+use super::{Model, Window, WindowId, WindowInfo, WorkspaceId};
+
+impl Model {
+    pub(super) fn open_window(&mut self, id: WindowId, info: WindowInfo) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.info = info;
+            return;
+        }
+        let rule = rules::resolve(&self.rules, &info);
+        let parent = info.parent.filter(|p| self.windows.contains_key(p));
+        let ws_id = self.workspace_for(&rule, parent);
+        let floating = rule.floating.unwrap_or(parent.is_some() || info.fixed_size().is_some());
+
+        let mut window = Window::new(id, ws_id);
+        window.floating = floating;
+        window.opacity = rule.opacity.unwrap_or(1.0).clamp(0.0, 1.0);
+        window.maximized = rule.maximized.unwrap_or(false);
+        window.fullscreen = rule.fullscreen.unwrap_or(false);
+        let (free, centre) = self.initial_free(&rule, &info, parent, ws_id, floating);
+        window.free = free;
+        window.centre_on_commit = centre;
+        window.info = info;
+        let take_focus = rule.focus.unwrap_or(true);
+
+        let ws = self.workspace_mut(ws_id).expect("workspace for a new window exists");
+        let was_active = ws.layout.active();
+        ws.windows.push(id);
+        if !floating {
+            // New windows open next to the layout's active window, in both
+            // modes, so that they have a slot when the mode switches.
+            ws.layout.insert(id);
+            if let Some(width) = rule.column_width {
+                ws.layout.message(Message::SetColumnWidth(width));
+            }
+        }
+        self.windows.insert(id, window);
+        self.stack.push(id);
+        self.normalize_all();
+
+        if take_focus && (self.is_visible(id) || self.outputs.is_empty()) {
+            self.set_focus(id);
+            return;
+        }
+        let ws = self.workspace_mut(ws_id).expect("workspace for a new window exists");
+        if let Some(active) = was_active.filter(|_| !floating) {
+            ws.layout.set_active(active);
+        }
+        if take_focus {
+            // Focused when its workspace is shown.
+            ws.focused(id);
+        } else if let Some(focus) = self.focus
+            && let Some(at) = self.stack.iter().position(|&w| w == focus)
+        {
+            // Opened behind the focused window.
+            self.stack.pop();
+            self.stack.insert(at, id);
+        }
+    }
+
+    fn workspace_for(&mut self, rule: &Resolved, parent: Option<WindowId>) -> WorkspaceId {
+        if let Some(parent) = parent {
+            return self.windows[&parent].workspace;
+        }
+        let output = rule
+            .output
+            .as_deref()
+            .and_then(|name| self.outputs.iter().position(|o| o.key == name));
+        let Some(o) = output.or_else(|| rule.workspace.and(self.focused_output_index())) else {
+            return self.workspace_for_new_window();
+        };
+        let output = &self.outputs[o];
+        match rule.workspace {
+            Some(n) => output.workspaces[n.max(1).min(output.workspaces.len()) - 1].id,
+            None => output.workspaces[output.active].id,
+        }
+    }
+
+    /// The free geometry a new window starts with, and whether it is to be
+    /// centred again once its size is known.
+    fn initial_free(
+        &self,
+        rule: &Resolved,
+        info: &WindowInfo,
+        parent: Option<WindowId>,
+        ws: WorkspaceId,
+        floating: bool,
+    ) -> (Option<IRect>, bool) {
+        let Some(area) = self.area_of(ws) else {
+            return (None, floating);
+        };
+        let size = rule.size.or(info.fixed_size()).map(|s| info.clamp(s));
+        let over = parent.and_then(|p| self.shown_rect(p)).unwrap_or(area);
+        match (rule.position, size) {
+            (Some(Position::At(at)), size) => {
+                let size = size.unwrap_or_else(|| crate::stack::place::fallback_size(area));
+                (Some(IRect::new(area.x + at.x, area.y + at.y, size.w, size.h)), false)
+            }
+            (Some(Position::Centre), Some(size)) => (Some(area.centred(size).clamped_into(area)), false),
+            (None, Some(size)) => (Some(over.centred(size).clamped_into(area)), false),
+            (Some(Position::Centre), None) => (Some(area.centred(Size::default())), true),
+            (None, None) if floating => (Some(over.centred(Size::default()).clamped_into(area)), true),
+            (None, None) => (None, false),
+        }
+    }
+}

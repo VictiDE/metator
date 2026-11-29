@@ -7,17 +7,26 @@ The VictiDE window manager: a separate process that tells `limen` where windows 
 
 ## Status
 
-First version for milestone 1, tested against an in-process fake compositor (limen does not serve `limen_window_management_v1` yet):
+Tested against an in-process fake compositor, and end to end against headless limen:
 
 - Binds `limen_window_manager_v1`, mirrors windows, outputs, seats and layer surfaces, and runs the update sequence; rebuilds its state from what the compositor announces, so it can be restarted, and takes windows over where they are (stacking, node positions and focus as limen reports them).
 - Scrolling columns (niri-like) with gaps, per-output workspaces (always one empty at the end), focus, a system-wide tiling / stacking switch with free geometry remembered per window, floating single windows.
 - Window nodes get position targets, proposed sizes, tiled states, stacking order and show / hide per workspace, moved by a critically damped spring (`src/motion.rs`).
 - Key bindings from `metator.toml` (through victi-config); configuration changes apply live. Every action victi-config defines is implemented: focus, close, move / consume / expel / grow / shrink columns, switch workspace, move the focused window to the workspace above or below (the view follows it), focus the output to the left or right (by position), mode and floating toggles, spawn. Key names and keysyms come from victi-config (`Chord::keysym`); metator only converts modifiers to the protocol's mask.
 
-Not built yet: frames and the overview (`ui/`, scaena), moving and resizing with the pointer, window rules, what the shell learns (`state_out.rs`).
+- Moving and resizing with the pointer (Super + left / right drag, and the windows' own move and resize requests): free windows in direct mode with edges by grab position and size hints; tiled windows dragged to another column or into one (with a drop hint), columns and window heights resized.
+- Maximize and fullscreen (actions, window requests, rules), restoring the previous geometry; fullscreen hides the bar's layer.
+- Dialogs and windows that cannot be resized float centred over their parent; floating windows stay above tiled ones.
+- Window rules by app id and title (glob or regex): floating, size, position, workspace, output, column width, fullscreen, maximized, focus, opacity. Rules, the focus policy and pointer bindings come from `metator-extra.toml` until victi-config has a schema for them (see the architecture document).
+- Focus history per workspace, focus follows mouse, activation policy and urgency (the last two in the model only: the protocol does not report them yet).
+- Several outputs, known by connector name (through wl_output): windows of an unplugged output come back when it returns; moving windows between outputs.
+- A socket for the shell with the workspaces, focus and mode, events and actions: [docs/ipc.md](docs/ipc.md), and `metator msg`.
+
+Not built yet: frames and the overview (`ui/`, scaena), drawing the drop hint, snapping.
 
 ```
 metator [--config-dir DIR]      # METATOR_LOG=debug for more logging
-cargo test
+metator msg state               # ask the running metator (docs/ipc.md)
+cargo test                      # VICTI_LIMEN and VICTI_STUB_CLIENT also run tests/e2e against limen
 cargo clippy --all-targets -- -D warnings
 ```

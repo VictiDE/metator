@@ -1,6 +1,7 @@
 //! Pure tests of the layouts: no compositor needed.
 
 mod columns;
+mod drag;
 mod wrap;
 
 use metator::geom::{IRect, Rect};
