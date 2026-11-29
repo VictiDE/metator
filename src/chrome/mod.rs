@@ -347,7 +347,9 @@ fn frame_wait() -> Duration {
         let ms = std::env::var("METATOR_FRAME_WAIT_MS")
             .ok()
             .and_then(|v| v.parse().ok())
-            .unwrap_or(250);
+            .unwrap_or(250)
+            // Under limen's 300 ms hold, whatever is asked.
+            .min(280);
         Duration::from_millis(ms)
     })
 }
@@ -1595,6 +1597,9 @@ impl Wm {
     /// Lets go of a window's frame: the scene first, then the role and the
     /// surface.
     fn drop_frame(&mut self, id: WindowId) {
+        // A window held for its frame's first picture has none to wait for
+        // now (it went fullscreen, or draws its own decorations).
+        self.chrome.held.remove(&id);
         if let Some(frame) = self.chrome.frames.remove(&id) {
             if let Some(stage) = self.chrome.stage.as_mut() {
                 stage.stop(frame.scene);
