@@ -228,6 +228,7 @@ impl World {
                     modal: spec.modal && parent.is_some(),
                     min_size: spec.min,
                     max_size: spec.max,
+                    pid: None,
                 };
                 self.live.push(id);
                 if spec.bare {

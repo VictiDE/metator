@@ -100,6 +100,8 @@ pub struct MirrorWindow {
     pub icon_serial: u64,
     /// Asks for attention (`urgent`), as limen says.
     pub urgent: bool,
+    /// The process of its client (`pid`), when limen knows it.
+    pub pid: Option<u32>,
     pub sent: Sent,
 }
 
@@ -123,6 +125,7 @@ impl MirrorWindow {
             icon_images: Vec::new(),
             icon_serial: 0,
             urgent: false,
+            pid: None,
             sent: Sent::default(),
         }
     }
@@ -263,6 +266,8 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
                 window.tag = Some(tag);
             }
             Event::Modal { modal } => window.modal = modal != 0,
+            // The client's credentials; a pid that is not one is no pid.
+            Event::Pid { pid, .. } => window.pid = u32::try_from(pid).ok().filter(|&p| p > 0),
             // A new icon: its name, then its pictures, before one update.
             Event::Icon { name } => {
                 window.icon = name;

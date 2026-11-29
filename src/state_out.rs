@@ -84,6 +84,8 @@ pub struct WindowEntry {
     pub tabbed: bool,
     /// In the scratchpad (hidden while `minimized`).
     pub scratchpad: bool,
+    /// The process of the window's client, if the compositor said it.
+    pub pid: Option<u32>,
 }
 
 /// A window, as the shell names it.
@@ -300,6 +302,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
                     snapped: window.snapped.map(|s| s.zone.name()),
                     tabbed,
                     scratchpad: window.scratch,
+                    pid: window.info.pid,
                 });
             }
         }

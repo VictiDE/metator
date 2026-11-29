@@ -89,6 +89,7 @@ export type Window = {
 	min: Size,
 	max: Size,
 	fixed: boolean,
+	pid: number?,
 	output: string?,
 	workspace: number?,
 	workspace_id: number,
@@ -147,6 +148,7 @@ export type NewWindow = {
 	min: Size,
 	max: Size,
 	fixed: boolean,
+	pid: number?,
 }
 
 export type RuleProps = {

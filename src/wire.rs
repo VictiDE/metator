@@ -154,6 +154,7 @@ fn info_of(window: &MirrorWindow) -> WindowInfo {
         modal: window.modal,
         min_size: window.size_hints.min,
         max_size: window.size_hints.max,
+        pid: window.pid,
     }
 }
 

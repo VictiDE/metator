@@ -25,6 +25,7 @@ pub fn info(id: WindowId, info: &WindowInfo) -> Value {
         "min": { "w": info.min_size.w, "h": info.min_size.h },
         "max": { "w": info.max_size.w, "h": info.max_size.h },
         "fixed": info.fixed_size().is_some(),
+        "pid": info.pid,
     })
 }
 

@@ -194,3 +194,67 @@ fn a_script_that_fails_is_disabled_and_the_socket_hears_it() {
     assert_eq!(list["scripts"][0]["status"], "disabled");
     let _ = std::fs::remove_file(&path);
 }
+
+/// A window's process (`limen_window_v1.pid`): on the socket's windows, and
+/// to scripts, in a rule's function and in `metator.state()`. A window limen
+/// says no pid for has none.
+#[test]
+fn a_windows_pid_reaches_the_socket_and_the_scripts() {
+    const PID_SCRIPT: &str = r#"
+metator.rule(function(win) return win.pid == 4242 end, { floating = true })
+metator.action("pids", function()
+    local out = {}
+    for _, w in metator.windows() do table.insert(out, w.app_id .. "=" .. tostring(w.pid)) end
+    table.sort(out)
+    metator.spawn(table.unpack(out))
+end)
+"#;
+    let path = socket_path("pid");
+    let mut h = Harness::new();
+    let socket = path.clone();
+    h.connect_with(MetatorConfig::default(), None, move |o| {
+        o.ipc_socket = Some(socket);
+        o.script_texts = vec![("pids".into(), PID_SCRIPT.into())];
+    });
+    desktop(&mut h);
+    let w1 = h.add_window("w1");
+    w1.app_id(Some("one".into()));
+    w1.pid(4242, 1000, 1000);
+    let w2 = h.add_window("w2");
+    w2.app_id(Some("two".into()));
+    w2.pid(77, 1000, 1000);
+    // A sandboxed client: no pid.
+    let w3 = h.add_window("w3");
+    w3.app_id(Some("three".into()));
+    h.update();
+
+    let mut ipc = Client::connect(&path);
+    let state = ipc.request("state");
+    let windows = state["state"]["windows"].as_array().unwrap();
+    let pid = |id: &str| {
+        windows
+            .iter()
+            .find(|w| w["id"] == id)
+            .unwrap_or_else(|| panic!("no {id}: {state}"))["pid"]
+            .clone()
+    };
+    assert_eq!(pid("w1"), 4242);
+    assert_eq!(pid("w2"), 77);
+    assert_eq!(pid("w3"), Value::Null);
+    // The rule's function saw the pid.
+    let floating = |id: &str| windows.iter().find(|w| w["id"] == id).unwrap()["floating"].clone();
+    assert_eq!(floating("w1"), true, "{state}");
+    assert_eq!(floating("w2"), false, "{state}");
+
+    let dirty = h.fake.dirty_requests;
+    ipc.send("action pids");
+    h.pump_until("update_dirty", |f| f.dirty_requests > dirty);
+    h.update();
+    assert_eq!(ipc.read()["ok"], true);
+    assert_eq!(
+        h.spawned.lock().unwrap().last().unwrap(),
+        &[s("one=4242"), s("three=nil"), s("two=77")]
+    );
+    assert_eq!(h.finish(), Exit::Finished);
+    let _ = std::fs::remove_file(&path);
+}

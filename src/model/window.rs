@@ -8,7 +8,7 @@ use super::{WindowId, WorkspaceId};
 /// What the window says about itself, as far as policy needs it.
 ///
 /// The connection feeds this from the compositor's events (`identifier`,
-/// `app_id`, `title`, `parent`, `size_hints`): complete when the window
+/// `app_id`, `title`, `parent`, `size_hints`, `pid`): complete when the window
 /// opens, and again whenever something changes.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct WindowInfo {
@@ -26,6 +26,10 @@ pub struct WindowInfo {
     /// limit in that dimension.
     pub min_size: Size,
     pub max_size: Size,
+    /// The process of the window's client (`limen_window_v1.pid`): not
+    /// sent for sandboxed clients, and for X11 windows it is
+    /// xwayland-satellite's.
+    pub pid: Option<u32>,
 }
 
 impl WindowInfo {
