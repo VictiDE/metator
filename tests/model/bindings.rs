@@ -226,7 +226,7 @@ fn metator_s_own_actions_have_names_chords_and_commands() {
 
 #[test]
 fn a_configured_list_replaces_the_defaults_with_the_actions_of_metator_s_own() {
-    use metator::bindings::KeyBindings;
+    use metator::bindings::{Bound, KeyBindings};
     let source = "[[bindings]]\nchord = \"Super+Shift+Space\"\naction = \"toggle-mode\"\n\
                   [[bindings]]\nchord = \"Super+G\"\naction = \"set-layout\"\nlayout = \"grid\"\n";
     let config: MetatorConfig = victi_config::load_str(std::path::Path::new("metator.toml"), source).unwrap();
@@ -234,12 +234,12 @@ fn a_configured_list_replaces_the_defaults_with_the_actions_of_metator_s_own() {
     assert_eq!(
         effective,
         [
-            (chord("Super+Shift+Space"), Action::ToggleMode),
+            (chord("Super+Shift+Space"), Bound::Action(Action::ToggleMode)),
             (
                 chord("Super+G"),
-                Action::SetLayout {
+                Bound::Action(Action::SetLayout {
                     layout: victi_config::LayoutKind::Grid
-                }
+                })
             ),
         ],
         "no built-in chord is added to a list the file writes"

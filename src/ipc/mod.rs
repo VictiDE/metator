@@ -79,7 +79,14 @@ pub enum Request {
     /// An action on a named output (`focus-workspace N OUTPUT`,
     /// `focus-output NAME`).
     OnOutput(crate::inbox::OutputRequest),
+    /// `script list|reload|disable NAME|enable NAME|eval CODE`, or an
+    /// action whose name only a script may know; answered by the main
+    /// loop.
+    Script(crate::inbox::ScriptRequest),
 }
+
+/// What `script` takes.
+const SCRIPT_USAGE: &str = "script list | script reload | script disable NAME | script enable NAME | script eval CODE";
 
 /// Splits a line into words: spaces separate, double quotes group (with
 /// `\"` and `\\` inside).
@@ -161,10 +168,32 @@ pub fn parse(line: &str) -> Result<Request, String> {
                 }
                 _ => {}
             }
-            actions::parse(name, args).map(Request::Action)
+            // victi-config's actions; else perhaps a script's action or a
+            // scripted layout, which the main loop knows.
+            use crate::bindings::Bound;
+            use crate::inbox::ScriptRequest;
+            use crate::script::Call;
+            match crate::script::parse_action(name, args)? {
+                Bound::Action(action) => Ok(Request::Action(action)),
+                Bound::Script(Call::SetLayout { name }) => Ok(Request::Script(ScriptRequest::SetLayout(name))),
+                Bound::Script(Call::Action { name, args }) => Ok(Request::Script(ScriptRequest::Action { name, args })),
+                Bound::Script(Call::Binding { .. }) => Err(format!("unknown action \"{name}\"")),
+            }
+        }
+        "script" => {
+            use crate::inbox::ScriptRequest;
+            let request = match rest {
+                [cmd] if cmd == "list" => ScriptRequest::List,
+                [cmd] if cmd == "reload" => ScriptRequest::Reload,
+                [cmd, name] if cmd == "disable" => ScriptRequest::Disable(name.clone()),
+                [cmd, name] if cmd == "enable" => ScriptRequest::Enable(name.clone()),
+                [cmd, code @ ..] if cmd == "eval" && !code.is_empty() => ScriptRequest::Eval(code.join(" ")),
+                _ => return Err(format!("usage: {SCRIPT_USAGE}")),
+            };
+            Ok(Request::Script(request))
         }
         other => Err(format!(
-            "unknown request \"{other}\" (expected state, subscribe, version or action NAME [ARGS...])"
+            "unknown request \"{other}\" (expected state, subscribe, version, action NAME [ARGS...] or script ...)"
         )),
     }
 }
@@ -284,6 +313,14 @@ impl Server {
         inner.subscribers.retain(|tx| offer(tx, &line));
     }
 
+    /// What the scripts said (errors, prints, a script disabled): every
+    /// subscriber hears it as a `script` event.
+    pub fn script_event(&self, event: Value) {
+        let line = event.to_string();
+        let mut inner = self.shared.inner.lock().expect("ipc state lock");
+        inner.subscribers.retain(|tx| tx.send(line.clone()).is_ok());
+    }
+
     /// The state after an update: kept for `state`, and what changed goes
     /// to every subscriber.
     pub fn publish(&self, state: State) {
@@ -387,6 +424,15 @@ fn serve(stream: UnixStream, shared: &Shared) {
                     json!({ "ok": false, "error": "metator is shutting down" })
                 }
             }
+            Ok(Request::Script(request)) => {
+                let (tx, rx) = mpsc::channel();
+                if shared.inbox.send(Inbound::Script(request, tx)) {
+                    rx.recv_timeout(std::time::Duration::from_secs(10))
+                        .unwrap_or_else(|_| json!({ "ok": false, "error": "metator did not answer" }))
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
             Err(error) => json!({ "ok": false, "error": error }),
         };
         if reply(&mut out, &answer).is_err() {
@@ -460,7 +506,13 @@ mod tests {
                 layout: victi_config::LayoutKind::MasterStack
             }))
         );
-        assert!(parse("action set-layout tabs").is_err());
+        // A name that is no built-in layout may be a scripted one: the
+        // main loop knows (and refuses it if no script defines it).
+        assert_eq!(
+            parse("action set-layout tabs"),
+            Ok(Request::Script(crate::inbox::ScriptRequest::SetLayout("tabs".into())))
+        );
+        assert!(parse("action set-layout Tabs!").is_err());
         assert!(parse("action next-layout").is_ok());
         assert!(parse("action spawn").is_err());
         assert!(parse("action close-window now").is_err());

@@ -207,7 +207,10 @@ pub fn parse(name: &str, args: &[String]) -> Result<Action, String> {
             _ => Err("action \"focus-workspace\" needs one number or name: focus-workspace N".into()),
         },
         "set-layout" => match args {
-            [layout] => Kind::from_name(layout)
+            // victi-config's layouts only: a scripted layout (`Kind::Script`)
+            // has no `LayoutKind` yet; the socket takes those as a script
+            // request (`ipc::parse`).
+            [layout] => Kind::builtin(layout)
                 .map(|k| Action::SetLayout { layout: k.into() })
                 .ok_or_else(|| {
                     format!(

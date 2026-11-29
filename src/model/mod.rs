@@ -13,6 +13,7 @@ pub mod focus;
 pub mod grab;
 pub mod mode;
 mod open;
+mod script;
 mod stacking;
 pub mod window;
 pub mod workspace;
@@ -29,6 +30,7 @@ use crate::transition;
 pub use focus::{Activation, FocusPolicy};
 pub use grab::{DropHint, Grab, GrabKind, PointerAction};
 pub use mode::Mode;
+pub use script::{ScriptCommand, Target};
 pub use stacking::Remembered;
 pub use window::{Window, WindowInfo};
 pub use workspace::{Output, Workspace};
@@ -426,6 +428,8 @@ pub struct Model {
     remember: bool,
     remembered: BTreeMap<String, Remembered>,
     remembered_version: u64,
+    /// The user's scripts (`crate::script`): scripted layouts, rules.
+    scripts: Option<crate::script::Scripts>,
 }
 
 impl Model {
@@ -457,7 +461,47 @@ impl Model {
             remember: true,
             remembered: BTreeMap::new(),
             remembered_version: 0,
+            scripts: None,
         }
+    }
+
+    /// The scripts scripted layouts and script rules ask (none: scripted
+    /// layouts use their fallback, script rules do nothing).
+    pub fn set_scripts(&mut self, scripts: Option<crate::script::Scripts>) {
+        self.scripts = scripts;
+    }
+
+    pub fn scripts(&self) -> Option<&crate::script::Scripts> {
+        self.scripts.as_ref()
+    }
+
+    /// Every layout `set-layout` takes now: the built-in ones, then the
+    /// ones the scripts define.
+    pub fn layout_names(&self) -> Vec<&'static str> {
+        let mut names = Kind::names();
+        if let Some(scripts) = &self.scripts {
+            names.extend(scripts.layouts().into_iter().map(|(n, _)| n));
+        }
+        names
+    }
+
+    /// The layouts `next-layout` goes through: the configured cycle; when
+    /// it is the built-in one, followed by the scripted layouts that do not
+    /// leave it (`cycle = false`).
+    fn cycle(&self) -> Vec<Kind> {
+        let mut cycle = self.layout_cycle.clone();
+        if cycle == Kind::ALL
+            && let Some(scripts) = &self.scripts
+        {
+            cycle.extend(
+                scripts
+                    .layouts()
+                    .into_iter()
+                    .filter(|(_, c)| *c)
+                    .map(|(n, _)| Kind::Script(n)),
+            );
+        }
+        cycle
     }
 
     /// The layout new workspaces get, and the layouts the cycle goes
@@ -1485,7 +1529,7 @@ impl Model {
                 let Some(ws) = self.command_workspace().and_then(|id| self.workspace(id)) else {
                     return;
                 };
-                let cycle = &self.layout_cycle;
+                let cycle = &self.cycle();
                 let now = cycle.iter().position(|k| k.name() == ws.layout.name());
                 let n = cycle.len();
                 let next = match (now, forward) {
@@ -1703,6 +1747,9 @@ impl Model {
         self.set_workspace_layout(ws_id, kind);
     }
 
+    /// The layout the workspace had before under that name comes back with
+    /// what it kept (columns, widths, tabs), brought up to date with the
+    /// windows; the one it leaves is kept for later in the same way.
     pub(crate) fn set_workspace_layout(&mut self, ws_id: WorkspaceId, kind: Kind) {
         let params = self.params;
         let Some(ws) = self.workspace_mut(ws_id) else {
@@ -1711,8 +1758,19 @@ impl Model {
         if ws.layout.name() == kind.name() {
             return;
         }
-        ws.layout = layout::convert(ws.layout.as_ref(), kind, &params);
-        ws.scroll = 0.0;
+        let (next, scroll) = match ws.stash.iter().position(|(l, _)| l.name() == kind.name()) {
+            Some(i) => {
+                let (mut kept, scroll) = ws.stash.remove(i);
+                kept.set_params(&params);
+                layout::reconcile(kept.as_mut(), &ws.layout.windows(), ws.layout.active());
+                (kept, scroll)
+            }
+            None => (layout::convert(ws.layout.as_ref(), kind, &params), 0.0),
+        };
+        let old = std::mem::replace(&mut ws.layout, next);
+        let old_scroll = std::mem::replace(&mut ws.scroll, scroll);
+        ws.stash.push((old, old_scroll));
+        // What it kept for maximized windows was the old layout's view.
         ws.scroll_before_max.clear();
         ws.hidden.clear();
         ws.raised.clear();
@@ -2379,6 +2437,26 @@ impl Model {
 
     /// Runs every layout and stores the slots.
     fn arrange(&mut self) {
+        // What a layout may want to know first (scripted layouts).
+        let (focus, scripts) = (self.focus, self.scripts.as_ref());
+        let windows = &self.windows;
+        let facts = |id: WindowId| {
+            windows.get(&id).map(|w| layout::WindowFacts {
+                identifier: w.info.identifier.clone(),
+                app_id: w.info.app_id.clone(),
+                title: w.info.title.clone(),
+                min: w.info.min_size,
+                max: w.info.max_size,
+                fixed: w.info.fixed_size().is_some(),
+                focused: focus == Some(id),
+                urgent: w.urgent,
+            })
+        };
+        let env = layout::Env { facts: &facts, scripts };
+        for ws in self.outputs.iter_mut().flat_map(|o| o.workspaces.iter_mut()) {
+            ws.layout.prepare(&env);
+        }
+
         let windows = &mut self.windows;
         for output in &mut self.outputs {
             let area = output.area.to_rect();

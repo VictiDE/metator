@@ -27,6 +27,7 @@ use serde_json::Value;
 mod frames;
 mod outputs;
 mod polish;
+mod script;
 mod wm2;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -138,7 +139,9 @@ impl Session {
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
         fs::write(runtime.join("config/metator.toml"), setup.config).unwrap();
         for (name, text) in setup.files {
-            fs::write(runtime.join("config").join(name), text).unwrap();
+            let path = runtime.join("config").join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
         }
         let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("e2e").join(setup.name);
         let _ = fs::remove_dir_all(&out);

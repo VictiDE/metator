@@ -17,8 +17,9 @@ use wayland_client::Connection;
 const USAGE: &str = "usage: metator [--config-dir DIR] [--scenes DIR | --no-scenes] [--client-display NAME]
        metator msg REQUEST...
 
-  --config-dir DIR   read metator.toml and victi.toml
-                     from DIR (default: $XDG_CONFIG_HOME/victi or ~/.config/victi)
+  --config-dir DIR   read metator.toml and victi.toml, and the scripts in
+                     DIR/metator/*.luau, from DIR (default:
+                     $XDG_CONFIG_HOME/victi or ~/.config/victi)
   --scenes DIR       draw frames, the switcher and the overview with the
                      shell's scenes at DIR (its wm/ folder); default
                      METATOR_SCENES, else the first of VICTI_SCENES,
@@ -171,6 +172,8 @@ fn main() -> ExitCode {
         }
     };
     let mut options = Options::new(config);
+    // The user's scripts: DIR/metator/*.luau (`docs/scripting.md`).
+    options.scripts = metator::script::Settings::in_config_dir(&dir);
     // Keep the watcher alive for the whole run.
     let _watch = match victi_config::watch_channel::<MetatorConfig>(&dir) {
         Ok((handle, events)) => {

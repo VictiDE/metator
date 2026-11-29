@@ -19,7 +19,10 @@ Text, one request per line. Words are separated by spaces; double quotes group w
 | `state` | `{"ok":true,"state":STATE}` — the state after the last update |
 | `version` | `{"ok":true,"version":1,"metator":"0.1.0"}` |
 | `subscribe` | `{"ok":true}`, then the connection is an event stream (below); further requests on it are ignored |
-| `action NAME [ARGS...]` | `{"ok":true}` once the action is queued; it is applied in the next update (metator asks limen for one). An unknown name or wrong arguments: `{"ok":false,"error":...}` |
+| `action NAME [ARGS...]` | `{"ok":true}` once the action is queued; it is applied in the next update (metator asks limen for one). An unknown name or wrong arguments: `{"ok":false,"error":...}`. A name only a script defines (`metator.action`) runs that script's action, answered after the update that runs it; `set-layout NAME` takes scripted layouts too |
+| `script list` | `{"ok":true,"scripts":[...]}`: every script, its status, what it defines, its errors (`docs/scripting.md`, "The socket") |
+| `script reload`, `script enable NAME`, `script disable NAME` | `{"ok":true}`; reload and enable answered after the update that loads |
+| `script eval CODE` | `{"ok":true,"value":...}`, only with `[scripts] eval = true` |
 
 Limits, so no client holds up the window manager or its memory: a request line is at most 64 KiB (a longer one, or one that is not UTF-8, is answered with an error and the connection closed); a subscriber that does not read falls behind by at most 1024 event lines and is then dropped (its connection closes; it subscribes again and starts with the whole state); a client that does not read its replies for 5 s is dropped. Publishing never waits for a subscriber.
 
@@ -138,12 +141,13 @@ After `subscribe`: `{"ok":true}`, then `{"event":"state","state":STATE}` with ev
 | `attention` | `attention` (as in the state) | a window began or stopped asking for attention |
 | `windows` | `windows` (as in the state) | a window came or went, moved, was resized, or a flag changed; sent after the others of the same update |
 | `bell` | `window` (the identifier, or `null` for a bell of no window) | a client rang the bell (`xdg_system_bell_v1`); one per ring, after the update that reported it, with no state of its own |
+| `script` | `script`, `level` (`error`, `warning`, `info`, `print`, `disabled`), `message` | a script loaded, failed, printed, was warned about or disabled (`docs/scripting.md`) |
 
 A client that reads too slowly does not hold metator up: events queue for it; a client that has gone is dropped at the next event.
 
 ## Versioning
 
-`version` (in the state and the `version` reply) is 1. Additions that old clients can ignore (a new field, a new event, a new request, a new action) keep the version. Added within version 1 so far: `layouts`, each workspace's `layout`, `layout_state`, `name` and `window_ids`, `windows` and its event, metator's own actions, `focus-workspace NAME`. Anything that changes or removes what is described here raises it. Clients should ignore fields and events they do not know.
+`version` (in the state and the `version` reply) is 1. Additions that old clients can ignore (a new field, a new event, a new request, a new action) keep the version. Added within version 1 so far: `layouts`, each workspace's `layout`, `layout_state`, `name` and `window_ids`, `windows` and its event, metator's own actions, `focus-workspace NAME`, `script` requests and events, scripts' actions and layouts by name. Anything that changes or removes what is described here raises it. Clients should ignore fields and events they do not know.
 
 ## Later: `ext-workspace-v1`
 

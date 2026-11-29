@@ -33,6 +33,11 @@ impl From<Kind> for victi_config::LayoutKind {
             Kind::Grid => K::Grid,
             Kind::Spiral => K::Spiral,
             Kind::Dwindle => K::Dwindle,
+            // victi-config has no scripted layouts yet: nothing turns one
+            // into its configuration (`actions::parse` takes built-in
+            // names only); if something did, the scripted layouts' own
+            // fallback is the nearest.
+            Kind::Script(_) => K::Grid,
         }
     }
 }

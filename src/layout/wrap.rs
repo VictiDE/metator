@@ -123,6 +123,10 @@ impl<L: Layout> Layout for Gaps<L> {
         self.inner.tabs(window)
     }
 
+    fn prepare(&mut self, env: &super::Env<'_>) {
+        self.inner.prepare(env);
+    }
+
     fn info(&self) -> LayoutInfo {
         self.inner.info()
     }

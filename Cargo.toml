@@ -36,6 +36,13 @@ png = "0.18"
 # Text from key presses on metator's own surfaces (the overview's filter),
 # with the keymap the compositor sends; the version scaena's toolkit uses.
 xkbcommon = "0.8"
+# User scripts (layouts, rules, hooks, bindings) in Luau: the same mlua,
+# version and features scaena embeds for its scene logic, so the build has
+# one Luau VM (`src/script/`).
+mlua = { version = "0.12", features = ["luau", "send"] }
+# Live reload of the scripts' folder: the watcher victi-config already
+# brings in for the configuration files.
+notify = "8"
 
 [dev-dependencies]
 limen-protocols = { path = "../limen-protocols", features = ["client", "server"] }
@@ -58,6 +65,10 @@ path = "tests/compositor/main.rs"
 [[test]]
 name = "chrome"
 path = "tests/chrome/main.rs"
+
+[[test]]
+name = "script"
+path = "tests/script/main.rs"
 
 [[test]]
 name = "e2e"

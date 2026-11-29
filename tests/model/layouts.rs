@@ -229,3 +229,46 @@ fn a_column_moves_to_the_output_beside() {
     assert_eq!(rect(&t, 1), IRect::new(1928, 8, 948, 528));
     assert_eq!(rect(&t, 2), IRect::new(1928, 544, 948, 528));
 }
+
+#[test]
+fn a_workspace_that_goes_back_to_a_layout_finds_its_arrangement_again() {
+    let mut model = model(Mode::Tiling);
+    for n in 1..=3 {
+        add(&mut model, n);
+    }
+    // Columns: 1 at 0.8 of the width, 2 and 3 in one tabbed column.
+    command(
+        &mut model,
+        Command::Layout(Message::ConsumeIntoColumn(metator::layout::Horizontal::Left)),
+    );
+    command(&mut model, Command::Layout(Message::ToggleTabbed));
+    command(&mut model, Command::FocusWindow(w(1)));
+    command(&mut model, Command::Layout(Message::SetColumnWidth(0.8)));
+    let ws = |m: &metator::model::Model| m.outputs()[0].workspaces[0].layout().windows();
+    assert_eq!(ws(&model), [w(1), w(2), w(3)]);
+
+    // A grid meanwhile, where windows come and go.
+    command(&mut model, Command::SetLayout(Kind::Grid));
+    add(&mut model, 4);
+    add(&mut model, 5);
+    close(&mut model, 5);
+    let _ = model.targets();
+
+    command(&mut model, Command::SetLayout(Kind::Columns));
+    let layout = model.outputs()[0].workspaces[0].layout();
+    assert_eq!(layout.name(), "columns");
+    // 4 opened next to 1 (active in the grid), and goes in after it; 5 went.
+    assert_eq!(layout.windows(), [w(1), w(4), w(2), w(3)]);
+    assert_eq!(layout.column_width(w(1)), Some(0.8), "the width is kept");
+    let tabs = layout.tabs(w(2)).expect("the tabbed column is kept");
+    assert_eq!(tabs.windows, [w(2), w(3)]);
+    assert_eq!(layout.active(), Some(w(4)), "the active window stays");
+
+    // And the grid's own state is kept the other way round too.
+    command(&mut model, Command::SetLayout(Kind::MasterStack));
+    command(&mut model, Command::Layout(Message::ResizeColumn(0.2)));
+    command(&mut model, Command::SetLayout(Kind::Columns));
+    command(&mut model, Command::SetLayout(Kind::MasterStack));
+    let info = model.outputs()[0].workspaces[0].layout().info();
+    assert!((info.ratio.unwrap() - 0.75).abs() < 1e-9, "{info:?}");
+}

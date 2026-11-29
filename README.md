@@ -25,6 +25,8 @@ Tested against an in-process fake compositor, and end to end against headless li
 - Layouts per workspace as modules: scrolling columns (centring, preset widths, tabbed columns), master and stack, monocle, grid, spiral, dwindle ([docs/layouts.md](docs/layouts.md)). The layouts, snapping, remembered places and named workspaces are `[layout]`, `[columns]`, `[stacking]` and `[[workspaces]]` in `metator.toml`, and the actions that drive them are `[[bindings]]` actions with default chords (all in victi-config, `docs/architecture.md`); they apply live.
 - Free windows snap to halves, quarters and maximized (pointer with a preview, and keyboard), have magnetic edges, open where their app's last window was, stay on screen when an output changes; windows can be kept on top or on all workspaces.
 
+- User scripts in Luau (`~/.config/victi/metator/*.luau`, live reload): layouts selectable by name, rules after `[[rules]]`, hooks on windows, focus, workspaces and outputs, key bindings, actions for the socket, timers, a store kept in the state file; sandboxed, with a memory cap and a budget per call, disabled after repeated failures with the built-in behaviour as fallback ([docs/scripting.md](docs/scripting.md), types in `scripts/metator.d.luau`, examples in `scripts/examples/`).
+
 Frames, the window menu, the switcher, the overview and the drop hint are drawn with victi-shell's `wm/` scenes (see docs/architecture.md).
 
 ```
