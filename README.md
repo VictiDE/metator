@@ -22,7 +22,7 @@ Tested against an in-process fake compositor, and end to end against headless li
 - Several outputs, known by connector name (as limen reports it): windows of an unplugged output come back when it returns; moving windows between outputs.
 - A socket for the shell with the workspaces, focus and mode, events and actions: [docs/ipc.md](docs/ipc.md), and `metator msg`.
 
-Not built yet: frames and the overview (`ui/`, scaena), drawing the drop hint, snapping.
+Not built yet: snapping and edge tiling in stacking mode (docs/architecture.md, "Later"). Frames, the window menu, the switcher, the overview and the drop hint are drawn with victi-shell's `wm/` scenes (see docs/architecture.md).
 
 ```
 metator [--config-dir DIR]      # METATOR_LOG=debug for more logging
