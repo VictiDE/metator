@@ -20,7 +20,6 @@ pub struct ChromeKey(usize);
 
 struct Registered {
     proxy: LimenKeyBindingV1,
-    seat: SeatId,
 }
 
 pub struct ChromeBindings {
@@ -55,7 +54,7 @@ impl ChromeBindings {
             };
             let proxy = seat.get_key_binding(keysym, Modifiers::from_bits_truncate(mods), qh, ChromeKey(i));
             proxy.enable();
-            self.registered.insert(proxy.id(), Registered { proxy, seat: id });
+            self.registered.insert(proxy.id(), Registered { proxy });
         }
     }
 
@@ -79,9 +78,9 @@ impl ChromeBindings {
         self.last_mask.get(&action).copied().unwrap_or(0)
     }
 
-    #[allow(dead_code)]
-    fn seat_of(&self, id: &ObjectId) -> Option<SeatId> {
-        self.registered.get(id).map(|r| r.seat)
+    /// The action came from elsewhere (the shell's socket): nothing held.
+    pub fn forget_mask(&mut self, action: ChromeAction) {
+        self.last_mask.remove(&action);
     }
 }
 
@@ -101,7 +100,8 @@ impl Dispatch<LimenKeyBindingV1, ChromeKey> for Wm {
             let mask = keys::modifiers(b.chord.modifiers);
             tracing::debug!("binding pressed: {action:?}");
             wm.chrome.bindings.last_mask.insert(action, mask);
-            wm.chrome_message(super::ChromeMessage::Action(action));
+            wm.chrome.actions.push(action);
+            wm.manager.update_dirty();
         }
     }
 }

@@ -134,6 +134,9 @@ pub trait Ticket: Send {
     /// Waits for it at most `timeout`. Whatever it says, finishing the
     /// update afterwards is safe.
     fn wait(&mut self, timeout: Duration) -> Committed;
+
+    /// How it went, if it is over (without waiting or taking it back).
+    fn poll(&mut self) -> Option<Committed>;
 }
 
 /// Runs code right before the surface's commit, on the thread that

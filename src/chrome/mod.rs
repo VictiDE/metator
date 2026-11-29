@@ -130,6 +130,8 @@ struct Frame {
     offset: Option<Point>,
     clip: Option<Clip>,
     values: BTreeMap<String, Value>,
+    /// The last redraw missed its update: the next one does not wait.
+    catch_up: bool,
 }
 
 /// A shell surface showing a scene.
@@ -189,12 +191,14 @@ pub struct Chrome {
     springs_due: Vec<WindowId>,
     hint: Option<Shell>,
     /// Asked for, applied at the next update.
-    actions: Vec<ChromeAction>,
+    pub(crate) actions: Vec<ChromeAction>,
     closes: Vec<WindowId>,
     pending_settings: Option<ChromeSettings>,
     pending_appearance: Option<Appearance>,
     theme_changed: bool,
     tickets: Vec<(WindowId, Box<dyn Ticket>)>,
+    /// Redraws that do not wait (catching up), kept until they are done.
+    catching_up: Vec<(WindowId, Box<dyn Ticket>)>,
     pub(crate) input: input::Input,
     bindings: bindings::ChromeBindings,
     /// Kept to be forwarded through the inbox (see [`Wm::chrome_start_watchers`]).
@@ -203,6 +207,18 @@ pub struct Chrome {
         Option<Receiver<ConfigEvent<SharedConfig>>>,
     )>,
     lost_said: bool,
+}
+
+/// How long an update waits for the frames redrawn at a new size: under
+/// limen's hold of a window's new buffer (300 ms), so the window never shows
+/// before its frame for want of waiting. `METATOR_FRAME_WAIT_MS` changes it
+/// (for measurements).
+fn frame_wait() -> Duration {
+    static WAIT: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
+    *WAIT.get_or_init(|| {
+        let ms = std::env::var("METATOR_FRAME_WAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(250);
+        Duration::from_millis(ms)
+    })
 }
 
 /// The content size, the look and the scale a frame is drawn for, with the
@@ -262,6 +278,7 @@ impl Chrome {
             pending_appearance: None,
             theme_changed: false,
             tickets: Vec::new(),
+            catching_up: Vec::new(),
             input,
             watchers: Some((options.settings_events, options.appearance_events)),
             lost_said: false,
@@ -453,7 +470,9 @@ impl Wm {
             ChromeMessage::Appearance(ConfigEvent::Failed(e)) => {
                 tracing::warn!("victi.toml not applied, keeping the last good one: {e}")
             }
+            // From the shell's socket: no modifier keeps the switcher open.
             ChromeMessage::Action(action) => {
+                self.chrome.bindings.forget_mask(action);
                 self.chrome.actions.push(action);
                 self.manager.update_dirty();
             }
@@ -539,26 +558,30 @@ impl Wm {
         }
     }
 
-    /// A move (no edges) or a resize from the frame, through the same code
-    /// as a window's own `move_requested` / `resize_requested`.
+    /// A move (no edges) or a resize from the frame. metator drives it
+    /// itself: the press gave the frame every motion until the release (an
+    /// implicit grab), so no pointer operation of limen's is needed, and
+    /// the scene sees the release as usual.
     pub(crate) fn start_frame_grab(&mut self, id: WindowId, seat: SeatId, edges: Option<u32>) {
-        let input = match edges {
-            None => Input::FrameMove {
-                id,
-                seat,
-                lead: self.chrome.input.lead(),
-            },
-            Some(bits) => Input::Request {
-                id,
-                request: Request::Resize {
-                    seat,
-                    edges: crate::stack::interact::Edges::from_bits(bits),
-                },
-            },
+        let Some(from) = self.press_point(id) else {
+            return;
         };
+        let edges = edges.map(crate::stack::interact::Edges::from_bits);
         self.chrome.input.grab_started(id);
-        self.pending.push(Pending::Input(input));
+        self.pending.push(Pending::Input(Input::FrameGrab { id, seat, from, edges }));
         self.manager.update_dirty();
+    }
+
+    /// Where the left button went down on a window's frame, in global
+    /// coordinates.
+    fn press_point(&self, id: WindowId) -> Option<crate::geom::PointF> {
+        let (x, y) = self.chrome.input.press_on(id)?;
+        let pos = self.mirror.windows.get(&id)?.sent.position?;
+        let off = self.chrome.frames.get(&id)?.offset?;
+        Some(crate::geom::PointF::new(
+            f64::from(pos.x + off.x) + x,
+            f64::from(pos.y + off.y) + y,
+        ))
     }
 
     // The update ---------------------------------------------------------------
@@ -724,19 +747,39 @@ impl Wm {
         for (id, d) in &self.chrome.decided {
             self.chrome.sent_insets.insert(*id, d.insets);
         }
+        self.chrome.catching_up.retain_mut(|(id, t)| match t.poll() {
+            None => true,
+            Some(outcome) => {
+                tracing::debug!("frame of window {}: caught up: {outcome:?}", id.0);
+                false
+            }
+        });
         // Every redrawn frame is on the wire before the update finishes.
-        let deadline = Instant::now() + Duration::from_millis(200);
+        let deadline = Instant::now() + frame_wait();
         for (id, mut ticket) in std::mem::take(&mut self.chrome.tickets) {
             let left = deadline.saturating_duration_since(Instant::now());
             let outcome = ticket.wait(left);
             tracing::trace!(
                 "frame of window {}: {outcome:?} after {:.1} ms",
                 id.0,
-                (Instant::now() - (deadline - Duration::from_millis(200))).as_secs_f64() * 1000.0
+                (Instant::now() - (deadline - frame_wait())).as_secs_f64() * 1000.0
             );
             match outcome {
-                Committed::Synced | Committed::Unchanged => {}
-                other => tracing::debug!("frame of window {}: {other:?}", id.0),
+                Committed::Synced | Committed::Unchanged | Committed::Late => {}
+                // Taken back: it catches up at the next update without
+                // waiting (out of step for that while; retrying in step
+                // could miss again and again on a slow renderer).
+                Committed::TimedOut | Committed::Dropped => {
+                    if let Some(f) = self.chrome.frames.get_mut(&id) {
+                        f.drawn = None;
+                        f.catch_up = true;
+                        f.values.clear();
+                    }
+                    self.manager.update_dirty();
+                }
+            }
+            if outcome != Committed::Synced && outcome != Committed::Unchanged {
+                tracing::debug!("frame of window {}: {outcome:?}", id.0);
             }
         }
     }
@@ -818,17 +861,24 @@ impl Wm {
             let now = shape(look, inner, scale);
             let values = changed(&mut frame.values, values);
             if frame.drawn != Some(now) {
-                let decoration = frame.decoration.clone();
-                let ticket = stage.resize(
-                    frame.scene,
-                    0,
-                    (p.size.w as u32, p.size.h as u32),
-                    scale,
-                    &values,
-                    Some(Box::new(move || decoration.sync_next_commit())),
-                );
+                tracing::trace!("frame of window {}: redrawn round {}x{}", id.0, inner.w, inner.h);
+                let size = (p.size.w as u32, p.size.h as u32);
+                if std::mem::take(&mut frame.catch_up) {
+                    let ticket = stage.resize(frame.scene, 0, size, scale, &values, None);
+                    chrome.catching_up.push((id, ticket));
+                } else {
+                    let decoration = frame.decoration.clone();
+                    let ticket = stage.resize(
+                        frame.scene,
+                        0,
+                        size,
+                        scale,
+                        &values,
+                        Some(Box::new(move || decoration.sync_next_commit())),
+                    );
+                    chrome.tickets.push((id, ticket));
+                }
                 frame.drawn = Some(now);
-                chrome.tickets.push((id, ticket));
             } else if !values.is_empty() {
                 stage.set(frame.scene, &values);
             }
@@ -896,6 +946,7 @@ impl Wm {
                         offset: None,
                         clip: None,
                         values,
+                        catch_up: false,
                     },
                 );
             }
@@ -934,6 +985,7 @@ impl Wm {
         self.chrome.sent_scale.remove(&id);
         self.chrome.clip_instant.remove(&id);
         self.chrome.tickets.retain(|(w, _)| *w != id);
+        self.chrome.catching_up.retain(|(w, _)| *w != id);
         if self.chrome.menu.as_ref().is_some_and(|m| m.window == id) {
             self.close_menu();
         }
@@ -1765,6 +1817,11 @@ impl Wm {
         if self.chrome.switcher.is_open() {
             let o = self.chrome.switcher.cancel();
             self.switcher_outcome(o);
+        }
+        // A live window clicked before the overlay took the pointer (its
+        // first frame not shown yet): that one is chosen.
+        if self.chrome.overview.open {
+            self.leave_overview(None);
         }
     }
 

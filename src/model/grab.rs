@@ -73,9 +73,10 @@ pub struct Grab {
     pub size: Size,
     /// For a tiled move: where the window would land.
     pub hint: Option<DropHint>,
-    /// How far the pointer moved before the operation started (a move from
-    /// a frame starts after a few pixels); added to every motion.
-    pub lead: PointF,
+    /// Driven by metator from its own surface (a frame's title bar or
+    /// edge) instead of a pointer operation of limen's: motion and release
+    /// come from the frame, and no operation is started or ended.
+    pub own_pointer: bool,
     /// For a tiled resize: the column's width and the window's share of
     /// its height at the start.
     start_width: f64,
@@ -190,7 +191,7 @@ impl Model {
             start,
             origin: PointF::new(start.x.into(), start.y.into()),
             delta: PointF::default(),
-            lead: PointF::default(),
+            own_pointer: false,
             size: start.size(),
             hint: None,
             start_width,
@@ -201,15 +202,30 @@ impl Model {
         });
     }
 
-    /// A move from a frame's title bar: like a window's own move request,
-    /// with the motion made before the operation started.
-    pub(super) fn frame_move(&mut self, seat: SeatId, id: WindowId, lead: PointF) {
-        self.start_grab(seat, id, PointerAction::Move, None);
-        if let Some(grab) = self.grab.as_mut().filter(|g| g.window == id) {
-            grab.pointer = PointF::new(grab.pointer.x - lead.x, grab.pointer.y - lead.y);
-            grab.lead = lead;
-            grab.delta = lead;
-            grab.dirty = true;
+    /// A move or resize from a frame, pressed at `from` (global): like a
+    /// window's own request, but driven by metator. The press on the frame
+    /// gives the frame every motion until the button is released (an
+    /// implicit grab), and the motion comes in as [`Input::PointerOpMotion`]
+    /// totals from the press, the release as [`Input::PointerOpReleased`].
+    pub(super) fn frame_grab(&mut self, seat: SeatId, id: WindowId, from: PointF, edges: Option<Edges>) {
+        let (action, edges) = match edges {
+            None => (PointerAction::Move, None),
+            Some(e) => (PointerAction::Resize, Some(e)),
+        };
+        let before = self.effects.len();
+        self.start_grab(seat, id, action, edges);
+        if let Some(grab) = self.grab.as_mut().filter(|g| g.window == id && g.seat == seat) {
+            grab.own_pointer = true;
+            grab.pointer = from;
+            // No operation of limen's.
+            let mut i = before;
+            while i < self.effects.len() {
+                if self.effects[i] == Effect::StartPointerOp(seat) {
+                    self.effects.remove(i);
+                } else {
+                    i += 1;
+                }
+            }
         }
     }
 
@@ -227,10 +243,9 @@ impl Model {
         let Some(grab) = self.grab.as_mut().filter(|g| g.seat == seat) else {
             return;
         };
-        grab.delta = PointF::new(delta.x + grab.lead.x, delta.y + grab.lead.y);
+        grab.delta = delta;
         grab.dirty = true;
         let grab = grab.clone();
-        let delta = grab.delta;
         let id = grab.window;
         match (grab.kind, grab.tiled) {
             (GrabKind::Move, true) => {
@@ -339,7 +354,9 @@ impl Model {
             }
             (GrabKind::Resize(_), true) => {}
         }
-        self.effects.push(Effect::EndPointerOp(seat));
+        if !grab.own_pointer {
+            self.effects.push(Effect::EndPointerOp(seat));
+        }
     }
 
     /// Ends a grab early (the window changed mode or place), leaving the
@@ -349,7 +366,9 @@ impl Model {
             if grab.direct {
                 self.effects.push(Effect::EndDirect(grab.window, PointF::default()));
             }
-            self.effects.push(Effect::EndPointerOp(grab.seat));
+            if !grab.own_pointer {
+                self.effects.push(Effect::EndPointerOp(grab.seat));
+            }
         }
     }
 

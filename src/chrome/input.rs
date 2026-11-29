@@ -3,12 +3,17 @@
 //! the switcher, the overview) to the window manager's client, like to any
 //! other client. metator hands them to the scenes and acts on some itself:
 //!
+//! - **Moves and resizes from a frame are metator's own.** The press on the
+//!   frame gives it every pointer motion until the release (the implicit
+//!   grab every compositor makes), so metator moves or resizes the window
+//!   from those motions (direct mode, as for any grab) and limen runs no
+//!   pointer operation. That keeps the scene seeing the release, and keeps
+//!   limen's own implicit grab from being left behind (limen swallows the
+//!   release during a pointer operation, after which the surface keeps the
+//!   pointer, in the coordinates it had).
 //! - **A move from the title bar starts only once the pointer moves** (4
-//!   px with the button held). The frame scene says `wm_move` on the press;
-//!   starting the pointer operation right away would take the pointer away
-//!   from the frame, and a double click (maximize) would never reach it.
-//! - **A release before the pointer operation started** (a quick drag)
-//!   ends the grab, since limen's operation would never see a release.
+//!   px with the button held): a double click (maximize) must reach the
+//!   frame as two clicks.
 //! - The menu, the switcher and the overview are hit tested here, with the
 //!   same layout their scenes draw from.
 //! - Cursor shapes go through `wp_cursor_shape_manager_v1` when the
@@ -29,7 +34,7 @@ use super::keys::{Key, mask};
 use super::stage::{Mods, Pointer};
 use crate::conn::{Pending, Wm};
 use crate::geom::PointF;
-use crate::model::{Input as ModelInput, Request, SeatId, WindowId};
+use crate::model::{Input as ModelInput, SeatId, WindowId};
 
 /// How far the pointer moves with the button held before a press on the
 /// title bar becomes a move.
@@ -131,13 +136,10 @@ impl Input {
         false
     }
 
-    /// How far the pointer has moved since the press on a frame (zero
-    /// without one); frames are drawn unscaled outside the overview.
-    pub fn lead(&self) -> crate::geom::PointF {
-        match self.press {
-            Some((_, x, y)) => crate::geom::PointF::new(self.at.0 - x, self.at.1 - y),
-            None => crate::geom::PointF::default(),
-        }
+    /// Where the left button went down on a window's frame (surface
+    /// coordinates).
+    pub fn press_on(&self, id: WindowId) -> Option<(f64, f64)> {
+        self.press.filter(|p| p.0 == id).map(|(_, x, y)| (x, y))
     }
 
     pub fn button_held_on_frame(&self, id: WindowId) -> bool {
@@ -226,6 +228,12 @@ impl Wm {
 
     fn pointer_moved(&mut self) {
         let at = self.chrome.input.at;
+        if self.chrome.input.grab.is_some() {
+            if let Some(seat) = self.model_seat() {
+                self.frame_grab_motion(seat);
+            }
+            return;
+        }
         match self.chrome.input.pointer_on {
             Some(Owner::Frame(id)) => {
                 if self.chrome.input.move_armed == Some(id)
@@ -287,28 +295,55 @@ impl Wm {
 
     fn pointer_released(&mut self) {
         self.chrome.input.move_armed = None;
-        self.chrome.input.press = None;
         let Some(id) = self.chrome.input.grab.take() else {
+            self.chrome.input.press = None;
             return;
         };
-        // Still queued: the grab never started, so it never starts.
-        let queued = self.pending.iter().position(|p| {
-            matches!(p, Pending::Input(ModelInput::Request { id: w, request: Request::Move { .. } | Request::Resize { .. } }) if *w == id)
-                || matches!(p, Pending::Input(ModelInput::FrameMove { id: w, .. }) if *w == id)
-        });
+        let Some(seat) = self.model_seat() else {
+            return;
+        };
+        // Not started yet: it never starts.
+        let queued = self
+            .pending
+            .iter()
+            .position(|p| matches!(p, Pending::Input(ModelInput::FrameGrab { id: w, .. }) if *w == id));
         match queued {
             Some(i) => {
                 self.pending.remove(i);
             }
             None => {
-                // Started, but limen's operation may have begun after the
-                // release: end it, as a binding's release would.
-                if let Some(seat) = self.model_seat() {
-                    self.pending.push(Pending::Input(ModelInput::PointerBindingReleased { seat }));
-                    self.manager.update_dirty();
-                }
+                self.frame_grab_motion(seat);
+                self.pending.push(Pending::Input(ModelInput::PointerOpReleased {
+                    seat,
+                    velocity: PointF::default(),
+                }));
+                self.manager.update_dirty();
             }
         }
+        self.chrome.input.press = None;
+    }
+
+    /// The pointer's total motion since the press on the frame, for the
+    /// grab the frame drives (only the latest total is kept in the queue).
+    fn frame_grab_motion(&mut self, seat: SeatId) {
+        let Some((_, x, y)) = self.chrome.input.press else {
+            return;
+        };
+        let at = self.chrome.input.at;
+        let delta = PointF::new(at.0 - x, at.1 - y);
+        let last = self
+            .pending
+            .iter_mut()
+            .rev()
+            .find_map(|p| match p {
+                Pending::Input(ModelInput::PointerOpMotion { seat: s, delta }) if *s == seat => Some(delta),
+                _ => None,
+            });
+        match last {
+            Some(d) => *d = delta,
+            None => self.pending.push(Pending::Input(ModelInput::PointerOpMotion { seat, delta })),
+        }
+        self.manager.update_dirty();
     }
 
     fn key_pressed(&mut self, key: Key) {
@@ -368,11 +403,16 @@ impl Dispatch<WlPointer, ()> for Wm {
             }
             wl_pointer::Event::Leave { .. } => {
                 let owner = wm.chrome.input.pointer_on.take();
-                // The pointer operation took the pointer (or it left): the
-                // grab is limen's now.
+                // Left with a button down (the frame's grab normally keeps
+                // the pointer): whatever the frame drove ends here, and the
+                // scene hears the buttons go up.
+                if wm.chrome.input.grab.is_some() {
+                    wm.pointer_released();
+                }
                 wm.chrome.input.move_armed = None;
-                wm.chrome.input.grab = None;
-                wm.chrome.input.held.clear();
+                for button in std::mem::take(&mut wm.chrome.input.held) {
+                    wm.to_stage(owner, Pointer::Button(button, false));
+                }
                 wm.to_stage(owner, Pointer::Leave);
                 if owner == Some(Owner::Menu) {
                     wm.menu_select(None);

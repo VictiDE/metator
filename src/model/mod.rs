@@ -111,10 +111,11 @@ pub enum Input {
     PointerOpReleased { seat: SeatId, velocity: PointF },
     /// A window's node entered direct mode at this position.
     DirectStarted { id: WindowId, at: PointF },
-    /// A move of a window from its frame's title bar, started once the
-    /// pointer had moved `lead` with the button held: the window keeps the
-    /// grabbed point under the pointer.
-    FrameMove { id: WindowId, seat: SeatId, lead: PointF },
+    /// A move (no edges) or resize of a window from its frame, pressed at
+    /// `from` (global). metator drives it from the frame's own pointer
+    /// events (`PointerOpMotion`, `PointerOpReleased`); limen runs no
+    /// pointer operation for it.
+    FrameGrab { id: WindowId, seat: SeatId, from: PointF, edges: Option<Edges> },
     /// A window asked to be activated (xdg-activation).
     Activation { id: WindowId },
     /// A window asks for attention, or no longer does.
@@ -366,7 +367,7 @@ impl Model {
             Input::PointerOpMotion { seat, delta } => self.grab_motion(seat, delta),
             Input::PointerOpReleased { seat, velocity } => self.grab_release(seat, velocity),
             Input::DirectStarted { id, at } => self.direct_started(id, at),
-            Input::FrameMove { id, seat, lead } => self.frame_move(seat, id, lead),
+            Input::FrameGrab { id, seat, from, edges } => self.frame_grab(seat, id, from, edges),
             Input::Activation { id } => self.activation(id),
             Input::Urgent { id, urgent } => {
                 let focused = self.focus == Some(id);
@@ -759,7 +760,9 @@ impl Model {
         if self.grab.as_ref().is_some_and(|g| g.window == id) {
             // The node is gone with the window: only the operation ends.
             let grab = self.grab.take().expect("checked");
-            self.effects.push(Effect::EndPointerOp(grab.seat));
+            if !grab.own_pointer {
+                self.effects.push(Effect::EndPointerOp(grab.seat));
+            }
         }
         let Some(window) = self.windows.remove(&id) else {
             return;

@@ -84,15 +84,23 @@ fn apply<'a>(mut change: embed::Change<'a>, values: &[Value]) -> embed::Change<'
 
 struct ScaenaTicket(embed::Commit);
 
+fn committed(r: Result<embed::Committed, embed::CommitError>) -> Committed {
+    match r {
+        Ok(embed::Committed::Presented) => Committed::Synced,
+        Ok(embed::Committed::Unchanged) => Committed::Unchanged,
+        Err(embed::CommitError::TimedOut) => Committed::TimedOut,
+        Err(embed::CommitError::Late) => Committed::Late,
+        Err(_) => Committed::Dropped,
+    }
+}
+
 impl Ticket for ScaenaTicket {
     fn wait(&mut self, timeout: Duration) -> Committed {
-        match self.0.wait(timeout) {
-            Ok(embed::Committed::Presented) => Committed::Synced,
-            Ok(embed::Committed::Unchanged) => Committed::Unchanged,
-            Err(embed::CommitError::TimedOut) => Committed::TimedOut,
-            Err(embed::CommitError::Late) => Committed::Late,
-            Err(_) => Committed::Dropped,
-        }
+        committed(self.0.wait(timeout))
+    }
+
+    fn poll(&mut self) -> Option<Committed> {
+        self.0.poll().map(committed)
     }
 }
 
@@ -101,6 +109,10 @@ struct Nothing;
 impl Ticket for Nothing {
     fn wait(&mut self, _: Duration) -> Committed {
         Committed::Dropped
+    }
+
+    fn poll(&mut self) -> Option<Committed> {
+        Some(Committed::Dropped)
     }
 }
 
