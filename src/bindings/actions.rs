@@ -42,13 +42,18 @@ pub fn dispatch(action: &Action) -> Dispatch {
         Action::MoveWindowToWorkspaceDown => Command::MoveWindowToWorkspace(Vertical::Down),
         Action::FocusOutputLeft => Command::FocusOutput(Horizontal::Left),
         Action::FocusOutputRight => Command::FocusOutput(Horizontal::Right),
+        Action::ToggleMaximize => Command::ToggleMaximize,
+        Action::ToggleFullscreen => Command::ToggleFullscreen,
+        Action::MoveWindowToOutputLeft => Command::MoveWindowToOutput(Horizontal::Left),
+        Action::MoveWindowToOutputRight => Command::MoveWindowToOutput(Horizontal::Right),
+        Action::FocusWorkspace { workspace } => Command::FocusWorkspace(*workspace as usize),
         Action::Spawn { command } => return Dispatch::Spawn(command.clone()),
     };
     Dispatch::Model(command)
 }
 
-/// The actions victi-config defines, by the names `metator.toml` uses.
-const CONFIG_ACTIONS: &[(&str, Action)] = &[
+/// The actions without arguments, by the names `metator.toml` uses.
+const SIMPLE_ACTIONS: &[(&str, Action)] = &[
     ("close-window", Action::CloseWindow),
     ("focus-left", Action::FocusLeft),
     ("focus-right", Action::FocusRight),
@@ -69,57 +74,38 @@ const CONFIG_ACTIONS: &[(&str, Action)] = &[
     ("move-window-to-workspace-down", Action::MoveWindowToWorkspaceDown),
     ("focus-output-left", Action::FocusOutputLeft),
     ("focus-output-right", Action::FocusOutputRight),
+    ("toggle-maximize", Action::ToggleMaximize),
+    ("toggle-fullscreen", Action::ToggleFullscreen),
+    ("move-window-to-output-left", Action::MoveWindowToOutputLeft),
+    ("move-window-to-output-right", Action::MoveWindowToOutputRight),
 ];
 
-/// Actions metator has that victi-config cannot bind yet (they run from
-/// the shell, through the IPC).
-const OWN_ACTIONS: &[(&str, Command)] = &[
-    ("toggle-maximize", Command::ToggleMaximize),
-    ("toggle-fullscreen", Command::ToggleFullscreen),
-    ("move-window-to-output-left", Command::MoveWindowToOutput(Horizontal::Left)),
-    ("move-window-to-output-right", Command::MoveWindowToOutput(Horizontal::Right)),
-];
-
-/// Every action name the IPC accepts.
+/// Every action name the IPC accepts: all the actions victi-config can bind.
 pub fn names() -> Vec<&'static str> {
-    let mut names: Vec<&str> = CONFIG_ACTIONS.iter().map(|(n, _)| *n).collect();
-    names.extend(OWN_ACTIONS.iter().map(|(n, _)| *n));
+    let mut names: Vec<&str> = SIMPLE_ACTIONS.iter().map(|(n, _)| *n).collect();
     names.extend(["focus-workspace", "spawn"]);
     names
 }
 
-/// An action named on the IPC: one of victi-config's (bindable), or one of
-/// metator's own.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Named {
-    Config(Action),
-    Command(Command),
-}
-
-/// Parses an action name and its arguments: `spawn PROGRAM ARGS...`,
-/// `focus-workspace N` (from 1), every other action without arguments.
-pub fn parse(name: &str, args: &[String]) -> Result<Named, String> {
-    let no_args = |named: Named| {
-        if args.is_empty() {
-            Ok(named)
+/// Parses an action name and its arguments, as the IPC gets them:
+/// `spawn PROGRAM ARGS...`, `focus-workspace N` (from 1), every other action
+/// without arguments.
+pub fn parse(name: &str, args: &[String]) -> Result<Action, String> {
+    if let Some((_, action)) = SIMPLE_ACTIONS.iter().find(|(n, _)| *n == name) {
+        return if args.is_empty() {
+            Ok(action.clone())
         } else {
             Err(format!("action \"{name}\" takes no arguments"))
-        }
-    };
-    if let Some((_, action)) = CONFIG_ACTIONS.iter().find(|(n, _)| *n == name) {
-        return no_args(Named::Config(action.clone()));
-    }
-    if let Some((_, command)) = OWN_ACTIONS.iter().find(|(n, _)| *n == name) {
-        return no_args(Named::Command(*command));
+        };
     }
     match name {
-        "spawn" if !args.is_empty() && !args[0].is_empty() => Ok(Named::Config(Action::Spawn {
+        "spawn" if !args.is_empty() && !args[0].is_empty() => Ok(Action::Spawn {
             command: args.to_vec(),
-        })),
+        }),
         "spawn" => Err("action \"spawn\" needs a program: spawn PROGRAM [ARGS...]".into()),
         "focus-workspace" => match args {
-            [n] => match n.parse::<usize>() {
-                Ok(n) if n >= 1 => Ok(Named::Command(Command::FocusWorkspace(n))),
+            [n] => match n.parse::<u32>() {
+                Ok(workspace) if workspace >= 1 => Ok(Action::FocusWorkspace { workspace }),
                 _ => Err(format!("focus-workspace wants a number from 1, got \"{n}\"")),
             },
             _ => Err("action \"focus-workspace\" needs one number: focus-workspace N".into()),

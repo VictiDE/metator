@@ -1,47 +1,24 @@
-//! Settings that victi-config does not have a schema for yet: window rules,
-//! the focus policy and pointer bindings.
+//! What metator takes from `metator.toml` beyond the layout and the key
+//! bindings: window rules, the focus policy and pointer bindings.
 //!
-//! This is the seam. [`Policy`] is what the rest of metator takes; today it
-//! is read from `metator-extra.toml` in the configuration directory
-//! ([`ExtraConfig`], loaded and watched through victi-config's generic
-//! loader). When victi-config gains these tables in `metator.toml`, only
-//! [`crate::config`] changes: it builds the [`Policy`] from
-//! `MetatorConfig` instead. The TOML accepted here is the schema proposed
-//! for that (see `docs/architecture.md`):
+//! [`Policy`] is built from victi-config's [`MetatorConfig`] by
+//! [`Policy::from_config`]. The only thing victi-config leaves to metator is
+//! compiling the regular expressions of rules (it has no regex dependency),
+//! so that is where a configuration can still be refused; metator then keeps
+//! the policy it had, as with any other invalid file.
 //!
-//! ```toml
-//! [focus]
-//! follows-mouse = false          # focus the window under the pointer
-//! on-activation = "smart"        # "focus" | "smart" | "urgent"
-//!
-//! # Replaces the default list (Super+MouseLeft moves, Super+MouseRight resizes).
-//! [[pointer-bindings]]
-//! chord = "Super+MouseLeft"      # modifiers + MouseLeft|MouseRight|MouseMiddle|MouseBack|MouseForward
-//! action = "move-window"         # "move-window" | "resize-window"
-//!
-//! [[rules]]
-//! app-id = "org.gnome.Calculator"  # glob (* ?), or /regex/
-//! title = "*"                      # same
-//! floating = true
-//! size = [400, 600]
-//! position = "centre"              # or [x, y] from the usable area's corner
-//! workspace = 2                    # from 1, on the output
-//! output = "DP-1"
-//! column-width = 0.33
-//! fullscreen = false
-//! maximized = false
-//! focus = true                     # take focus when it opens
-//! opacity = 0.95
-//! ```
+//! The schema is documented in victi-config (`docs/architecture.md`, "Window
+//! rules, pointer bindings and focus in `metator.toml`") and in the
+//! defaults file `victi-config defaults metator` prints.
 
-use serde::Deserialize;
-use victi_config::Modifiers;
+use victi_config::{MetatorConfig, Modifiers};
 
 use crate::geom::{Point, Size};
 use crate::model::{Activation, FocusPolicy, PointerAction};
 use crate::rules::{Pattern, Position, Rule};
 
-/// Linux input event codes of the pointer buttons (`BTN_*`).
+/// Linux input event codes of the pointer buttons (`BTN_*`), as victi-config
+/// gives them (`PointerButton::code`).
 pub mod button {
     pub const LEFT: u32 = 0x110;
     pub const RIGHT: u32 = 0x111;
@@ -49,15 +26,6 @@ pub mod button {
     pub const SIDE: u32 = 0x113;
     pub const EXTRA: u32 = 0x114;
 }
-
-/// Button names accepted in a pointer chord.
-const BUTTONS: &[(&str, u32)] = &[
-    ("MouseLeft", button::LEFT),
-    ("MouseRight", button::RIGHT),
-    ("MouseMiddle", button::MIDDLE),
-    ("MouseBack", button::SIDE),
-    ("MouseForward", button::EXTRA),
-];
 
 /// One pointer binding: a button with exact modifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,55 +35,26 @@ pub struct PointerBinding {
     pub action: PointerAction,
 }
 
-impl PointerBinding {
-    /// Parses `Super+MouseLeft` and the like.
-    pub fn parse(chord: &str, action: PointerAction) -> Result<PointerBinding, String> {
-        let parts: Vec<&str> = chord.split('+').map(str::trim).collect();
-        let (name, mods) = parts.split_last().expect("split yields one part");
-        let button = BUTTONS
-            .iter()
-            .find(|(n, _)| n.eq_ignore_ascii_case(name))
-            .map(|(_, b)| *b)
-            .ok_or_else(|| {
-                format!("unknown button \"{name}\" in pointer chord \"{chord}\" (MouseLeft, MouseRight, MouseMiddle, MouseBack, MouseForward)")
-            })?;
-        let mut modifiers = Modifiers::NONE;
-        for m in mods {
-            let bit = match m.to_ascii_lowercase().as_str() {
-                "super" => Modifiers::SUPER,
-                "ctrl" => Modifiers::CTRL,
-                "alt" => Modifiers::ALT,
-                "shift" => Modifiers::SHIFT,
-                _ => return Err(format!("unknown modifier \"{m}\" in pointer chord \"{chord}\"")),
-            };
-            modifiers = modifiers.union(bit);
+impl From<&victi_config::PointerBinding> for PointerBinding {
+    fn from(binding: &victi_config::PointerBinding) -> PointerBinding {
+        PointerBinding {
+            button: binding.chord.button.code(),
+            modifiers: binding.chord.modifiers,
+            action: match binding.action {
+                victi_config::PointerAction::MoveWindow => PointerAction::Move,
+                victi_config::PointerAction::ResizeWindow => PointerAction::Resize,
+            },
         }
-        Ok(PointerBinding {
-            button,
-            modifiers,
-            action,
-        })
     }
 }
 
-/// The default pointer bindings: Super + left drag moves, Super + right
-/// drag resizes.
+/// The default pointer bindings (victi-config's): Super + left drag moves,
+/// Super + right drag resizes.
 pub fn default_pointer_bindings() -> Vec<PointerBinding> {
-    vec![
-        PointerBinding {
-            button: button::LEFT,
-            modifiers: Modifiers::SUPER,
-            action: PointerAction::Move,
-        },
-        PointerBinding {
-            button: button::RIGHT,
-            modifiers: Modifiers::SUPER,
-            action: PointerAction::Resize,
-        },
-    ]
+    MetatorConfig::default().pointer_bindings.iter().map(Into::into).collect()
 }
 
-/// Everything metator takes from settings beyond `MetatorConfig`.
+/// Everything metator takes from settings beyond layout and key bindings.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Policy {
     pub rules: Vec<Rule>,
@@ -133,246 +72,134 @@ impl Default for Policy {
     }
 }
 
-// The file ---------------------------------------------------------------------
-
-/// `metator-extra.toml`, as written.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct ExtraConfig {
-    pub version: Option<u32>,
-    pub focus: FocusEntry,
-    /// `None`: the defaults. A list replaces them entirely.
-    pub pointer_bindings: Option<Vec<PointerBindingEntry>>,
-    pub rules: Vec<RuleEntry>,
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct FocusEntry {
-    pub follows_mouse: bool,
-    pub on_activation: ActivationEntry,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum ActivationEntry {
-    Focus,
-    #[default]
-    Smart,
-    Urgent,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct PointerBindingEntry {
-    pub chord: String,
-    pub action: PointerActionEntry,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PointerActionEntry {
-    MoveWindow,
-    ResizeWindow,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(untagged)]
-pub enum PositionEntry {
-    Named(String),
-    At([i32; 2]),
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct RuleEntry {
-    pub app_id: Option<String>,
-    pub title: Option<String>,
-    pub floating: Option<bool>,
-    pub size: Option<[i32; 2]>,
-    pub position: Option<PositionEntry>,
-    pub workspace: Option<usize>,
-    pub output: Option<String>,
-    pub column_width: Option<f64>,
-    pub fullscreen: Option<bool>,
-    pub maximized: Option<bool>,
-    pub focus: Option<bool>,
-    pub opacity: Option<f64>,
-}
-
-impl RuleEntry {
-    fn rule(&self, index: usize) -> Result<Rule, String> {
-        let at = |what: &str| format!("rules[{index}]: {what}");
-        let pattern = |p: &Option<String>| p.as_deref().map(Pattern::parse).transpose().map_err(|e| at(&e));
-        let size = match self.size {
-            Some([w, h]) if w > 0 && h > 0 => Some(Size::new(w, h)),
-            Some(_) => return Err(at("size must be two positive numbers, [width, height]")),
-            None => None,
-        };
-        let position = match &self.position {
-            Some(PositionEntry::Named(n)) if n == "centre" || n == "center" => Some(Position::Centre),
-            Some(PositionEntry::Named(n)) => {
-                return Err(at(&format!("position \"{n}\": expected \"centre\" or [x, y]")));
-            }
-            Some(PositionEntry::At([x, y])) => Some(Position::At(Point::new(*x, *y))),
-            None => None,
-        };
-        if self.workspace == Some(0) {
-            return Err(at("workspace counts from 1"));
-        }
-        if let Some(w) = self.column_width
-            && !(0.1..=1.0).contains(&w)
-        {
-            return Err(at(&format!("column-width must be between 0.1 and 1, found {w}")));
-        }
-        if let Some(o) = self.opacity
-            && !(0.0..=1.0).contains(&o)
-        {
-            return Err(at(&format!("opacity must be between 0 and 1, found {o}")));
-        }
-        Ok(Rule {
-            app_id: pattern(&self.app_id)?,
-            title: pattern(&self.title)?,
-            floating: self.floating,
-            size,
-            position,
-            workspace: self.workspace,
-            output: self.output.clone(),
-            column_width: self.column_width,
-            fullscreen: self.fullscreen,
-            maximized: self.maximized,
-            focus: self.focus,
-            opacity: self.opacity,
-        })
-    }
-}
-
-impl ExtraConfig {
-    /// The policy the file describes.
-    pub fn policy(&self) -> Result<Policy, String> {
-        let rules = self
+impl Policy {
+    /// The policy a configuration describes. Fails when a regular
+    /// expression of a rule does not compile.
+    pub fn from_config(config: &MetatorConfig) -> Result<Policy, String> {
+        let rules = config
             .rules
             .iter()
             .enumerate()
-            .map(|(i, r)| r.rule(i))
+            .map(|(i, r)| rule(r).map_err(|e| format!("rules[{i}]: {e}")))
             .collect::<Result<Vec<_>, _>>()?;
-        let pointer_bindings = match &self.pointer_bindings {
-            None => default_pointer_bindings(),
-            Some(list) => list
-                .iter()
-                .map(|b| {
-                    let action = match b.action {
-                        PointerActionEntry::MoveWindow => PointerAction::Move,
-                        PointerActionEntry::ResizeWindow => PointerAction::Resize,
-                    };
-                    PointerBinding::parse(&b.chord, action)
-                })
-                .collect::<Result<Vec<_>, _>>()?,
-        };
-        let focus = FocusPolicy {
-            follows_mouse: self.focus.follows_mouse,
-            on_activation: match self.focus.on_activation {
-                ActivationEntry::Focus => Activation::Focus,
-                ActivationEntry::Smart => Activation::Smart,
-                ActivationEntry::Urgent => Activation::Urgent,
-            },
-        };
         Ok(Policy {
             rules,
-            focus,
-            pointer_bindings,
+            focus: FocusPolicy {
+                follows_mouse: config.focus.follows_mouse,
+                on_activation: match config.focus.on_activation {
+                    victi_config::Activation::Focus => Activation::Focus,
+                    victi_config::Activation::Smart => Activation::Smart,
+                    victi_config::Activation::Urgent => Activation::Urgent,
+                },
+            },
+            pointer_bindings: config.pointer_bindings.iter().map(Into::into).collect(),
         })
     }
 }
 
-impl victi_config::ConfigFile for ExtraConfig {
-    const FILE_NAME: &'static str = "metator-extra.toml";
-    const DEFAULTS_TOML: &'static str =
-        "# metator settings that metator.toml cannot hold yet; see metator's docs/architecture.md.\n";
-
-    fn validate(&self, _source: &str) -> Result<(), (String, usize)> {
-        if let Some(v) = self.version
-            && v != victi_config::CURRENT_VERSION
-        {
-            return Err((format!("expected version = {}", victi_config::CURRENT_VERSION), 0));
-        }
-        self.policy().map(|_| ()).map_err(|e| (e, 0))
-    }
+fn rule(rule: &victi_config::Rule) -> Result<Rule, String> {
+    let pattern = |p: &Option<victi_config::Pattern>| p.as_ref().map(Pattern::from_config).transpose();
+    Ok(Rule {
+        app_id: pattern(&rule.app_id)?,
+        title: pattern(&rule.title)?,
+        floating: rule.floating,
+        size: rule.size.map(|s| Size::new(s.width as i32, s.height as i32)),
+        position: rule.position.map(|p| match p {
+            victi_config::RulePosition::Centre => Position::Centre,
+            victi_config::RulePosition::At { x, y } => Position::At(Point::new(x, y)),
+        }),
+        workspace: rule.workspace.map(|n| n as usize),
+        output: rule.output.clone(),
+        column_width: rule.column_width,
+        fullscreen: rule.fullscreen,
+        maximized: rule.maximized,
+        focus: rule.focus,
+        opacity: rule.opacity,
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn config(source: &str) -> MetatorConfig {
+        victi_config::load_str(std::path::Path::new("metator.toml"), source).expect("valid configuration")
+    }
+
     #[test]
-    fn pointer_chords_parse() {
-        let b = PointerBinding::parse("Super+Shift+MouseLeft", PointerAction::Move).unwrap();
-        assert_eq!(b.button, button::LEFT);
-        assert_eq!(b.modifiers, Modifiers::SUPER.union(Modifiers::SHIFT));
+    fn the_default_policy_is_the_default_configuration() {
+        assert_eq!(Policy::from_config(&MetatorConfig::default()).unwrap(), Policy::default());
+        let pointer = default_pointer_bindings();
+        assert_eq!(pointer.len(), 2);
+        assert_eq!((pointer[0].button, pointer[0].modifiers), (button::LEFT, Modifiers::SUPER));
+        assert_eq!(pointer[0].action, PointerAction::Move);
+        assert_eq!((pointer[1].button, pointer[1].modifiers), (button::RIGHT, Modifiers::SUPER));
+        assert_eq!(pointer[1].action, PointerAction::Resize);
+    }
+
+    #[test]
+    fn button_codes_are_the_ones_victi_config_gives() {
+        for (name, code) in [
+            ("MouseLeft", button::LEFT),
+            ("MouseRight", button::RIGHT),
+            ("MouseMiddle", button::MIDDLE),
+            ("MouseBack", button::SIDE),
+            ("MouseForward", button::EXTRA),
+        ] {
+            assert_eq!(name.parse::<victi_config::PointerChord>().unwrap().button.code(), code);
+        }
+    }
+
+    #[test]
+    fn pointer_bindings_and_focus_come_from_the_configuration() {
+        let c = config(
+            "[focus]\nfollows_mouse = true\non_activation = \"urgent\"\n\
+             [[pointer_bindings]]\nchord = \"Super+Shift+MouseLeft\"\naction = \"resize-window\"\n",
+        );
+        let policy = Policy::from_config(&c).unwrap();
+        assert!(policy.focus.follows_mouse);
+        assert_eq!(policy.focus.on_activation, Activation::Urgent);
         assert_eq!(
-            PointerBinding::parse("mouseright", PointerAction::Resize)
-                .unwrap()
-                .modifiers,
-            Modifiers::NONE
+            policy.pointer_bindings,
+            [PointerBinding {
+                button: button::LEFT,
+                modifiers: Modifiers::SUPER.union(Modifiers::SHIFT),
+                action: PointerAction::Resize,
+            }]
         );
-        assert!(PointerBinding::parse("Super+Left", PointerAction::Move).is_err());
-        assert!(PointerBinding::parse("Hyper+MouseLeft", PointerAction::Move).is_err());
     }
 
     #[test]
-    fn the_default_policy_is_the_default_file() {
-        assert_eq!(ExtraConfig::default().policy().unwrap(), Policy::default());
+    fn rules_become_model_rules() {
+        let c = config(
+            "[[rules]]\napp_id = \"calc*\"\ntitle = \"/^Calc/\"\nfloating = true\nsize = [400, 600]\n\
+             position = [10, -20]\nworkspace = 2\noutput = \"DP-1\"\ncolumn_width = 0.4\nfullscreen = false\n\
+             maximized = true\nfocus = false\nopacity = 0.5\n\
+             [[rules]]\ntitle = \"x\"\nposition = \"center\"\n",
+        );
+        let rules = Policy::from_config(&c).unwrap().rules;
+        assert_eq!(rules.len(), 2);
+        let r = &rules[0];
+        assert_eq!(r.app_id, Some(Pattern::parse("calc*").unwrap()));
+        assert!(r.title.as_ref().unwrap().matches("Calculator"));
+        assert!(!r.title.as_ref().unwrap().matches("My Calculator"));
+        assert_eq!(r.floating, Some(true));
+        assert_eq!(r.size, Some(Size::new(400, 600)));
+        assert_eq!(r.position, Some(Position::At(Point::new(10, -20))));
+        assert_eq!(r.workspace, Some(2));
+        assert_eq!(r.output.as_deref(), Some("DP-1"));
+        assert_eq!(r.column_width, Some(0.4));
+        assert_eq!((r.fullscreen, r.maximized, r.focus), (Some(false), Some(true), Some(false)));
+        assert_eq!(r.opacity, Some(0.5));
+        assert_eq!(rules[1].position, Some(Position::Centre));
+        assert_eq!(rules[1].app_id, None);
     }
 
     #[test]
-    fn rule_values_are_checked() {
-        let rule = |r: RuleEntry| {
-            ExtraConfig {
-                rules: vec![r],
-                ..ExtraConfig::default()
-            }
-            .policy()
-        };
-        assert!(
-            rule(RuleEntry {
-                workspace: Some(0),
-                ..RuleEntry::default()
-            })
-            .is_err()
-        );
-        assert!(
-            rule(RuleEntry {
-                size: Some([0, 10]),
-                ..RuleEntry::default()
-            })
-            .is_err()
-        );
-        assert!(
-            rule(RuleEntry {
-                opacity: Some(1.5),
-                ..RuleEntry::default()
-            })
-            .is_err()
-        );
-        assert!(
-            rule(RuleEntry {
-                column_width: Some(0.05),
-                ..RuleEntry::default()
-            })
-            .is_err()
-        );
-        assert!(
-            rule(RuleEntry {
-                position: Some(PositionEntry::Named("left".into())),
-                ..RuleEntry::default()
-            })
-            .is_err()
-        );
-        let ok = rule(RuleEntry {
-            position: Some(PositionEntry::Named("center".into())),
-            ..RuleEntry::default()
-        })
-        .unwrap();
-        assert_eq!(ok.rules[0].position, Some(Position::Centre));
+    fn a_regular_expression_that_does_not_compile_refuses_the_configuration() {
+        // victi-config checks the delimiters; compiling is metator's.
+        let c = config("[[rules]]\napp_id = \"ok\"\n[[rules]]\ntitle = \"/(/\"\n");
+        let e = Policy::from_config(&c).unwrap_err();
+        assert!(e.starts_with("rules[1]: invalid regular expression /(/"), "{e}");
     }
 }

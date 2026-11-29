@@ -31,9 +31,9 @@ const KEY_LEFTMETA: u32 = 125;
 const BTN_LEFT: u32 = 272;
 const BTN_RIGHT: u32 = 273;
 
-const EXTRA: &str = r#"
+const CONFIG: &str = r#"
 [[rules]]
-app-id = "dialog*"
+app_id = "dialog*"
 floating = true
 size = [300, 200]
 "#;
@@ -93,7 +93,7 @@ impl Session {
         let _ = fs::remove_dir_all(&runtime);
         fs::create_dir_all(runtime.join("config")).unwrap();
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(runtime.join("config/metator-extra.toml"), EXTRA).unwrap();
+        fs::write(runtime.join("config/metator.toml"), CONFIG).unwrap();
         let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("e2e");
         let _ = fs::remove_dir_all(&out);
         fs::create_dir_all(&out).unwrap();

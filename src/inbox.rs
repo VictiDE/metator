@@ -1,5 +1,5 @@
-//! Messages from other threads to the main loop: actions from the IPC,
-//! changes of `metator-extra.toml`. Each send also writes a byte to a
+//! Messages from other threads to the main loop: actions from the IPC.
+//! Each send also writes a byte to a
 //! socket the main loop polls, so it wakes up.
 
 use std::io::{self, Read, Write};
@@ -7,18 +7,13 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc::{self, Receiver, Sender};
 
-use victi_config::ConfigEvent;
-
-use crate::bindings::actions::Named;
-use crate::policy::ExtraConfig;
+use victi_config::Action;
 
 /// One message for the main loop.
 #[derive(Debug, Clone)]
 pub enum Inbound {
     /// Run an action (from the IPC).
-    Action(Named),
-    /// `metator-extra.toml` changed.
-    Extra(ConfigEvent<ExtraConfig>),
+    Action(Action),
 }
 
 /// The receiving end, owned by the main loop.

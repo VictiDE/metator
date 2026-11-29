@@ -50,7 +50,7 @@ use crate::config;
 use crate::mirror::{Mirror, MirrorWindow};
 use crate::model::{Input, Model, Targets};
 use crate::motion;
-use crate::policy::ExtraConfig;
+use crate::policy::Policy;
 use crate::wire::{self, Wire, WireOptions};
 
 /// Starts a program for the `spawn` action: the program, then its arguments.
@@ -64,10 +64,6 @@ pub struct Options {
     pub config_events: Option<Receiver<ConfigEvent<MetatorConfig>>>,
     /// Starts a program for the `spawn` action.
     pub spawn: Spawner,
-    /// What `metator-extra.toml` says (window rules, focus policy, pointer
-    /// bindings), and later versions of it.
-    pub extra: ExtraConfig,
-    pub extra_events: Option<Receiver<ConfigEvent<ExtraConfig>>>,
     /// Where the shell's socket listens (`crate::ipc::socket_path`); none
     /// without it.
     pub ipc_socket: Option<PathBuf>,
@@ -81,8 +77,6 @@ impl Options {
             config,
             config_events: None,
             spawn: Box::new(actions::spawn),
-            extra: ExtraConfig::default(),
-            extra_events: None,
             ipc_socket: None,
         }
     }
@@ -183,9 +177,20 @@ impl Wm {
             ConfigEvent::Updated(config) => {
                 let current = self.pending_config.as_ref().unwrap_or(&self.config);
                 if &config != current {
-                    tracing::info!("configuration changed");
-                    self.pending_config = Some(config);
-                    self.manager.update_dirty();
+                    // Compiling the regular expressions of the rules is
+                    // what victi-config leaves to us; a configuration they
+                    // refuse is not applied, like any other invalid file.
+                    match Policy::from_config(&config) {
+                        Ok(policy) => {
+                            tracing::info!("configuration changed");
+                            self.wire.pending_policy = Some(policy);
+                            self.pending_config = Some(config);
+                            self.manager.update_dirty();
+                        }
+                        Err(e) => {
+                            tracing::warn!("configuration not applied, keeping the last good one: {e}");
+                        }
+                    }
                 }
             }
             ConfigEvent::Failed(e) => {
@@ -482,9 +487,12 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
     let manager: LimenWindowManagerV1 = globals.bind(&qh, 1..=1, ()).map_err(Error::NoWindowManagement)?;
     tracing::info!("bound limen_window_manager_v1");
 
+    let policy = Policy::from_config(&options.config).unwrap_or_else(|e| {
+        tracing::warn!("{e}; using no rules and the default focus and pointer settings");
+        Policy::default()
+    });
     let wire_options = WireOptions {
-        extra: options.extra,
-        extra_events: options.extra_events,
+        policy,
         ipc_socket: options.ipc_socket,
     };
     let mut wm = Wm::new(manager, options.config, options.spawn, |model| {

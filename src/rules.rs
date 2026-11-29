@@ -16,9 +16,8 @@
 //!
 //! A window without an app id or title is matched as if it were empty.
 //!
-//! The types here are plain data. Where they come from is the seam in
-//! [`crate::policy`]: today `metator-extra.toml`, later `metator.toml`
-//! through victi-config.
+//! The types here are plain data. They come from `[[rules]]` in
+//! `metator.toml` through [`crate::policy`].
 
 use std::fmt;
 
@@ -44,6 +43,14 @@ impl Pattern {
             })
         } else {
             Ok(Pattern::Glob(source.to_owned()))
+        }
+    }
+
+    /// Compiles a pattern victi-config has already checked for its shape.
+    pub fn from_config(pattern: &victi_config::Pattern) -> Result<Pattern, String> {
+        match pattern {
+            victi_config::Pattern::Glob(glob) => Ok(Pattern::Glob(glob.clone())),
+            victi_config::Pattern::Regex(_) => Pattern::parse(&pattern.source()),
         }
     }
 

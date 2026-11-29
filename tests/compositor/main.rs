@@ -372,8 +372,9 @@ fn metator_lays_out_windows_and_follows_bindings() {
     assert!(log.contains(&Req::Propose(s("w2"), 948, 1024)));
     assert_eq!(count(&log, |r| matches!(r, Req::Focus(_))), 1);
     assert!(log.contains(&Req::Focus(s("w2"))), "the newest window has focus");
-    assert_eq!(count(&log, |r| matches!(r, Req::NewBinding(..))), 21);
-    assert_eq!(count(&log, |r| matches!(r, Req::Enable(..))), 21);
+    let defaults = MetatorConfig::default().bindings.len();
+    assert_eq!(count(&log, |r| matches!(r, Req::NewBinding(..))), defaults);
+    assert_eq!(count(&log, |r| matches!(r, Req::Enable(..))), defaults);
     assert!(log.contains(&Req::Enable(KEY_SPACE, SUPER)));
     assert!(log.contains(&Req::Enable(KEY_Q, SUPER)));
     // The first update states the whole stacking order (windows that were
@@ -489,7 +490,10 @@ fn configuration_changes_apply_live() {
     assert_eq!(h.fake.dirty_requests, 1);
 
     let log = h.update();
-    assert_eq!(count(&log, |r| matches!(r, Req::BindingDestroyed(..))), 21);
+    assert_eq!(
+        count(&log, |r| matches!(r, Req::BindingDestroyed(..))),
+        MetatorConfig::default().bindings.len()
+    );
     assert!(log.contains(&Req::Enable(KEY_SPACE, SUPER)));
     assert!(log.contains(&Req::Enable(KEY_T, SUPER)));
     assert_eq!(h.fake.live_bindings(), 2);

@@ -60,27 +60,43 @@ fn the_new_actions_map_to_commands() {
 }
 
 #[test]
+fn the_new_actions_dispatch_to_model_commands() {
+    let command = |action: Action| match dispatch(&action) {
+        Dispatch::Model(command) => command,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(command(Action::ToggleMaximize), Command::ToggleMaximize);
+    assert_eq!(command(Action::ToggleFullscreen), Command::ToggleFullscreen);
+    assert_eq!(command(Action::MoveWindowToOutputLeft), Command::MoveWindowToOutput(Horizontal::Left));
+    assert_eq!(command(Action::MoveWindowToOutputRight), Command::MoveWindowToOutput(Horizontal::Right));
+    assert_eq!(command(Action::FocusWorkspace { workspace: 4 }), Command::FocusWorkspace(4));
+}
+
+#[test]
 fn ipc_action_names_are_the_names_metator_toml_uses() {
-    use metator::bindings::actions::{Named, names, parse};
-    let mut config_names = 0;
+    use metator::bindings::actions::{names, parse};
+    let mut parsed = Vec::new();
     for name in names() {
-        let args: &[String] = match name {
-            "spawn" => &[String::from("foot")],
-            "focus-workspace" => &[String::from("1")],
-            _ => &[],
+        let (args, toml): (&[String], String) = match name {
+            "spawn" => (&[String::from("foot")], "command = [\"foot\"]\n".into()),
+            "focus-workspace" => (&[String::from("3")], "workspace = 3\n".into()),
+            _ => (&[], String::new()),
         };
-        let Ok(Named::Config(action)) = parse(name, args) else {
-            continue;
-        };
-        let source = match name {
-            "spawn" => format!("[[bindings]]\nchord = \"Super+A\"\naction = \"{name}\"\ncommand = [\"foot\"]\n"),
-            _ => format!("[[bindings]]\nchord = \"Super+A\"\naction = \"{name}\"\n"),
-        };
+        let action = parse(name, args).unwrap_or_else(|e| panic!("{name}: {e}"));
+        let source = format!("[[bindings]]\nchord = \"Super+A\"\naction = \"{name}\"\n{toml}");
         let config: MetatorConfig = victi_config::load_str(std::path::Path::new("metator.toml"), &source)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(config.bindings[0].action, action, "{name}");
-        config_names += 1;
+        parsed.push(action);
     }
-    // Every action victi-config has is reachable by name.
-    assert_eq!(config_names, MetatorConfig::default().bindings.len());
+    // Every action has a name on the IPC, and every default binding's action is one of them.
+    for binding in MetatorConfig::default().bindings {
+        let same_kind = |a: &Action| std::mem::discriminant(a) == std::mem::discriminant(&binding.action);
+        assert!(parsed.iter().any(same_kind), "{:?} has no IPC name", binding.action);
+    }
+    assert!(parse("focus-workspace", &[]).is_err());
+    assert!(parse("focus-workspace", &[String::from("0")]).is_err());
+    assert!(parse("focus-workspace", &[String::from("x")]).is_err());
+    assert!(parse("toggle-maximize", &[String::from("1")]).is_err());
+    assert!(parse("nope", &[]).is_err());
 }
