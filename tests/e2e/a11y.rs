@@ -397,7 +397,10 @@ fn the_overview_filter_takes_composed_and_non_latin_text() {
         let mut ipc = s.ipc();
         ipc.request("action toggle-overview");
         s.wait_for("the overview", |st| {
-            super::frames::shells(st) == 2 && super::frames::shells_shown(st) && shown(st, windows[1])
+            super::frames::shells(st) == 2
+                && super::frames::shells_shown(st)
+                && super::frames::shell_focused(st)
+                && shown(st, windows[1])
         });
         for code in keys {
             tap(&mut s, *code);

@@ -78,14 +78,31 @@ struct Session {
     stub_bin: PathBuf,
 }
 
+/// A process of a session, with nothing of the caller's desktop session:
+/// its own runtime directory (so its own sockets), no display, no session
+/// bus or AT-SPI bus of the caller's (a test that wants buses passes its
+/// private ones), none of limen's, metator's or the session's variables, and
+/// an empty configuration home (limen without `--config-dir` reads
+/// `$XDG_CONFIG_HOME/limen`).
 fn command(program: &Path, runtime: &Path) -> Command {
     let mut command = Command::new(program);
+    for (name, _) in std::env::vars_os() {
+        let inherited = name.to_str().is_some_and(|n| {
+            ["METATOR_", "LIMEN_", "VICTI_", "XDG_SESSION_", "PLEAMAR_"]
+                .iter()
+                .any(|p| n.starts_with(p))
+        });
+        if inherited {
+            command.env_remove(name);
+        }
+    }
     command
         .env("XDG_RUNTIME_DIR", runtime)
+        .env("XDG_CONFIG_HOME", runtime.join("config-home"))
         .env_remove("WAYLAND_DISPLAY")
         .env_remove("WAYLAND_SOCKET")
         .env_remove("DISPLAY")
-        .env_remove("METATOR_SOCKET")
+        .env_remove("AT_SPI_BUS_ADDRESS")
         .env(
             "DBUS_SESSION_BUS_ADDRESS",
             format!("unix:path={}/no-bus", runtime.display()),
@@ -124,12 +141,19 @@ struct Setup<'a> {
     limen_args: &'a [&'a str],
 }
 
+/// The names sessions of this test process were given: each test's session
+/// has its own, so that its runtime directory, its sockets and its logs are
+/// its own (two tests that both took one name once shared limen's sockets
+/// when run in parallel, and saw each other's windows).
+static NAMES: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+
 impl Session {
-    fn start(bin: &Binaries) -> Session {
+    /// A session with the default setup, named `name`.
+    fn start(bin: &Binaries, name: &str) -> Session {
         Session::start_with(
             bin,
             Setup {
-                name: "e2e",
+                name,
                 limen_args: &[],
                 outputs: None,
                 config: CONFIG,
@@ -141,6 +165,19 @@ impl Session {
     }
 
     fn start_with(bin: &Binaries, setup: Setup) -> Session {
+        {
+            let mut names = NAMES.lock().unwrap_or_else(|p| p.into_inner());
+            assert!(
+                !names.iter().any(|n| n == setup.name),
+                "two sessions named {:?}: each test needs a name of its own",
+                setup.name
+            );
+            names.push(setup.name.to_owned());
+        }
+        // Everything of the session lives here: limen's sockets (client,
+        // window manager, debug), metator's socket, the configuration, the
+        // stubs' runtime. Nothing is inherited from the caller's session:
+        // see `command`.
         let runtime = PathBuf::from(format!("/tmp/metator-e2e-{}-{}", std::process::id(), setup.name));
         let _ = fs::remove_dir_all(&runtime);
         fs::create_dir_all(runtime.join("config")).unwrap();
@@ -431,7 +468,7 @@ fn metator_under_limen() {
             return;
         }
     };
-    let mut s = Session::start(&bin);
+    let mut s = Session::start(&bin, "e2e");
 
     // A 32 pixel bar: the usable area is 1280 × 688 at y 32.
     s.stub(

@@ -102,6 +102,15 @@ pub(super) fn views_shown(state: &Value) -> usize {
         .map_or(0, |v| v.iter().filter(|v| v["visible"] == true).count())
 }
 
+/// One of metator's shell surfaces has the keyboard (the overview's overlay
+/// takes it only once its first picture is on screen: keys before that go
+/// to the focused window).
+pub(super) fn shell_focused(state: &Value) -> bool {
+    state["shells"]
+        .as_array()
+        .is_some_and(|s| s.iter().any(|s| s["focused"] == true))
+}
+
 /// Every shell surface has a frame on screen.
 pub(super) fn shells_shown(state: &Value) -> bool {
     state["shells"]

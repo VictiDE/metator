@@ -36,7 +36,7 @@ fn gestures_under_limen() {
             return;
         }
     };
-    let mut s = Session::start(&bin);
+    let mut s = Session::start(&bin, "gestures");
     for name in ["g1", "g2", "g3"] {
         s.open_window(name, "4060c8");
     }
