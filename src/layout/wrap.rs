@@ -10,10 +10,10 @@
 //! 0.5 is half the area including its share of the gap, so two of them fill
 //! the screen exactly with the gaps between and around them.
 
-use crate::geom::Rect;
+use crate::geom::{PointF, Rect};
 use crate::model::WindowId;
 
-use super::{Arrangement, Direction, Layout, LayoutParams, Message};
+use super::{Arrangement, Direction, Hint, Insertion, Layout, LayoutParams, Message};
 
 /// Gaps between and around the tiles of the inner layout.
 #[derive(Debug, Clone, PartialEq)]
@@ -79,10 +79,37 @@ impl<L: Layout> Layout for Gaps<L> {
 
     fn arrange(&self, area: Rect, scroll: f64) -> Arrangement {
         let half = self.gap / 2.0;
-        let mut arrangement = self.inner.arrange(area.inset(self.outer_gap - half), scroll);
+        let mut arrangement = self.inner.arrange(self.inner_area(area), scroll);
         for tile in &mut arrangement.tiles {
             tile.rect = tile.rect.inset(half);
         }
         arrangement
+    }
+
+    fn set_maximized(&mut self, windows: &[WindowId]) {
+        self.inner.set_maximized(windows);
+    }
+
+    fn column_width(&self, window: WindowId) -> Option<f64> {
+        self.inner.column_width(window)
+    }
+
+    fn window_height(&self, window: WindowId) -> Option<f64> {
+        self.inner.window_height(window)
+    }
+
+    fn hint(&self, window: WindowId, area: Rect, scroll: f64, point: PointF) -> Option<Hint> {
+        self.inner.hint(window, self.inner_area(area), scroll, point)
+    }
+
+    fn insert_at(&mut self, window: WindowId, at: Insertion) {
+        self.inner.insert_at(window, at);
+    }
+}
+
+impl<L> Gaps<L> {
+    /// The area the inner layout tiles edge to edge.
+    fn inner_area(&self, area: Rect) -> Rect {
+        area.inset(self.outer_gap - self.gap / 2.0)
     }
 }

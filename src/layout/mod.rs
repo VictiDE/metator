@@ -14,7 +14,7 @@ pub mod wrap;
 
 use std::fmt;
 
-use crate::geom::Rect;
+use crate::geom::{PointF, Rect};
 use crate::model::WindowId;
 
 pub use columns::Columns;
@@ -60,6 +60,30 @@ pub enum Message {
     /// Change the width of the active column by this fraction of the usable
     /// width (negative to shrink). The result is kept between 0.1 and 1.
     ResizeColumn(f64),
+    /// Set the width of the active column to this fraction of the usable
+    /// width, kept between 0.1 and 1 (a drag on its edge, a window rule).
+    SetColumnWidth(f64),
+    /// Set the active window's share of its column's height (0 to 1); the
+    /// other windows of the column share the rest in their proportions.
+    SetWindowHeight(f64),
+}
+
+/// Where a dragged window would go if it were dropped now. Indices are
+/// those of the layout without the dragged window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Insertion {
+    /// A new column of its own at this index.
+    Column(usize),
+    /// Into an existing column, at this position from the top.
+    InColumn { column: usize, row: usize },
+}
+
+/// A drop position and where to draw it: a thin bar between columns or
+/// between the windows of a column, in the area's coordinates.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Hint {
+    pub insertion: Insertion,
+    pub rect: Rect,
 }
 
 /// The parameters a layout is configured with (`[columns]` in
@@ -141,6 +165,34 @@ pub trait Layout: fmt::Debug + Send {
     /// The rectangles for the usable `area`, given the previous scroll
     /// offset.
     fn arrange(&self, area: Rect, scroll: f64) -> Arrangement;
+
+    /// The maximized windows: for columns, a column with one of them takes
+    /// the full width while its own width is kept for later. Layouts
+    /// without such a notion ignore this.
+    fn set_maximized(&mut self, _windows: &[WindowId]) {}
+
+    /// The width of the window's column as a fraction of the usable width.
+    fn column_width(&self, _window: WindowId) -> Option<f64> {
+        None
+    }
+
+    /// The window's share of its column's height.
+    fn window_height(&self, _window: WindowId) -> Option<f64> {
+        None
+    }
+
+    /// Where `window` would go if dropped at `point`, with the layout shown
+    /// as `arrange(area, scroll)` shows it. `window` may or may not be in
+    /// this layout (a drag from another workspace).
+    fn hint(&self, _window: WindowId, _area: Rect, _scroll: f64, _point: PointF) -> Option<Hint> {
+        None
+    }
+
+    /// Adds a window that is not in the layout at a drop position; it
+    /// becomes active. Layouts without positions insert it as usual.
+    fn insert_at(&mut self, window: WindowId, _at: Insertion) {
+        self.insert(window);
+    }
 }
 
 /// The layout every new workspace gets: scrolling columns with gaps.

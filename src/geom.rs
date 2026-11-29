@@ -77,6 +77,48 @@ impl IRect {
     pub fn to_rect(self) -> Rect {
         Rect::new(self.x.into(), self.y.into(), self.w.into(), self.h.into())
     }
+
+    /// Whether a point lies inside (left and top edges included, right and
+    /// bottom excluded).
+    pub fn contains(self, p: PointF) -> bool {
+        p.x >= f64::from(self.x) && p.y >= f64::from(self.y) && p.x < f64::from(self.right()) && p.y < f64::from(self.bottom())
+    }
+
+    pub const fn translated(self, dx: i32, dy: i32) -> IRect {
+        IRect::new(self.x + dx, self.y + dy, self.w, self.h)
+    }
+
+    /// A rectangle of `size` centred on this one.
+    pub const fn centred(self, size: Size) -> IRect {
+        IRect::new(self.x + (self.w - size.w) / 2, self.y + (self.h - size.h) / 2, size.w, size.h)
+    }
+
+    /// Moved (and, if larger, shrunk) so it lies inside `area`.
+    pub fn clamped_into(self, area: IRect) -> IRect {
+        let w = self.w.min(area.w).max(0);
+        let h = self.h.min(area.h).max(0);
+        let x = self.x.clamp(area.x, area.right() - w);
+        let y = self.y.clamp(area.y, area.bottom() - h);
+        IRect::new(x, y, w, h)
+    }
+
+    /// Whether the two rectangles overlap.
+    pub const fn intersects(self, other: IRect) -> bool {
+        self.x < other.right() && other.x < self.right() && self.y < other.bottom() && other.y < self.bottom()
+    }
+}
+
+/// A point with fractional coordinates: the pointer, direct positions.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct PointF {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl PointF {
+    pub const fn new(x: f64, y: f64) -> PointF {
+        PointF { x, y }
+    }
 }
 
 /// A rectangle with fractional coordinates, as layouts compute it.
