@@ -300,7 +300,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
             .or(model.outputs().first())
             .and_then(|o| o.active_workspace())
             .map_or(model.default_layout().name(), |w| w.layout().name()),
-        layouts: crate::layout::Kind::names(),
+        layouts: model.layout_names(),
         outputs,
         focus,
         attention,

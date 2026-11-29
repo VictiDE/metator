@@ -20,6 +20,28 @@ pub enum Inbound {
     /// For what metator draws: its settings and theme changed, or one of
     /// its actions (switcher, overview) from the IPC.
     Chrome(crate::chrome::ChromeMessage),
+    /// A file in the scripts' folder changed.
+    ScriptsChanged,
+    /// A script's timer is due.
+    ScriptTimer,
+    /// A `script ...` request from the IPC (or an action only a script
+    /// knows), with where its one-line reply goes.
+    Script(ScriptRequest, std::sync::mpsc::Sender<serde_json::Value>),
+}
+
+/// What the IPC asks of the scripts (`metator msg script ...`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ScriptRequest {
+    List,
+    Reload,
+    Disable(String),
+    Enable(String),
+    Eval(String),
+    /// `action NAME ARGS...` for a name no built-in action has.
+    Action {
+        name: String,
+        args: Vec<String>,
+    },
 }
 
 /// What the IPC asks of a named output.

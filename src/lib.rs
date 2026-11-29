@@ -11,6 +11,8 @@
 //! - [`bindings`] maps key bindings from `metator.toml` to actions.
 //! - [`chrome`] draws window frames, the window menu, the drop hint, the
 //!   switcher and the overview with scaena scenes on metator's surfaces.
+//! - [`script`] runs the user's Luau scripts: layouts, rules, hooks, key
+//!   bindings and actions, sandboxed.
 //!
 //! The binary (`src/main.rs`) only parses arguments, starts logging and the
 //! configuration watcher, and calls [`conn::run`].
@@ -28,6 +30,7 @@ pub mod model;
 pub mod motion;
 pub mod policy;
 pub mod rules;
+pub mod script;
 pub mod stack;
 pub mod state_file;
 pub mod state_out;

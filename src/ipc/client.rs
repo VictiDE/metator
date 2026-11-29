@@ -14,7 +14,12 @@ pub const USAGE: &str = "usage: metator msg [--socket PATH] REQUEST
   subscribe                  print the state, then one line per change, until interrupted
   version                    print the IPC version
   action NAME [ARGS...]      run an action, e.g. `action toggle-mode`,
-                             `action focus-workspace 2`, `action spawn foot`
+                             `action focus-workspace 2`, `action spawn foot`,
+                             or a script's (`metator.action`)
+  script list                the scripts, what they define, their errors
+  script reload              load every script again
+  script disable NAME        turn a script off; `script enable NAME` again
+  script eval CODE           run Luau code (only with [scripts] eval = true)
 
 The socket is METATOR_SOCKET if set, else $XDG_RUNTIME_DIR/metator-$WAYLAND_DISPLAY.sock.
 See docs/ipc.md.";

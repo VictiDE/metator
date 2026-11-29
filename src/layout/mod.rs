@@ -14,8 +14,9 @@
 //! directly; the layouts that are only "a list of windows and a rectangle
 //! for each" ([`master::MasterStack`], [`monocle::Monocle`], [`grid::Grid`],
 //! [`spiral::Spiral`]) implement the smaller [`ordered::Shape`] and get the
-//! rest from [`ordered::Ordered`]. A scripted layout (Luau, later) would be
-//! one more `Shape`. `docs/layouts.md` says how to write one.
+//! rest from [`ordered::Ordered`]. Scripted layouts (Luau, `crate::script`)
+//! are [`Kind::Script`], each a `script::layout::Scripted`.
+//! `docs/layouts.md` says how to write one, and when in which language.
 
 pub mod columns;
 pub mod grid;
@@ -27,7 +28,7 @@ pub mod wrap;
 
 use std::fmt;
 
-use crate::geom::{PointF, Rect};
+use crate::geom::{PointF, Rect, Size};
 use crate::model::WindowId;
 
 pub use columns::Columns;
@@ -411,6 +412,11 @@ pub trait Layout: fmt::Debug + Send {
         None
     }
 
+    /// Before the model arranges: what it knows that a layout may use (the
+    /// windows' facts, the scripts). Scripted layouts take it; the others
+    /// need nothing.
+    fn prepare(&mut self, _env: &Env<'_>) {}
+
     /// What the layout says about itself for the shell.
     fn info(&self) -> LayoutInfo {
         let windows = self.windows();
@@ -421,6 +427,45 @@ pub trait Layout: fmt::Debug + Send {
             ..LayoutInfo::default()
         }
     }
+}
+
+/// What the model says about a tiled window to a layout that wants to
+/// know (a scripted layout's `ctx.windows`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WindowFacts {
+    pub identifier: Option<String>,
+    pub app_id: Option<String>,
+    pub title: Option<String>,
+    /// Its outer box's smallest and largest size (0: no limit).
+    pub min: Size,
+    pub max: Size,
+    /// It cannot be resized (minimum = maximum).
+    pub fixed: bool,
+    pub focused: bool,
+    pub urgent: bool,
+}
+
+/// What [`Layout::prepare`] gets.
+pub struct Env<'a> {
+    pub facts: &'a dyn Fn(WindowId) -> Option<WindowFacts>,
+    pub scripts: Option<&'a crate::script::Scripts>,
+}
+
+/// The names of the scripted layouts ever registered, kept for the run
+/// (each a `&'static str`, as layout names are): a name stays valid for
+/// `set-layout`, rules and settings while its script reloads or is off
+/// (the layout then uses its fallback).
+static SCRIPTED: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+
+/// The name as a `&'static str`, registered.
+fn intern(name: &str) -> &'static str {
+    let mut names = SCRIPTED.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(n) = names.iter().find(|n| **n == name) {
+        return n;
+    }
+    let n: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    names.push(n);
+    n
 }
 
 /// The layouts metator has, by the names `set-layout` takes.
@@ -439,6 +484,8 @@ pub enum Kind {
     Spiral,
     /// Like spiral, always splitting towards the bottom right.
     Dwindle,
+    /// A layout a script defines (`metator.layout(name, ...)`).
+    Script(&'static str),
 }
 
 impl Kind {
@@ -461,14 +508,32 @@ impl Kind {
             Kind::Grid => "grid",
             Kind::Spiral => "spiral",
             Kind::Dwindle => "dwindle",
+            Kind::Script(name) => name,
         }
     }
 
+    /// A built-in layout or a scripted one registered so far.
     pub fn from_name(name: &str) -> Option<Kind> {
+        Kind::builtin(name).or_else(|| {
+            let names = SCRIPTED.lock().unwrap_or_else(|p| p.into_inner());
+            names.iter().find(|n| **n == name).map(|n| Kind::Script(n))
+        })
+    }
+
+    /// A built-in layout by name.
+    pub fn builtin(name: &str) -> Option<Kind> {
         Kind::ALL.into_iter().find(|k| k.name() == name)
     }
 
-    /// Every name, for messages and the shell.
+    /// A scripted layout by name, whether a script defines it yet or not
+    /// (a setting may name one before its script is loaded): registers the
+    /// name. A built-in name gives the built-in layout.
+    pub fn script(name: &str) -> Kind {
+        Kind::builtin(name).unwrap_or_else(|| Kind::Script(intern(name)))
+    }
+
+    /// Every built-in name, for messages and the shell (the model adds the
+    /// scripted ones that are there, `Model::layout_names`).
     pub fn names() -> Vec<&'static str> {
         Kind::ALL.iter().map(|k| k.name()).collect()
     }
@@ -488,6 +553,9 @@ pub fn make(kind: Kind, params: &LayoutParams) -> Box<dyn Layout> {
         Kind::Grid => boxed(Ordered::new(grid::Grid), params),
         Kind::Spiral => boxed(Ordered::new(spiral::Spiral::turning()), params),
         Kind::Dwindle => boxed(Ordered::new(spiral::Spiral::dwindle()), params),
+        // A scripted layout applies the gaps itself (a script may ask to
+        // place them on its own).
+        Kind::Script(name) => Box::new(crate::script::layout::Scripted::new(name, params)),
     }
 }
 

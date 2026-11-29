@@ -125,6 +125,11 @@ impl Wire {
     pub fn ipc_path(&self) -> Option<&std::path::Path> {
         self.ipc.as_ref().map(|s| s.path())
     }
+
+    /// The shell's socket, if it listens.
+    pub(crate) fn ipc(&self) -> Option<&ipc::Server> {
+        self.ipc.as_ref()
+    }
 }
 
 /// What the mirror knows about a window, as the model takes it.
@@ -535,6 +540,9 @@ impl Wm {
                     }
                 }
                 Inbound::Chrome(message) => self.chrome_message(message),
+                message @ (Inbound::ScriptsChanged | Inbound::ScriptTimer | Inbound::Script(..)) => {
+                    dirty |= self.scripts_inbound(message);
+                }
             }
         }
         if dirty {

@@ -39,6 +39,8 @@ pub struct KeyBindings {
     list: Vec<Binding>,
     /// metator's own actions with their built-in chords.
     own: Vec<(Chord, Own)>,
+    /// The scripts' bindings (`metator.bind`, `crate::script`).
+    scripted: Vec<(Chord, WmAction)>,
     registered: HashMap<ObjectId, Registered>,
 }
 
@@ -51,19 +53,26 @@ impl KeyBindings {
         KeyBindings {
             list,
             own,
+            scripted: Vec::new(),
             registered: HashMap::new(),
         }
     }
 
     /// Every binding that is registered: the configured ones, then the
-    /// built-in chords of metator's own actions whose chord the list does
-    /// not use.
+    /// scripts' whose chord the list does not use (`metator.toml` wins),
+    /// then the built-in chords of metator's own actions whose chord
+    /// neither uses.
     pub fn effective(&self) -> Vec<(Chord, WmAction)> {
         let mut out: Vec<(Chord, WmAction)> = self
             .list
             .iter()
             .map(|b| (b.chord.clone(), WmAction::Config(b.action.clone())))
             .collect();
+        for (chord, action) in &self.scripted {
+            if !out.iter().any(|(c, _)| c == chord) {
+                out.push((chord.clone(), action.clone()));
+            }
+        }
         for (chord, action) in &self.own {
             if !out.iter().any(|(c, _)| c == chord) {
                 out.push((chord.clone(), WmAction::Own(action.clone())));
@@ -75,6 +84,31 @@ impl KeyBindings {
     /// The configured list.
     pub fn list(&self) -> &[Binding] {
         &self.list
+    }
+
+    /// The built-in chords of metator's own actions.
+    pub fn own(&self) -> &[(Chord, Own)] {
+        &self.own
+    }
+
+    /// The scripts' bindings.
+    pub fn scripted(&self) -> &[(Chord, WmAction)] {
+        &self.scripted
+    }
+
+    /// Replaces the scripts' bindings: destroys every binding and creates
+    /// them again on the given seats (inside an update).
+    pub fn set_scripted<'a>(
+        &mut self,
+        scripted: Vec<(Chord, WmAction)>,
+        seats: impl IntoIterator<Item = (SeatId, &'a LimenSeatV1)>,
+        qh: &QueueHandle<Wm>,
+    ) {
+        self.destroy_all();
+        self.scripted = scripted;
+        for (id, seat) in seats {
+            self.register_seat(id, seat, qh);
+        }
     }
 
     /// Creates and enables every binding on a seat. Enabling is update

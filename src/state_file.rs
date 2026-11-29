@@ -3,10 +3,12 @@
 //! (`METATOR_STATE_FILE`, or the seam's `state_file`):
 //!
 //! ```json
-//! {"version": 1, "windows": {"foot": {"output": "DP-1", "x": 40, "y": 30, "w": 800, "h": 600}}}
+//! {"version": 1, "windows": {"foot": {"output": "DP-1", "x": 40, "y": 30, "w": 800, "h": 600}},
+//!  "scripts": {"init": {"count": 3}}}
 //! ```
 //!
-//! `x` and `y` are from the usable area's top-left corner. A file that
+//! `x` and `y` are from the usable area's top-left corner. `scripts` holds
+//! each script's `metator.store` by the script's name (`crate::script`). A file that
 //! cannot be read is left alone and nothing is remembered from it; writing
 //! goes through a temporary file renamed over the old one.
 
@@ -22,6 +24,8 @@ use crate::model::Remembered;
 struct File {
     version: u32,
     windows: BTreeMap<String, Entry>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    scripts: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -66,9 +70,31 @@ pub fn load(path: &Path) -> BTreeMap<String, Remembered> {
     }
 }
 
-/// Writes the file.
+/// The scripts' stores a file keeps, or none (logged) when it cannot be
+/// read.
+pub fn load_scripts(path: &Path) -> BTreeMap<String, serde_json::Value> {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return BTreeMap::new();
+    };
+    match serde_json::from_str::<File>(&text) {
+        Ok(file) => file.scripts,
+        Err(_) => BTreeMap::new(),
+    }
+}
+
+/// Writes the file without scripts' stores.
 pub fn save(path: &Path, remembered: &BTreeMap<String, Remembered>) -> std::io::Result<()> {
+    save_all(path, remembered, &BTreeMap::new())
+}
+
+/// Writes the file.
+pub fn save_all(
+    path: &Path,
+    remembered: &BTreeMap<String, Remembered>,
+    scripts: &BTreeMap<String, serde_json::Value>,
+) -> std::io::Result<()> {
     let file = File {
+        scripts: scripts.clone(),
         version: 1,
         windows: remembered
             .iter()

@@ -80,6 +80,11 @@ pub struct Options {
     /// The settings victi-config has no schema for yet (`policy::Seam`):
     /// their built-in defaults unless set here.
     pub seam: crate::policy::Seam,
+    /// The user's scripts (`crate::script`): where they are and how they
+    /// run. Without a folder, none (but those of `script_texts`).
+    pub scripts: crate::script::Settings,
+    /// Scripts given as text, (name, source), instead of the folder's.
+    pub script_texts: Vec<(String, String)>,
 }
 
 impl Options {
@@ -93,6 +98,8 @@ impl Options {
             ipc_socket: None,
             chrome: ChromeOptions::default(),
             seam: crate::policy::Seam::default(),
+            scripts: crate::script::Settings::default(),
+            script_texts: Vec::new(),
         }
     }
 }
@@ -150,14 +157,17 @@ pub struct Wm {
     pub(crate) wire: Wire,
     /// What metator draws: frames, menu, switcher, overview (`chrome/`).
     pub(crate) chrome: Chrome,
+    /// The scripts' side of the connection (`script/glue.rs`).
+    pub(crate) script: crate::script::glue::Glue,
     config: MetatorConfig,
     pending_config: Option<MetatorConfig>,
     spawn: Spawner,
     in_update: bool,
     /// Updates finished so far.
     updates: u64,
-    /// Where the remembered sizes and places go, and the version written.
-    state_file: Option<(PathBuf, u64)>,
+    /// Where the remembered sizes and places (and the scripts' stores) go,
+    /// and the versions written.
+    state_file: Option<(PathBuf, (u64, u64))>,
     /// The mirror's stacking order may differ from the compositor's: a node
     /// was made after the first update for a window placed before metator
     /// bound, which keeps its old place in the compositor's order. The next
@@ -175,6 +185,7 @@ impl Wm {
         spawn: Spawner,
         chrome: Chrome,
         seam: crate::policy::Seam,
+        scripts: (crate::script::Settings, Vec<(String, String)>),
         wire: impl FnOnce(&mut Model) -> io::Result<Wire>,
     ) -> io::Result<Wm> {
         let mut model = Model::new(config::start_mode(&config), config::layout_params(&config.columns));
@@ -192,6 +203,19 @@ impl Wm {
             model.set_remembered(crate::state_file::load(path));
             tracing::info!("sizes and places of free windows kept in {}", path.display());
         }
+        // The scripts, before the first update, with what they kept.
+        let store = state_file
+            .as_deref()
+            .map(crate::state_file::load_scripts)
+            .unwrap_or_default();
+        let (settings, texts) = scripts;
+        let scripts = if texts.is_empty() {
+            crate::script::Scripts::new(settings, store)
+        } else {
+            let texts: Vec<(&str, &str)> = texts.iter().map(|(n, s)| (n.as_str(), s.as_str())).collect();
+            crate::script::Scripts::with_texts(settings, &texts, store)
+        };
+        model.set_scripts(Some(scripts));
         let wire = wire(&mut model)?;
         Ok(Wm {
             manager,
@@ -201,12 +225,13 @@ impl Wm {
             pending: Vec::new(),
             wire,
             chrome,
+            script: crate::script::glue::Glue::default(),
             config,
             pending_config: None,
             spawn,
             in_update: false,
             updates: 0,
-            state_file: state_file.map(|p| (p, 0)),
+            state_file: state_file.map(|p| (p, (0, 0))),
             stack_unknown: false,
             exit: None,
         })
@@ -250,6 +275,8 @@ impl Wm {
         if let Some(config) = self.pending_config.take() {
             self.apply_config(config, qh);
         }
+        // A reload, script requests, timers; what the hooks compare with.
+        let before = self.scripts_begin();
 
         for input in self.mirror.output_inputs() {
             self.model.apply(input);
@@ -264,23 +291,11 @@ impl Wm {
                         self.model.apply(after);
                     }
                 }
-                Pending::Action(action) => match actions::dispatch(&action) {
-                    actions::Dispatch::Model(command) => self.model.apply(Input::Command(command)),
-                    actions::Dispatch::Spawn(command) => (self.spawn)(&command),
-                    actions::Dispatch::Chrome(action) => self.chrome_action(action, None),
-                    actions::Dispatch::Named(name) => match self.model.named_workspace(&name) {
-                        Some((output, i)) => {
-                            self.model
-                                .apply(Input::Command(crate::model::Command::FocusWorkspaceOn {
-                                    output,
-                                    workspace: i + 1,
-                                }))
-                        }
-                        None => tracing::info!("focus-workspace {name}: no workspace of that name"),
-                    },
-                },
+                Pending::Action(action) => self.run_action(action),
             }
         }
+        // The scripts' hooks for what this update changed; their bindings.
+        self.scripts_end(before, qh);
 
         for (&id, seat) in &mut self.mirror.seats {
             if !seat.bindings_registered {
@@ -304,17 +319,40 @@ impl Wm {
         self.in_update = false;
         self.updates += 1;
         self.publish_state();
+        self.scripts_after();
         self.save_state_file();
     }
 
-    /// Writes the remembered sizes and places when they changed.
+    /// Runs an action (a binding's, the socket's, a script's).
+    pub(crate) fn run_action(&mut self, action: actions::WmAction) {
+        match actions::dispatch(&action) {
+            actions::Dispatch::Model(command) => self.model.apply(Input::Command(command)),
+            actions::Dispatch::Spawn(command) => (self.spawn)(&command),
+            actions::Dispatch::Chrome(action) => self.chrome_action(action, None),
+            actions::Dispatch::Named(name) => match self.model.named_workspace(&name) {
+                Some((output, i)) => self
+                    .model
+                    .apply(Input::Command(crate::model::Command::FocusWorkspaceOn {
+                        output,
+                        workspace: i + 1,
+                    })),
+                None => tracing::info!("focus-workspace {name}: no workspace of that name"),
+            },
+            actions::Dispatch::Script(call) => self.scripts_call(&call),
+        }
+    }
+
+    /// Writes the remembered sizes and places and the scripts' stores
+    /// when they changed.
     fn save_state_file(&mut self) {
-        let version = self.model.remembered_version();
-        if let Some((path, written)) = &mut self.state_file
-            && *written != version
-        {
+        let Some((path, written)) = &mut self.state_file else {
+            return;
+        };
+        let (store, store_version) = self.model.scripts().map(|s| s.store()).unwrap_or_default();
+        let version = (self.model.remembered_version(), store_version);
+        if *written != version {
             *written = version;
-            if let Err(e) = crate::state_file::save(path, self.model.remembered()) {
+            if let Err(e) = crate::state_file::save_all(path, self.model.remembered(), &store) {
                 tracing::warn!("state file {}: not written ({e})", path.display());
             }
         }
@@ -580,11 +618,21 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
         ipc_socket: options.ipc_socket,
     };
     let chrome = Chrome::new(&globals, &qh, &conn, options.chrome);
-    let mut wm = Wm::new(manager, options.config, options.spawn, chrome, options.seam, |model| {
-        Wire::new(globals, wire_options, model)
-    })
+    let scripts = (options.scripts, options.script_texts);
+    let mut wm = Wm::new(
+        manager,
+        options.config,
+        options.spawn,
+        chrome,
+        options.seam,
+        scripts,
+        |model| Wire::new(globals, wire_options, model),
+    )
     .map_err(Error::Io)?;
     wm.chrome_start_watchers();
+    if let Some(scripts) = wm.model.scripts().cloned() {
+        wm.script = crate::script::glue::Glue::start(&scripts, || wm.wire.inbox_sender());
+    }
     let mut feed = options.config_events.map(feed).transpose().map_err(Error::Io)?;
 
     loop {

@@ -22,6 +22,8 @@ pub enum WmAction {
     Config(Action),
     /// One of metator's own.
     Own(Own),
+    /// A script's action or key binding (`crate::script`).
+    Script(crate::script::Call),
 }
 
 impl From<Action> for WmAction {
@@ -88,6 +90,7 @@ pub fn dispatch(action: &WmAction) -> Dispatch {
     match action {
         WmAction::Config(action) => dispatch_config(action),
         WmAction::Own(Own::FocusWorkspaceNamed(name)) => Dispatch::Named(name.clone()),
+        WmAction::Script(call) => Dispatch::Script(call.clone()),
         WmAction::Own(action) => Dispatch::Model(own_command(action)),
     }
 }
@@ -126,6 +129,8 @@ pub enum Dispatch {
     Chrome(crate::chrome::settings::ChromeAction),
     /// Show the workspace with this name.
     Named(String),
+    /// Run a script's action or binding.
+    Script(crate::script::Call),
 }
 
 fn dispatch_config(action: &Action) -> Dispatch {

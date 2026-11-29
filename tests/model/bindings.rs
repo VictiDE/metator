@@ -135,7 +135,7 @@ fn ipc_action_names_are_the_names_metator_toml_uses() {
     for binding in MetatorConfig::default().bindings {
         let same_kind = |a: &WmAction| match a {
             WmAction::Config(a) => std::mem::discriminant(a) == std::mem::discriminant(&binding.action),
-            WmAction::Own(_) => false,
+            WmAction::Own(_) | WmAction::Script(_) => false,
         };
         assert!(parsed.iter().any(same_kind), "{:?} has no IPC name", binding.action);
     }
