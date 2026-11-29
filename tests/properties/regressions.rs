@@ -1,8 +1,6 @@
 //! The minimal cases the properties found, one test each, named after what
 //! went wrong (shrunk by proptest, then written out by hand).
 
-#![allow(dead_code, unused_imports)]
-
 use metator::geom::{IRect, PointF, Rect, Size};
 use metator::layout::{self, Centre, Direction, Kind, LayoutParams, Message};
 use metator::model::{
@@ -58,6 +56,10 @@ fn shown_workspace(model: &Model, output: usize) -> Vec<WindowId> {
         .unwrap_or_default()
 }
 
+// The hit test -------------------------------------------------------------
+
+/// A tiled window larger than its slot is drawn only over its slot; the
+/// pointer over its neighbour is over the neighbour (Super + drag, focus
 /// follows mouse), even when the large one is kept on top.
 #[test]
 fn the_window_under_the_pointer_is_the_one_drawn_there() {
@@ -89,6 +91,9 @@ fn a_hidden_tab_is_not_under_the_pointer() {
     assert_eq!(model.window_at(PointF::new(100.0, 200.0)), Some(w(1)));
 }
 
+// Outputs ------------------------------------------------------------------
+
+/// A monitor that comes back elsewhere (or at another resolution) gives
 /// its free windows their place back on it, not where it used to be.
 #[test]
 fn free_windows_come_back_onto_their_output() {
@@ -104,6 +109,7 @@ fn free_windows_come_back_onto_their_output() {
     assert!(IRect::new(0, 0, 640, 480).contains_rect(free), "{free:?}");
 }
 
+/// limen tells a replugged monitor's new output before the old one's
 /// removal, in one update: its workspaces still go home.
 #[test]
 fn a_monitor_replugged_within_one_update_keeps_its_workspaces() {
@@ -122,6 +128,10 @@ fn a_monitor_replugged_within_one_update_keeps_its_workspaces() {
     assert_eq!(shown_workspace(&model, dp1), [w(1)]);
 }
 
+// Restarting -----------------------------------------------------------
+
+/// A minimized window lower in the stack than the shown
+/// ones of its workspace comes first; the shown workspace must not come
 /// back empty.
 #[test]
 fn a_restart_shows_the_workspace_that_was_shown() {
@@ -146,6 +156,7 @@ fn restore(model: &mut Model, n: u64, index: usize, shown: bool, minimized: bool
     });
 }
 
+/// Workspaces come back in the order of their indices, whichever of their
 /// windows limen announces first.
 #[test]
 fn a_restart_keeps_the_order_of_workspaces() {
@@ -162,6 +173,7 @@ fn a_restart_keeps_the_order_of_workspaces() {
     assert_eq!(order, [vec![w(1)], vec![w(2)]]);
 }
 
+/// A window that took focus as it opened and was then put on a hidden
 /// workspace does not keep it.
 #[test]
 fn a_restart_leaves_no_focus_on_a_hidden_window() {
@@ -173,6 +185,7 @@ fn a_restart_leaves_no_focus_on_a_hidden_window() {
     assert_eq!(model.outputs()[0].active, 1);
 }
 
+/// A window on a named workspace goes back to it by name,
 /// also when it was not shown.
 #[test]
 fn a_restart_puts_windows_back_on_named_workspaces() {
@@ -192,6 +205,7 @@ fn a_restart_puts_windows_back_on_named_workspaces() {
     assert_eq!(shown_workspace(&model, 0), [w(2)]);
 }
 
+/// A window put back on the focused workspace does not take the view from
 /// the focused one.
 #[test]
 fn a_restored_window_leaves_the_view_on_the_focused_one() {
@@ -223,6 +237,7 @@ fn a_restored_window_leaves_the_view_on_the_focused_one() {
     assert!(slot.x >= 0 && slot.right() <= 640, "focused {focus:?} at {slot:?}");
 }
 
+/// Parents announced in a loop (a window naming its own dialog) make no
 /// loop: a restart used to hang focusing a modal dialog's modal parent.
 #[test]
 fn parents_never_form_a_loop() {
@@ -246,6 +261,9 @@ fn parents_never_form_a_loop() {
     assert_eq!(model.window(w(2)).unwrap().info.parent, None);
 }
 
+// Focus ----------------------------------------------------------------
+
+/// A window on every workspace is focused on a workspace that has nothing
 /// else.
 #[test]
 fn a_window_on_every_workspace_gets_focus_where_it_is_alone() {
@@ -259,6 +277,7 @@ fn a_window_on_every_workspace_gets_focus_where_it_is_alone() {
     assert_eq!(targets.focus, Some(w(1)));
 }
 
+/// `on_activation = "focus"` brings a minimized window back instead of
 /// focusing it hidden.
 #[test]
 fn an_activated_minimized_window_comes_back() {
@@ -279,6 +298,7 @@ fn an_activated_minimized_window_comes_back() {
     assert!(targets.windows[&w(1)].visible);
 }
 
+/// Bringing back a window no output shows leaves the view with the
 /// focused one.
 #[test]
 fn bringing_back_an_unshown_window_keeps_the_view() {
@@ -304,6 +324,8 @@ fn bringing_back_an_unshown_window_keeps_the_view() {
     assert!(slot.x >= 0 && slot.right() <= 640, "focused {focus:?} at {slot:?}");
 }
 
+// Pointer --------------------------------------------------------------
+
 fn press(model: &mut Model, x: f64, y: f64, action: PointerAction) {
     model.apply(Input::PointerMoved {
         seat: SEAT,
@@ -316,6 +338,8 @@ fn press(model: &mut Model, x: f64, y: f64, action: PointerAction) {
     });
 }
 
+/// Magnetic edges never resize a window below 32 × 32: the right edge of
+/// a window 32 wide, dragged to within the magnet of another window's edge
 /// inside it, used to stick there.
 #[test]
 fn a_magnetic_resize_keeps_the_minimum_size() {
@@ -353,6 +377,7 @@ fn a_magnetic_resize_keeps_the_minimum_size() {
     assert!(model.grab().unwrap().size.w >= 32, "{:?}", model.grab().unwrap().size);
 }
 
+/// A moved window's top edge does not stick to the bottom of the area
 /// (nor its left edge to the right): that moved it off the screen.
 #[test]
 fn magnetic_edges_keep_a_window_on_the_area() {
@@ -363,6 +388,7 @@ fn magnetic_edges_keep_a_window_on_the_area() {
     assert!(moved.intersects(area), "{moved:?}");
 }
 
+/// A tiled window resized with the pointer while another has focus (a new
 /// window took it) leaves the view on the focused one.
 #[test]
 fn a_tiled_resize_keeps_the_view_on_the_focused_window() {
@@ -410,6 +436,7 @@ fn a_window_resized_behind_another_stays_hidden() {
     assert!(!targets.windows[&w(1)].visible);
 }
 
+/// A tiled window dropped after its workspace was switched away lands on
 /// the workspace shown under the pointer, and focus with it.
 #[test]
 fn a_tiled_drop_lands_where_the_pointer_is_now() {
@@ -434,6 +461,8 @@ fn a_tiled_drop_lands_where_the_pointer_is_now() {
     let focus = targets.focus.unwrap();
     assert!(targets.windows[&focus].visible, "focus on hidden {focus:?}");
 }
+
+// Layouts --------------------------------------------------------------
 
 /// A tile thinner than the gap collapses inside its cell, not past it.
 #[test]
@@ -478,6 +507,9 @@ fn unmaximizing_a_column_restores_the_view() {
     assert_eq!(model.targets().windows, before.windows);
 }
 
+// Dialogs --------------------------------------------------------------
+
+/// A dialog is centred over what is drawn of its parent (a parent larger
 /// than its slot shows only the slot).
 #[test]
 fn a_dialog_is_centred_over_its_parent_as_drawn() {
@@ -503,6 +535,7 @@ fn a_dialog_is_centred_over_its_parent_as_drawn() {
     );
 }
 
+/// A dialog centred at its first commit keeps the size it committed, as at
 /// every later commit.
 #[test]
 fn a_dialog_keeps_the_size_it_commits() {

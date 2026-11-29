@@ -3,6 +3,9 @@
 //! update arriving in any order a compositor may send them
 //! (tests/properties has the model's side).
 
+use std::collections::BTreeMap;
+
+use proptest::prelude::*;
 use victi_config::MetatorConfig;
 
 use super::*;
@@ -10,6 +13,8 @@ use super::*;
 const KEY_RIGHT: u32 = 0xff53;
 const CTRL: u32 = 4;
 
+/// A node keeps the scale, opacity and clip the previous
+/// window manager left (here: its overview, at a third of the size,
 /// faded and clipped); the new one resets them when it makes the node.
 #[test]
 fn a_restarted_metator_resets_what_the_previous_one_left_on_a_node() {
@@ -37,6 +42,8 @@ fn a_restarted_metator_resets_what_the_previous_one_left_on_a_node() {
     assert_eq!(h.finish(), Exit::Finished);
 }
 
+/// A monitor replugged between two updates (limen sends
+/// the new output's events and the old one's removal before one
 /// `update_start`) keeps its windows.
 #[test]
 fn a_monitor_replugged_between_two_updates_keeps_its_windows() {
@@ -65,6 +72,7 @@ fn a_monitor_replugged_between_two_updates_keeps_its_windows() {
     assert_eq!(h.finish(), Exit::Finished);
 }
 
+/// A seat that goes away during a pointer operation
 /// takes the operation along; the next one starts.
 #[test]
 fn a_seat_removed_during_a_drag_ends_it() {

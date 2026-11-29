@@ -1,0 +1,731 @@
+//! The model under random input sequences: the invariants after every
+//! update, and metamorphic checks (round trips, involutions, locality,
+//! idempotence) from random states.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use metator::geom::IRect;
+use metator::layout::{Direction, Kind};
+use metator::model::{Command, Input, Mode, Model, OutputId, Targets, WindowId};
+use proptest::prelude::*;
+use proptest::test_runner::TestCaseError;
+
+use super::arb::{self, Cfg, DragEnd, Out, Step};
+use super::config;
+use super::harness::{Config, World};
+use super::invariants::{check, is_visible};
+
+/// Runs a sequence, checking every invariant after every step. Returns the
+/// world it reached, or what went wrong and where.
+pub fn run(mode: Mode, steps: &[Step]) -> Result<World, String> {
+    let mut world = World::new(Config {
+        mode,
+        ..Config::default()
+    });
+    for (i, step) in steps.iter().enumerate() {
+        play(&mut world, step).map_err(|e| format!("step {i}: {step:?}\n{e}"))?;
+    }
+    Ok(world)
+}
+
+/// One step and the checks after it.
+pub fn play(world: &mut World, step: &Step) -> Result<(), String> {
+    let mut before = placement(world);
+    let free_before = free_places(&world.model);
+    let note = world.step(step);
+    let targets = world.targets();
+    let mut errors = std::mem::take(&mut world.violations);
+    errors.extend(check(&world.model, &targets, &world.config));
+    // I-D1: an update without new input says nothing new.
+    let again = world.model.targets();
+    // An output of a pixel or two: the strip's view may flip between two
+    // offsets with nothing on it to see (docs/invariants.md).
+    let tiny = world.model.outputs().iter().any(|o| o.area.w < 16 || o.area.h < 16);
+    if again != targets && !tiny {
+        errors.push(format!(
+            "I-D1: a second update without input changed the targets:\n{targets:?}\n{again:?}"
+        ));
+    }
+    let effects = world.model.take_effects();
+    if !effects.is_empty() {
+        errors.push(format!("I-D1: a second update without input has effects {effects:?}"));
+    }
+    if note.restarted {
+        let mut after = placement(world);
+        // A named workspace without an output is made on the first output,
+        // which need not be the one it was made on before.
+        // One whose output is not there is not made (it went to another
+        // output with its windows, and keeps its name there until then).
+        let keys: Vec<&str> = world.model.outputs().iter().map(|o| o.key.as_str()).collect();
+        {
+            let several = keys.len() > 1;
+            let floating: Vec<&str> = world
+                .config
+                .named
+                .iter()
+                .filter(|n| match &n.output {
+                    None => several,
+                    Some(k) => !keys.contains(&k.as_str()),
+                })
+                .map(|n| n.name.as_str())
+                .collect();
+            // One that is not on its own output is made again there.
+            let away = |name: &str, key: &str| {
+                world
+                    .config
+                    .named
+                    .iter()
+                    .any(|n| n.name == name && n.output.as_deref().is_some_and(|k| k != key))
+            };
+            for p in [&mut before, &mut after] {
+                for (key, list) in p.outputs.iter_mut() {
+                    for (name, _) in list.iter_mut() {
+                        if name.as_deref().is_some_and(|n| floating.contains(&n) || away(n, key)) {
+                            *name = None;
+                        }
+                    }
+                }
+            }
+        }
+        // limen tells a new metator the focused window, not the focused
+        // output: with nothing focused, the first output's window may take
+        // focus.
+        if before.focus.is_none() {
+            after.focus = None;
+        }
+        // Focusing a window with a modal dialog open focuses the dialog
+        // (and its own, down the chain).
+        if let Some(f) = before.focus {
+            let mut at = f;
+            for _ in 0..world.live.len() {
+                match world.model.modal_dialog(at) {
+                    Some(d) => at = d,
+                    None => break,
+                }
+            }
+            if after.focus == Some(at) {
+                after.focus = before.focus;
+            }
+        }
+        // Rules apply again to every window a restarted metator takes
+        // over; one on all workspaces gathers its windows on the shown one
+        // (a design question, docs/invariants.md).
+        let sticky_rule = world.config.rules.iter().any(|r| r.all_workspaces == Some(true));
+        if after != before && !sticky_rule {
+            errors.push(format!(
+                "I-R1: a restart changed where windows are:\nbefore {before:?}\nafter  {after:?}"
+            ));
+        }
+    }
+    if note.outputs_changed {
+        reachable(world, &free_before, &mut errors);
+    }
+    for window in world.model.windows() {
+        if let Some(free) = window.free {
+            let seen = world.seen_free.entry(window.id).or_default();
+            if seen.len() < 256 {
+                seen.insert(free);
+            }
+        }
+    }
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(errors.join("\n"))
+    }
+}
+
+/// A workspace as a restart compares it: its name and its windows.
+type NamedSet = (Option<String>, BTreeSet<WindowId>);
+
+/// Every window's target rectangle, shown, tiled; and the focus.
+pub type Shown = (BTreeMap<WindowId, (Option<IRect>, bool, bool)>, Option<WindowId>);
+
+/// Where windows are, as far as a restarted metator can know it: per
+/// output, the windows of each non-empty workspace in order; minimized and
+/// shown windows; focus.
+#[derive(Debug, PartialEq)]
+pub struct Placement {
+    outputs: BTreeMap<String, Vec<NamedSet>>,
+    minimized: BTreeSet<WindowId>,
+    shown: BTreeSet<WindowId>,
+    focus: Option<WindowId>,
+}
+
+pub fn placement(world: &World) -> Placement {
+    let model = &world.model;
+    Placement {
+        outputs: model
+            .outputs()
+            .iter()
+            .map(|o| {
+                (
+                    o.key.clone(),
+                    o.workspaces
+                        .iter()
+                        .filter(|w| !w.is_empty())
+                        .map(|w| (w.name.clone(), w.windows.iter().copied().collect()))
+                        .collect(),
+                )
+            })
+            .collect(),
+        minimized: model.windows().filter(|w| w.minimized).map(|w| w.id).collect(),
+        shown: model
+            .windows()
+            .map(|w| w.id)
+            .filter(|&w| is_visible(model, w))
+            .collect(),
+        focus: model.focus(),
+    }
+}
+
+type FreePlaces = BTreeMap<WindowId, (Option<OutputId>, Option<IRect>, Option<IRect>)>;
+
+/// Each window's output, that output's usable area, and its free geometry.
+fn free_places(model: &Model) -> FreePlaces {
+    model
+        .windows()
+        .map(|w| {
+            let output = model.output_of(w.workspace);
+            (w.id, (output.map(|o| o.id), output.map(|o| o.area), w.free))
+        })
+        .collect()
+}
+
+/// I-O3: after an output change, the free windows that changed output, or
+/// whose output's usable area changed, lie on it.
+fn reachable(world: &World, before: &FreePlaces, errors: &mut Vec<String>) {
+    let model = &world.model;
+    for window in model.windows() {
+        let Some(output) = model.output_of(window.workspace) else {
+            continue;
+        };
+        let area = output.area;
+        let Some(&(o, a, was)) = before.get(&window.id) else {
+            continue;
+        };
+        let moved = o != Some(output.id) || a != Some(area);
+        // (Outputs of a few pixels: everything is clamped to nothing.)
+        if !moved || area.w < 64 || area.h < 64 || window.fullscreen || window.maximized {
+            continue;
+        }
+        // A free geometry of no size yet is a place to centre on later.
+        let Some(free) = window.free.filter(|f| f.w > 0 && f.h > 0) else {
+            continue;
+        };
+        // Wholly on it if it was wholly on the old one, partly if it was
+        // partly (a window may keep a size that does not fit, the user may
+        // leave one hanging off the edge); one that was off its area, or
+        // came from an output of no size, is not asked for.
+        let Some((was, a)) = was.zip(a).filter(|(_, a)| a.w >= 64 && a.h >= 64) else {
+            continue;
+        };
+        // A geometry it had before, given back (an output that returns).
+        if world.seen_free.get(&window.id).is_some_and(|s| s.contains(&free)) && was != free {
+            continue;
+        }
+        // Reachable: still partly on it if it was partly on the old one.
+        let partly = a.intersects(was);
+        let uses_free = model.mode() == Mode::Stacking || window.floating;
+        if partly && !area.intersects(free) {
+            errors.push(format!(
+                "I-O3: {:?} ({}) at {free:?} after an output change, its output's area is {area:?}",
+                window.id,
+                if uses_free { "free" } else { "kept for stacking" }
+            ));
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(config(64))]
+
+    /// I-*: every invariant holds after every update of any sequence.
+    #[test]
+    fn every_invariant_holds_after_every_update(
+        mode in prop_oneof![Just(Mode::Tiling), Just(Mode::Stacking)],
+        steps in arb::steps(60),
+    ) {
+        run(mode, &steps).map_err(TestCaseError::fail)?;
+    }
+}
+
+/// What every window looks like on screen: target rectangle, shown, and
+/// the focus.
+pub fn arrangement(targets: &Targets) -> Shown {
+    (
+        targets
+            .windows
+            .iter()
+            .map(|(id, t)| (*id, (t.rect, t.visible, t.tiled)))
+            .collect(),
+        targets.focus,
+    )
+}
+
+/// A prefix that ends in a settled state: no grab running.
+fn settled(mode: Mode, steps: &[Step]) -> Result<Option<World>, TestCaseError> {
+    let mut world = run(mode, steps).map_err(TestCaseError::fail)?;
+    if world.model.grab().is_some() {
+        return Ok(None);
+    }
+    world.targets();
+    world.violations.clear();
+    Ok(Some(world))
+}
+
+fn command(world: &mut World, command: Command) -> Result<Targets, TestCaseError> {
+    play(world, &Step::Command(command)).map_err(TestCaseError::fail)?;
+    Ok(world.targets())
+}
+
+fn mode() -> impl Strategy<Value = Mode> {
+    prop_oneof![Just(Mode::Tiling), Just(Mode::Stacking)]
+}
+
+proptest! {
+    #![proptest_config(config(48))]
+
+    /// I-M1: tiling → stacking → tiling (and the other way) gives every
+    /// window back its place.
+    #[test]
+    fn a_mode_switch_and_back_restores_the_arrangement(mode in mode(), steps in arb::steps(40)) {
+        let Some(mut world) = settled(mode, &steps)? else { return Ok(()) };
+        let before = arrangement(&world.targets());
+        command(&mut world, Command::ToggleMode)?;
+        let after = arrangement(&command(&mut world, Command::ToggleMode)?);
+        prop_assert_eq!(before, after);
+    }
+
+    /// I-M2: maximize, fullscreen, keyboard snapping and minimizing are
+    /// undone by doing them again (or the opposite arrow, or bringing the
+    /// window back).
+    #[test]
+    fn toggles_are_involutions(
+        mode in mode(),
+        steps in arb::steps(40),
+        which in 0..4usize,
+        arrow in arb::direction(),
+    ) {
+        let Some(mut world) = settled(mode, &steps)? else { return Ok(()) };
+        let Some(focus) = world.model.focus() else { return Ok(()) };
+        if world.model.outputs().is_empty() || world.model.modal_dialog(focus).is_some() {
+            // Focus is on a window no output shows; nothing brings it back.
+            // Or it has a modal dialog (kept from focus by a rule), which
+            // takes focus the moment the window is focused again.
+            return Ok(());
+        }
+        let window = world.model.window(focus).expect("focused").clone();
+        let free = world.model.mode() == Mode::Stacking || window.floating;
+        let before = arrangement(&world.targets());
+        let after = match which {
+            0 => {
+                command(&mut world, Command::ToggleMaximize)?;
+                command(&mut world, Command::ToggleMaximize)?
+            }
+            1 => {
+                command(&mut world, Command::ToggleFullscreen)?;
+                command(&mut world, Command::ToggleFullscreen)?
+            }
+            2 => {
+                // From a window that is not snapped or maximized, an arrow
+                // and the opposite one come back.
+                // (One partly off its area is put back inside.)
+                let area = world.model.output_of(window.workspace).map(|o| o.area);
+                if !free
+                    || window.snapped.is_some()
+                    || window.maximized
+                    || window.fullscreen
+                    || window.free.zip(area).is_none_or(|(f, a)| !a.contains_rect(f))
+                {
+                    return Ok(());
+                }
+                let back = match arrow {
+                    Direction::Left => Direction::Right,
+                    Direction::Right => Direction::Left,
+                    Direction::Up => Direction::Down,
+                    Direction::Down => return Ok(()),
+                };
+                command(&mut world, Command::Snap(arrow))?;
+                command(&mut world, Command::Snap(back))?
+            }
+            _ => {
+                // A tiled window brought back opens next to the active one,
+                // not where it was (a design question, docs/invariants.md):
+                // only free windows come back exactly.
+                if !free {
+                    return Ok(());
+                }
+                let index = index_of(&world, focus);
+                play(&mut world, &Step::Request(index, arb::Req::Minimize))
+                    .map_err(TestCaseError::fail)?;
+                // An id, not an index: past the harness's resolving.
+                world.apply(Input::Command(Command::FocusWindow(focus)));
+                // Meanwhile focus went back through the history, which may
+                // show another tiled window than before: only the window
+                // itself is compared.
+                let after = world.targets();
+                let (mut b, f) = before;
+                b.retain(|w, _| *w == focus);
+                let (mut a, g) = arrangement(&after);
+                a.retain(|w, _| *w == focus);
+                prop_assert_eq!((b, f), (a, g));
+                return Ok(());
+            }
+        };
+        prop_assert_eq!(before, arrangement(&after), "toggle {} on {:?}", which, focus);
+    }
+
+    /// I-M3: a workspace switched to another layout and back is arranged
+    /// as before, for the layouts that keep nothing but the order (grid,
+    /// monocle). The others: see the ignored test below.
+    #[test]
+    fn a_layout_switch_and_back_restores_layouts_without_state(
+        mode in mode(),
+        steps in arb::steps(40),
+        to in arb::kind(),
+    ) {
+        layout_round_trip(mode, &steps, to, &[Kind::Grid, Kind::Monocle])?;
+    }
+
+    /// I-M4: a move that is ended early (here: fullscreen on and off)
+    /// leaves the window where it was before the drag.
+    #[test]
+    fn a_cancelled_move_restores_the_window(
+        mode in mode(),
+        steps in arb::steps(40),
+        mut drag in arb::drag(),
+    ) {
+        let Some(mut world) = settled(mode, &steps)? else { return Ok(()) };
+        let Some(id) = world.window(drag.window) else { return Ok(()) };
+        play(&mut world, &Step::Click(drag.window)).map_err(TestCaseError::fail)?;
+        if world.model.focus() != Some(id) {
+            return Ok(());
+        }
+        let window = world.model.window(id).expect("live").clone();
+        if window.maximized || window.snapped.is_some() || window.fullscreen {
+            // Grabbing those takes them out of their state at once.
+            return Ok(());
+        }
+        let before = arrangement(&world.targets());
+        drag.action = metator::model::PointerAction::Move;
+        drag.request = false;
+        drag.end = DragEnd::Open;
+        play(&mut world, &Step::Drag(drag.clone())).map_err(TestCaseError::fail)?;
+        if world.model.grab().is_none_or(|g| g.window != id) {
+            // Another window was on top there.
+            return Ok(());
+        }
+        command(&mut world, Command::ToggleFullscreen)?;
+        let after = arrangement(&command(&mut world, Command::ToggleFullscreen)?);
+        prop_assert_eq!(before, after);
+    }
+
+    /// I-O2: an output that goes and comes back (same connector and
+    /// monitor, also within one update, or the same monitor on another
+    /// connector) gets its
+    /// workspaces back in order, with the free geometry its windows had; a
+    /// different monitor on its connector does not.
+    #[test]
+    fn workspaces_come_back_with_their_output(
+        mode in mode(),
+        steps in arb::steps(40),
+        slot in 0..arb::SLOTS,
+        how in 0..3usize,
+        other_key in 0..arb::KEYS.len(),
+        coalesced in any::<bool>(),
+    ) {
+        let Some(mut world) = settled(mode, &steps)? else { return Ok(()) };
+        let Some(s) = world.slots[slot].clone() else { return Ok(()) };
+        let output = world.model.outputs().iter().find(|o| o.id == s.id).expect("present");
+        // Its own workspaces (not those that came from another output);
+        // windows on all workspaces stay with whichever output shows them
+        // (a design question, docs/invariants.md).
+        let sticky = |w: &WindowId| world.model.window(*w).is_some_and(|w| w.sticky);
+        let gone: Vec<_> = output
+            .workspaces
+            .iter()
+            .filter(|w| !w.is_disposable() && w.origin.is_none())
+            .filter(|w| w.name.is_some() || !w.windows.iter().all(sticky))
+            .map(|w| w.id)
+            .collect();
+        let free: BTreeMap<WindowId, Option<IRect>> = output
+            .workspaces
+            .iter()
+            .filter(|w| w.origin.is_none())
+            .flat_map(|w| w.windows.iter())
+            .filter(|w| !sticky(w))
+            .map(|&w| (w, world.model.window(w).expect("live").free))
+            .collect();
+        let key = arb::KEYS.iter().position(|k| *k == s.key).expect("known key");
+        let identity = s.identity.as_ref().map(|i| arb::IDENTITIES.iter().position(|x| x == i).expect("known"));
+        // Another connector: the monitor must be known, and no other
+        // output may be there already.
+        let (key, identity, back) = match how {
+            0 => (key, identity, true),
+            1 if identity.is_some() && world.slots.iter().flatten().all(|o| o.key != arb::KEYS[other_key]) => {
+                (other_key, identity, true)
+            }
+            // With no other output, the workspaces have nowhere else to go.
+            2 if identity.is_some() && world.model.outputs().len() > 1 => {
+                (key, identity.map(|i| (i + 1) % arb::IDENTITIES.len()), false)
+            }
+            _ => return Ok(()),
+        };
+        // No other output may be that monitor.
+        if world.slots.iter().flatten().any(|o| o.id != s.id && o.identity.is_some() && o.identity.as_ref().map(|i| arb::IDENTITIES.iter().position(|x| x == i)) == Some(identity)) {
+            return Ok(());
+        }
+        if coalesced && back && key == arb::KEYS.iter().position(|k| *k == s.key).expect("known key") {
+            play(&mut world, &Step::Output(Out::Replug(slot))).map_err(TestCaseError::fail)?;
+        } else {
+            play(&mut world, &Step::Output(Out::Remove(slot))).map_err(TestCaseError::fail)?;
+            let geom = arb::GeomSpec { x: s.geometry.x, y: s.geometry.y, w: s.geometry.w, h: s.geometry.h, bar: s.bar };
+            play(&mut world, &Step::Output(Out::Add { slot, geom, key, identity })).map_err(TestCaseError::fail)?;
+        }
+        let id = world.slots[slot].as_ref().expect("added").id;
+        let output = world.model.outputs().iter().find(|o| o.id == id).expect("present");
+        let now: Vec<_> = output.workspaces.iter().filter(|w| !w.is_disposable()).map(|w| w.id).collect();
+        if back {
+            // Named workspaces of other outputs do not move; compare the
+            // ones that left.
+            prop_assert_eq!(&now.iter().filter(|w| gone.contains(w)).copied().collect::<Vec<_>>(), &gone);
+            for (w, free) in &free {
+                prop_assert_eq!(world.model.window(*w).expect("live").free, *free, "{:?}", w);
+            }
+        } else {
+            prop_assert!(now.iter().all(|w| !gone.contains(w)), "{:?} came back to another monitor", now);
+        }
+    }
+
+    /// I-D2: inputs that state a fact (a size, an area, a setting, a
+    /// layout) do nothing more when they come twice.
+    #[test]
+    fn stating_the_same_fact_twice_is_stating_it_once(
+        mode in mode(),
+        steps in arb::steps(40),
+        fact in fact(),
+    ) {
+        let Some(mut once) = settled(mode, &steps)? else { return Ok(()) };
+        let Some(mut twice) = settled(mode, &steps)? else { return Ok(()) };
+        play(&mut once, &fact).map_err(TestCaseError::fail)?;
+        play(&mut twice, &fact).map_err(TestCaseError::fail)?;
+        play(&mut twice, &fact).map_err(TestCaseError::fail)?;
+        prop_assert_eq!(arrangement(&once.targets()), arrangement(&twice.targets()));
+    }
+
+    /// I-L3: what is done on the focused output leaves the windows of the
+    /// other outputs where they are.
+    #[test]
+    fn the_focused_output_keeps_to_itself(
+        mode in mode(),
+        steps in arb::steps(40),
+        local in proptest::collection::vec(local_step(), 1..12),
+    ) {
+        let Some(mut world) = settled(mode, &steps)? else { return Ok(()) };
+        if world.model.outputs().len() < 2 {
+            return Ok(());
+        }
+        world.configure(Cfg::Rules(Vec::new()));
+        let others = |world: &mut World| -> BTreeMap<WindowId, (Option<IRect>, bool)> {
+            let focused = world.model.focused_output();
+            let targets = world.model.windows().filter_map(|w| {
+                let o = world.model.output_of(w.workspace)?.id;
+                (Some(o) != focused).then_some(w.id)
+            }).collect::<BTreeSet<_>>();
+            let t = world.model.targets();
+            t.windows.iter().filter(|(id, _)| targets.contains(id)).map(|(id, t)| (*id, (t.rect, t.visible))).collect()
+        };
+        let focused = world.model.focused_output();
+        let before = others(&mut world);
+        for step in &local {
+            // Closing only windows of the focused output.
+            if let Step::Close(i) = step {
+                let Some(id) = world.window(*i) else { continue };
+                let o = world.model.window(id).and_then(|w| world.model.output_of(w.workspace)).map(|o| o.id);
+                if o != focused {
+                    continue;
+                }
+            }
+            play(&mut world, step).map_err(TestCaseError::fail)?;
+            if world.model.focused_output() != focused {
+                return Ok(());
+            }
+        }
+        let after: BTreeMap<_, _> = others(&mut world).into_iter().filter(|(id, _)| before.contains_key(id)).collect();
+        prop_assert_eq!(before, after);
+    }
+}
+
+proptest! {
+    #![proptest_config(config(48))]
+
+    /// I-M3 for every layout. Known open bug: what only a layout knows (the
+    /// columns and their widths, tabs, a ratio or master count the user
+    /// changed) is lost when the workspace switches layout and back
+    /// (`docs/architecture.md`, Open); per-layout state per workspace is
+    /// being built on the work branch. Run with `--ignored`.
+    #[test]
+    #[ignore = "known: layout state is lost on a switch (a work branch keeps it)"]
+    fn a_layout_switch_and_back_restores_every_layout(
+        mode in mode(),
+        steps in arb::steps(40),
+        to in arb::kind(),
+    ) {
+        layout_round_trip(mode, &steps, to, &Kind::ALL)?;
+    }
+}
+
+/// Switches the command workspace from its layout (one of `from`) to `to`
+/// and back, and compares.
+fn layout_round_trip(mode: Mode, steps: &[Step], to: Kind, from: &[Kind]) -> Result<(), TestCaseError> {
+    let Some(mut world) = settled(mode, steps)? else {
+        return Ok(());
+    };
+    let Some(was) = layout_of_command_workspace(&world).filter(|k| from.contains(k)) else {
+        return Ok(());
+    };
+    if was == to {
+        return Ok(());
+    }
+    let before = arrangement(&world.targets());
+    command(&mut world, Command::SetLayout(to))?;
+    let after = arrangement(&command(&mut world, Command::SetLayout(was))?);
+    prop_assert_eq!(before, after, "{:?} → {:?} → {:?}", was, to, was);
+    Ok(())
+}
+
+fn index_of(world: &World, id: WindowId) -> usize {
+    world.live.iter().position(|&w| w == id).expect("live")
+}
+
+fn layout_of_command_workspace(world: &World) -> Option<Kind> {
+    let model = &world.model;
+    let ws = match model.focus() {
+        Some(f) => model.workspace(model.window(f)?.workspace)?,
+        None => {
+            let f = model.focused_output();
+            model.outputs().iter().find(|o| Some(o.id) == f)?.active_workspace()?
+        }
+    };
+    Kind::from_name(ws.layout().name())
+}
+
+/// Inputs that state a fact.
+fn fact() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        (0..16usize, arb::commit_size()).prop_map(|(i, s)| Step::Commit(i, s)),
+        (0..arb::SLOTS, arb::geom()).prop_map(|(s, g)| Step::Output(Out::Resize(s, g))),
+        (0..arb::SLOTS, -48..48i32).prop_map(|(s, b)| Step::Output(Out::Bar(s, b))),
+        (0..arb::SLOTS, 0..arb::KEYS.len()).prop_map(|(s, k)| Step::Output(Out::Rekey(s, k))),
+        arb::params().prop_map(|p| Step::Config(Cfg::Params(p))),
+        proptest::collection::vec(arb::rule(), 0..3).prop_map(|r| Step::Config(Cfg::Rules(r))),
+        arb::kind().prop_map(|k| Step::Command(Command::SetLayout(k))),
+        (0..16usize).prop_map(Step::Click),
+        (0..16usize).prop_map(|i| Step::Command(Command::FocusWindow(WindowId(i as u64)))),
+        (0..16usize).prop_map(|i| Step::Request(i, arb::Req::Maximize)),
+        (0..16usize).prop_map(|i| Step::Request(i, arb::Req::Minimize)),
+        (0..16usize).prop_map(|i| Step::Request(i, arb::Req::Fullscreen(None))),
+    ]
+}
+
+/// Steps that act on the focused output only.
+fn local_step() -> impl Strategy<Value = Step> {
+    prop_oneof![
+        2 => Just(Step::Open(arb::OpenSpec {
+            parent: None,
+            modal: false,
+            app: None,
+            title: None,
+            min: Default::default(),
+            max: Default::default(),
+            commit: None,
+            bare: false,
+        })),
+        1 => (0..16usize).prop_map(Step::Close),
+        2 => arb::direction().prop_map(|d| Step::Command(Command::Focus(d))),
+        1 => arb::horizontal().prop_map(|h| Step::Command(Command::MoveColumn(h))),
+        1 => Just(Step::Command(Command::ToggleFloating)),
+        1 => Just(Step::Command(Command::ToggleMaximize)),
+        1 => Just(Step::Command(Command::ToggleFullscreen)),
+        2 => arb::message()
+            .prop_map(|m| Step::Command(Command::Layout(m))),
+        1 => arb::kind().prop_map(|k| Step::Command(Command::SetLayout(k))),
+        1 => arb::direction().prop_map(|d| Step::Command(Command::Snap(d))),
+        1 => Just(Step::Command(Command::ToggleOnTop)),
+    ]
+}
+
+/// I-N2: no output, one output of nothing, 500 windows: nothing breaks.
+#[test]
+fn extremes_hold() {
+    for mode in [Mode::Tiling, Mode::Stacking] {
+        for kind in Kind::ALL {
+            let mut world = World::new(Config {
+                mode,
+                ..Config::default()
+            });
+            // Windows before any output.
+            for _ in 0..3 {
+                play(&mut world, &Step::Open(plain())).expect("no output");
+            }
+            play(
+                &mut world,
+                &Step::Output(Out::Add {
+                    slot: 0,
+                    geom: arb::GeomSpec {
+                        x: 0,
+                        y: 0,
+                        w: 0,
+                        h: 0,
+                        bar: 0,
+                    },
+                    key: 0,
+                    identity: None,
+                }),
+            )
+            .expect("an output of nothing");
+            play(&mut world, &Step::Command(Command::SetLayout(kind))).expect("layout");
+            // Checked once they are all there (each check is quadratic).
+            for _ in 0..500 {
+                world.step(&Step::Open(plain()));
+            }
+            for step in [
+                Step::Output(Out::Resize(
+                    0,
+                    arb::GeomSpec {
+                        x: 0,
+                        y: 0,
+                        w: 1920,
+                        h: 1080,
+                        bar: 32,
+                    },
+                )),
+                Step::Command(Command::ToggleMode),
+                Step::Command(Command::Layout(metator::layout::Message::ToggleTabbed)),
+                Step::Command(Command::ToggleMode),
+                Step::Output(Out::Remove(0)),
+            ] {
+                play(&mut world, &step).unwrap_or_else(|e| panic!("{kind:?} {mode:?}: {e}"));
+            }
+            for _ in 0..500 {
+                world.step(&Step::Close(0));
+            }
+            play(&mut world, &Step::Command(Command::FocusWorkspace(1))).expect("closed");
+            assert_eq!(world.model.windows().count(), 3);
+        }
+    }
+}
+
+fn plain() -> arb::OpenSpec {
+    arb::OpenSpec {
+        parent: None,
+        modal: false,
+        app: None,
+        title: None,
+        min: Default::default(),
+        max: Default::default(),
+        commit: None,
+        bare: false,
+    }
+}

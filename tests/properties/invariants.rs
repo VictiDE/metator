@@ -1,0 +1,578 @@
+//! The invariants of `docs/invariants.md`, checked on a model after an
+//! update. Each check returns what it found wrong, in words.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use metator::geom::IRect;
+use metator::model::{Effect, Mode, Model, SeatId, Targets, WindowId, WorkspaceId};
+use metator::stack::interact::MIN_SIZE;
+
+use super::harness::Config;
+
+/// The effects of every update so far, as a state machine: pointer
+/// operations per seat and direct mode per window must open and close in
+/// pairs, and never name a window that is gone (I-E1, I-E2).
+#[derive(Debug, Default)]
+pub struct Protocol {
+    ops: BTreeSet<SeatId>,
+    direct: BTreeSet<WindowId>,
+}
+
+impl Protocol {
+    /// The effects of one update. `gone` are the windows closed in an
+    /// earlier update: no effect may name one. (One closed during this
+    /// update may still be named: the connection drops what it asks for a
+    /// window that is gone.)
+    pub fn update(&mut self, effects: &[Effect], model: &Model, gone: &BTreeSet<WindowId>, out: &mut Vec<String>) {
+        let live: BTreeSet<WindowId> = model.windows().map(|w| w.id).collect();
+        for effect in effects {
+            let named = match *effect {
+                Effect::Close(w) | Effect::BeginDirect(w) | Effect::DirectPosition(w, _) | Effect::EndDirect(w, _) => {
+                    Some(w)
+                }
+                Effect::StartPointerOp(_) | Effect::EndPointerOp(_) => None,
+            };
+            if let Some(w) = named
+                && gone.contains(&w)
+            {
+                out.push(format!("I-E1: {effect:?} names a window closed in an earlier update"));
+            }
+            match *effect {
+                Effect::Close(_) => {}
+                Effect::StartPointerOp(s) => {
+                    if !self.ops.insert(s) {
+                        out.push(format!("I-E2: a second pointer operation on {s:?}"));
+                    }
+                }
+                Effect::EndPointerOp(s) => {
+                    if !self.ops.remove(&s) {
+                        out.push(format!("I-E2: end_pointer_op on {s:?} without an operation"));
+                    }
+                }
+                Effect::BeginDirect(w) => {
+                    if !self.direct.insert(w) {
+                        out.push(format!("I-E2: begin_direct twice for {w:?}"));
+                    }
+                }
+                Effect::DirectPosition(w, p) => {
+                    if !self.direct.contains(&w) {
+                        out.push(format!("I-E2: a direct position for {w:?} outside direct mode"));
+                    }
+                    if !p.x.is_finite() || !p.y.is_finite() {
+                        out.push(format!("I-N1: direct position not finite: {effect:?}"));
+                    }
+                }
+                Effect::EndDirect(w, v) => {
+                    if !self.direct.remove(&w) {
+                        out.push(format!("I-E2: end_direct for {w:?} outside direct mode"));
+                    }
+                    if !v.x.is_finite() || !v.y.is_finite() {
+                        out.push(format!("I-N1: velocity not finite: {effect:?}"));
+                    }
+                }
+            }
+        }
+        // A window that closed took its node, and its direct mode, along.
+        self.direct.retain(|w| live.contains(w));
+        match model.grab() {
+            Some(grab) => {
+                if self.ops != BTreeSet::from([grab.seat]) {
+                    out.push(format!(
+                        "I-E2: a grab on {:?} but the operations started are {:?}",
+                        grab.seat, self.ops
+                    ));
+                }
+                if self.direct.iter().any(|&w| w != grab.window) {
+                    out.push(format!("I-E2: direct mode left on {:?}", self.direct));
+                }
+            }
+            None => {
+                if !self.ops.is_empty() {
+                    out.push(format!("I-E2: no grab but operations still open: {:?}", self.ops));
+                }
+                if !self.direct.is_empty() {
+                    out.push(format!("I-E2: no grab but direct mode still on: {:?}", self.direct));
+                }
+            }
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Protocol::default();
+    }
+}
+
+/// Every window's parent chain, with the windows that are in a loop.
+fn ancestors(model: &Model) -> (BTreeMap<WindowId, Vec<WindowId>>, BTreeSet<WindowId>) {
+    let mut chains = BTreeMap::new();
+    let mut looped = BTreeSet::new();
+    for window in model.windows() {
+        let mut chain = Vec::new();
+        let mut at = window.info.parent;
+        while let Some(p) = at {
+            if p == window.id || chain.contains(&p) {
+                looped.insert(window.id);
+                break;
+            }
+            let Some(pw) = model.window(p) else {
+                break;
+            };
+            chain.push(p);
+            at = pw.info.parent;
+        }
+        chains.insert(window.id, chain);
+    }
+    (chains, looped)
+}
+
+/// Whether a window's workspace is shown on its output and it is not
+/// minimized.
+pub fn is_visible(model: &Model, id: WindowId) -> bool {
+    let Some(window) = model.window(id) else {
+        return false;
+    };
+    !window.minimized
+        && model
+            .output_of(window.workspace)
+            .is_some_and(|o| o.active_workspace().map(|w| w.id) == Some(window.workspace))
+}
+
+/// All checks of one update. `config` is what the harness configured.
+pub fn check(model: &Model, targets: &Targets, config: &Config) -> Vec<String> {
+    let mut out = Vec::new();
+    membership(model, targets, &mut out);
+    if !out.is_empty() {
+        // The rest assumes the structure holds.
+        return out;
+    }
+    layouts(model, &mut out);
+    focus(model, targets, config, &mut out);
+    geometry(model, targets, config, &mut out);
+    stacking(model, targets, &mut out);
+    hit_test(model, targets, &mut out);
+    out
+}
+
+/// I-W1..I-W4: every window on exactly one workspace, every workspace on
+/// one output (or none), the workspace list in shape.
+fn membership(model: &Model, targets: &Targets, out: &mut Vec<String>) {
+    let all: BTreeSet<WindowId> = model.windows().map(|w| w.id).collect();
+    let targeted: BTreeSet<WindowId> = targets.windows.keys().copied().collect();
+    if all != targeted {
+        out.push(format!("I-W1: targets for {targeted:?}, windows {all:?}"));
+    }
+    let stacked: BTreeSet<WindowId> = targets.stack.iter().copied().collect();
+    if stacked != all || targets.stack.len() != all.len() {
+        out.push(format!("I-W1: the stack {:?} is not every window once", targets.stack));
+    }
+    let mut seen_ws = BTreeSet::new();
+    let mut seen_win: BTreeMap<WindowId, WorkspaceId> = BTreeMap::new();
+    let mut outputs = BTreeSet::new();
+    let lists = model
+        .outputs()
+        .iter()
+        .flat_map(|o| o.workspaces.iter())
+        .chain(model.homeless().iter());
+    for ws in lists {
+        if !seen_ws.insert(ws.id) {
+            out.push(format!("I-W2: workspace {:?} is in two places", ws.id));
+        }
+        for &w in &ws.windows {
+            if let Some(other) = seen_win.insert(w, ws.id) {
+                out.push(format!("I-W1: {w:?} is on {other:?} and {:?}", ws.id));
+            }
+            match model.window(w) {
+                None => out.push(format!("I-W1: {:?} lists {w:?}, which is gone", ws.id)),
+                Some(win) if win.workspace != ws.id => out.push(format!(
+                    "I-W1: {w:?} is listed on {:?} but says {:?}",
+                    ws.id, win.workspace
+                )),
+                Some(_) => {}
+            }
+        }
+    }
+    for w in &all {
+        if !seen_win.contains_key(w) {
+            out.push(format!("I-W1: {w:?} is on no workspace"));
+        }
+    }
+    for output in model.outputs() {
+        if !outputs.insert(output.id) {
+            out.push(format!("I-W2: output {:?} twice", output.id));
+        }
+        let n = output.workspaces.len();
+        if n == 0 || output.active >= n {
+            out.push(format!("I-W3: output {:?} shows {} of {n}", output.id, output.active));
+            continue;
+        }
+        if !output.workspaces[n - 1].is_disposable() {
+            out.push(format!(
+                "I-W3: output {:?} has no empty workspace at the end",
+                output.id
+            ));
+        }
+        for (i, ws) in output.workspaces.iter().enumerate() {
+            if ws.is_disposable() && i != n - 1 && i != output.active {
+                out.push(format!(
+                    "I-W3: output {:?} keeps an empty workspace at {i} of {n} (showing {})",
+                    output.id, output.active
+                ));
+            }
+        }
+    }
+}
+
+/// I-L1: a workspace's layout holds exactly its windows that are tiled
+/// (not floating, not minimized), once each.
+fn layouts(model: &Model, out: &mut Vec<String>) {
+    let lists = model
+        .outputs()
+        .iter()
+        .flat_map(|o| o.workspaces.iter())
+        .chain(model.homeless().iter());
+    for ws in lists {
+        let in_layout = ws.layout().windows();
+        let set: BTreeSet<WindowId> = in_layout.iter().copied().collect();
+        if set.len() != in_layout.len() {
+            out.push(format!("I-L1: {:?}'s layout has a window twice: {in_layout:?}", ws.id));
+        }
+        let tiled: BTreeSet<WindowId> = ws
+            .windows
+            .iter()
+            .copied()
+            .filter(|w| model.window(*w).is_some_and(|w| !w.floating && !w.minimized))
+            .collect();
+        if set != tiled {
+            out.push(format!(
+                "I-L1: {:?}'s layout holds {set:?}, its tiled windows are {tiled:?}",
+                ws.id
+            ));
+        }
+        if let Some(active) = ws.layout().active()
+            && !set.contains(&active)
+        {
+            out.push(format!(
+                "I-L1: {:?}'s layout's active window {active:?} is not in it",
+                ws.id
+            ));
+        }
+    }
+}
+
+/// I-F1..I-F4.
+fn focus(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<String>) {
+    let has_outputs = !model.outputs().is_empty();
+    if targets.focus != model.focus() {
+        out.push("I-F1: targets' focus is not the model's".into());
+    }
+    match model.focus() {
+        Some(f) => match model.window(f) {
+            None => out.push(format!("I-F1: focus on {f:?}, which is gone")),
+            Some(window) if has_outputs => {
+                if window.minimized {
+                    out.push(format!("I-F1: focus on minimized {f:?}"));
+                }
+                if !is_visible(model, f) {
+                    out.push(format!("I-F1: focus on {f:?}, whose workspace is not shown"));
+                } else if !targets.windows[&f].visible {
+                    out.push(format!("I-F1: focus on {f:?}, which its layout hides"));
+                }
+                let output = model.output_of(window.workspace).map(|o| o.id);
+                if output.is_some() && output != model.focused_output() {
+                    out.push(format!(
+                        "I-F2: focus on {f:?} of {output:?} but the focused output is {:?}",
+                        model.focused_output()
+                    ));
+                }
+                if !config.quiet
+                    && let Some(dialog) = model.modal_dialog(f).filter(|d| !config.late_modal.contains(d))
+                {
+                    out.push(format!("I-F4: focus on {f:?}, which has modal {dialog:?} open"));
+                }
+            }
+            Some(_) => {}
+        },
+        None if has_outputs => {
+            // Rules may keep (or have kept) a new window from taking focus.
+            let quiet = config.quiet;
+            let output = model
+                .focused_output()
+                .and_then(|f| model.outputs().iter().find(|o| o.id == f))
+                .or(model.outputs().first());
+            if !quiet && let Some(ws) = output.and_then(|o| o.active_workspace()) {
+                let shown: Vec<WindowId> = ws
+                    .windows
+                    .iter()
+                    .copied()
+                    .filter(|w| targets.windows[w].visible)
+                    .collect();
+                if !shown.is_empty() {
+                    out.push(format!(
+                        "I-F1: no focus while {shown:?} are shown on the focused output's workspace"
+                    ));
+                }
+            }
+        }
+        None => {}
+    }
+    let lists = model
+        .outputs()
+        .iter()
+        .flat_map(|o| o.workspaces.iter())
+        .chain(model.homeless().iter());
+    for ws in lists {
+        let mut seen = BTreeSet::new();
+        for w in &ws.history {
+            if !seen.insert(*w) {
+                out.push(format!("I-F3: {w:?} twice in {:?}'s history", ws.id));
+            }
+            if !ws.windows.contains(w) {
+                out.push(format!("I-F3: {:?}'s history has {w:?}, which is not there", ws.id));
+            } else if model.window(*w).is_some_and(|win| win.minimized) {
+                out.push(format!("I-F3: {:?}'s history has minimized {w:?}", ws.id));
+            }
+        }
+        if let Some(f) = ws.focus
+            && !ws.windows.contains(&f)
+        {
+            out.push(format!(
+                "I-F3: {:?} remembers focus on {f:?}, which is not there",
+                ws.id
+            ));
+        }
+    }
+}
+
+fn fits_i32(r: IRect) -> bool {
+    r.x.checked_add(r.w).is_some() && r.y.checked_add(r.h).is_some()
+}
+
+/// I-G1..I-G6.
+fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<String>) {
+    let params = model.params();
+    for (id, target) in &targets.windows {
+        let window = model.window(*id).expect("checked");
+        if let Some(r) = target.rect
+            && (r.w < 0 || r.h < 0 || !fits_i32(r))
+        {
+            out.push(format!("I-N1: {id:?} gets {r:?}"));
+        }
+        if !target.opacity.is_finite() || !(0.0..=1.0).contains(&target.opacity) {
+            out.push(format!("I-N1: {id:?} has opacity {}", target.opacity));
+        }
+        let output = model.output_of(window.workspace);
+        // I-G5: fullscreen covers its whole output.
+        if let Some(o) = output
+            && window.fullscreen
+            && target.rect != Some(o.geometry)
+        {
+            out.push(format!(
+                "I-G5: fullscreen {id:?} at {:?}, its output is {:?}",
+                target.rect, o.geometry
+            ));
+        }
+        if target.visible && window.fullscreen && output.is_some_and(|o| !targets.cover.contains(&o.id)) {
+            out.push(format!("I-G5: fullscreen {id:?} shown but the bar is not hidden"));
+        }
+        // Minimized windows are out of the layout (and keep no slot).
+        if !target.tiled || output.is_none() || window.minimized {
+            continue;
+        }
+        // I-G2: a tiled window has a slot and never draws outside it.
+        let Some(slot) = window.slot else {
+            out.push(format!("I-G2: tiled {id:?} has no slot"));
+            continue;
+        };
+        if let Some(drawn) = model.drawn_rect(*id)
+            && !slot.contains_rect(drawn)
+        {
+            out.push(format!(
+                "I-G2: tiled {id:?} drawn at {drawn:?}, outside its slot {slot:?}"
+            ));
+        }
+        if let (Some(size), Some(clip)) = (window.size, target.clip)
+            && (clip.w > slot.w || clip.h > slot.h || clip.w > size.w || clip.h > size.h)
+        {
+            out.push(format!(
+                "I-G2: {id:?} clipped to {clip:?}, slot {slot:?}, size {size:?}"
+            ));
+        }
+    }
+    // Slots inside the area and not overlapping, on shown workspaces.
+    for output in model.outputs() {
+        let Some(ws) = output.active_workspace() else {
+            continue;
+        };
+        let area = output.area;
+        let columns = ws.layout().name() == "columns";
+        // On outputs of a few pixels tiles collapse; nothing is to be seen.
+        let roomy = f64::from(area.w) > 2.0 * params.outer_gap + params.gap + 64.0
+            && f64::from(area.h) > 2.0 * params.outer_gap + params.gap + 64.0;
+        // A tiled window being moved follows the pointer, over the others.
+        let dragged = model.grab().filter(|g| !g.is_resize()).map(|g| g.window);
+        let tiled: Vec<(WindowId, IRect)> = ws
+            .windows
+            .iter()
+            .copied()
+            .filter(|w| targets.windows[w].tiled && targets.windows[w].visible && Some(*w) != dragged)
+            .filter_map(|w| Some((w, model.window(w)?.slot?)))
+            .collect();
+        for &(w, slot) in &tiled {
+            // A tile thinner than the gap collapses inside its cell, which
+            // may reach into the outer gap (tests/properties/layout.rs).
+            if !roomy || slot.w == 0 || slot.h == 0 {
+                continue;
+            }
+            let window = model.window(w).expect("listed");
+            let inside_y = slot.y >= area.y - 1 && slot.bottom() <= area.bottom() + 1;
+            let inside_x = slot.x >= area.x - 1 && slot.right() <= area.right() + 1;
+            // I-G3: list layouts keep every tile in the area; columns keep
+            // the strip's height and show the active column whole.
+            if !inside_y || (!columns && !inside_x) {
+                out.push(format!("I-G3: {w:?}'s slot {slot:?} leaves the usable area {area:?}"));
+            }
+            if columns && model.focus() == Some(w) && slot.w <= area.w && !inside_x && !window.maximized {
+                out.push(format!(
+                    "I-G3: focused {w:?} at {slot:?} is not shown whole in {area:?}"
+                ));
+            }
+        }
+        // I-G4: tiles do not overlap (list layouts draw maximized windows
+        // over the others on purpose).
+        for (i, &(a, ra)) in tiled.iter().enumerate() {
+            for &(b, rb) in &tiled[i + 1..] {
+                let max = |w: WindowId| model.window(w).is_some_and(|w| w.maximized);
+                if !columns && (max(a) || max(b)) {
+                    continue;
+                }
+                // (Without gaps, edges computed apart may round a pixel
+                // into each other: docs/invariants.md.)
+                let shrunk = |r: IRect| IRect::new(r.x + 1, r.y + 1, (r.w - 2).max(0), (r.h - 2).max(0));
+                let hit = if params.gap < 2.0 {
+                    shrunk(ra).intersects(shrunk(rb))
+                } else {
+                    ra.intersects(rb)
+                };
+                if hit {
+                    out.push(format!(
+                        "I-G4: {a:?} {ra:?} and {b:?} {rb:?} overlap ({})",
+                        ws.layout().name()
+                    ));
+                }
+            }
+        }
+    }
+    // I-G6: a free resize asks for a size within the window's hints (and
+    // at least the minimum), as of the last motion (before any it asks
+    // for the size the window has; hints that change later count from the
+    // next).
+    if let Some(grab) = model.grab()
+        && grab.is_resize()
+        && !grab.tiled
+        && config.moved
+        && (grab.delta.x != 0.0 || grab.delta.y != 0.0)
+        && let Some(window) = model.window(grab.window)
+    {
+        let (min, max) = (window.info.min_size, window.info.max_size);
+        let ok = |v: i32, lo: i32, hi: i32, floor: i32| v >= floor && v >= lo && (hi <= 0 || v <= hi.max(floor));
+        if !ok(grab.size.w, min.w, max.w, MIN_SIZE.w) || !ok(grab.size.h, min.h, max.h, MIN_SIZE.h) {
+            out.push(format!("I-G6: resize asks {:?}, hints {min:?}..{max:?}", grab.size));
+        }
+    }
+    // The grabbed window is one that can be grabbed. (Its workspace may
+    // be hidden meanwhile: switching workspaces does not end a drag.)
+    if let Some(grab) = model.grab() {
+        if model.window(grab.window).is_none_or(|w| w.minimized) {
+            out.push(format!("I-E3: a grab on {:?}, which is minimized", grab.window));
+        }
+        if model.window(grab.window).is_some_and(|w| w.fullscreen) {
+            out.push(format!("I-E3: a grab on fullscreen {:?}", grab.window));
+        }
+    }
+}
+
+/// I-P1: the window found under a point is the topmost window drawn
+/// there: at the centre of every shown window, the window found is shown
+/// and drawn over that point.
+fn hit_test(model: &Model, targets: &Targets, out: &mut Vec<String>) {
+    for (id, target) in &targets.windows {
+        if !target.visible {
+            continue;
+        }
+        let Some(r) = model.drawn_rect(*id).filter(|r| r.w > 0 && r.h > 0) else {
+            continue;
+        };
+        let p = metator::geom::PointF::new(
+            f64::from(r.x) + f64::from(r.w) / 2.0,
+            f64::from(r.y) + f64::from(r.h) / 2.0,
+        );
+        match model.window_at(p) {
+            None => out.push(format!("I-P1: nothing found at {p:?}, the centre of shown {id:?}")),
+            Some(found) => {
+                let drawn = model.drawn_rect(found);
+                if !targets.windows[&found].visible || drawn.is_none_or(|d| !d.contains(p)) {
+                    out.push(format!(
+                        "I-P1: at {p:?} (centre of {id:?} {r:?}) the window found is {found:?}, drawn at {drawn:?}, shown {}",
+                        targets.windows[&found].visible
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// I-S1..I-S4: the stacking order.
+fn stacking(model: &Model, targets: &Targets, out: &mut Vec<String>) {
+    let pos: BTreeMap<WindowId, usize> = targets.stack.iter().enumerate().map(|(i, &w)| (w, i)).collect();
+    let (chains, looped) = ancestors(model);
+    let fullscreen: BTreeSet<WindowId> = model
+        .windows()
+        .filter(|w| w.fullscreen && is_visible(model, w.id))
+        .map(|w| w.id)
+        .collect();
+    let under_fullscreen = |w: WindowId| fullscreen.contains(&w) || chains[&w].iter().any(|a| fullscreen.contains(a));
+    // I-S1: shown fullscreen windows (and their dialogs) above everything.
+    for &f in &fullscreen {
+        for window in model.windows() {
+            let x = window.id;
+            if !under_fullscreen(x) && !looped.contains(&x) && pos[&x] > pos[&f] {
+                out.push(format!("I-S1: {x:?} is above fullscreen {f:?}"));
+            }
+        }
+    }
+    // I-S2: dialogs above their parents.
+    for window in model.windows() {
+        if looped.contains(&window.id) {
+            continue;
+        }
+        if let Some(p) = window.info.parent
+            && model.window(p).is_some()
+            && pos[&window.id] < pos[&p]
+        {
+            out.push(format!("I-S2: dialog {:?} is below its parent {p:?}", window.id));
+        }
+    }
+    // Windows that only the general order places.
+    let plain: Vec<&metator::model::Window> = model
+        .windows()
+        .filter(|w| chains[&w.id].is_empty() && !looped.contains(&w.id) && !under_fullscreen(w.id))
+        .filter(|w| !model.windows().any(|c| c.info.parent == Some(w.id)))
+        .collect();
+    for a in &plain {
+        for b in &plain {
+            // I-S3: on top above the rest.
+            if a.on_top && !b.on_top && pos[&a.id] < pos[&b.id] {
+                out.push(format!("I-S3: {:?} is kept on top but below {:?}", a.id, b.id));
+            }
+            // I-S4: floating above tiled in tiling mode.
+            if model.mode() == Mode::Tiling
+                && a.on_top == b.on_top
+                && a.floating
+                && !b.floating
+                && pos[&a.id] < pos[&b.id]
+            {
+                out.push(format!("I-S4: floating {:?} is below tiled {:?}", a.id, b.id));
+            }
+        }
+    }
+}

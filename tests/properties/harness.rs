@@ -1,0 +1,762 @@
+//! Runs generated steps on a model the way the connection would feed it,
+//! and keeps what a fresh metator would learn from limen (outputs, windows,
+//! the configuration) for a restart.
+
+use std::collections::BTreeMap;
+
+use metator::geom::{IRect, PointF, Size};
+use metator::layout::{Kind, LayoutParams};
+use metator::model::{
+    Command, Effect, FocusPolicy, Input, Mode, Model, NamedWorkspace, OutputId, PointerAction, Request, SeatId,
+    Targets, WindowId, WindowInfo,
+};
+use metator::rules::Rule;
+use metator::stack::snap::SnapSettings;
+
+use super::arb::{
+    self, APPS, At, Att, Cancel, Cfg, DragEnd, DragSpec, GeomSpec, IDENTITIES, InfoSpec, KEYS, Out, Ptr, Req, Step,
+    TITLES,
+};
+use super::invariants::Protocol;
+
+/// What one output slot is now.
+#[derive(Debug, Clone)]
+pub struct Slot {
+    pub id: OutputId,
+    pub key: String,
+    pub identity: Option<String>,
+    pub geometry: IRect,
+    pub bar: i32,
+}
+
+impl Slot {
+    pub fn area(&self) -> IRect {
+        usable(self.geometry, self.bar)
+    }
+}
+
+/// The usable area of a geometry with a bar at the top (positive) or the
+/// bottom (negative).
+pub fn usable(geometry: IRect, bar: i32) -> IRect {
+    let bar_h = bar.unsigned_abs().min(geometry.h.max(0) as u32) as i32;
+    if bar >= 0 {
+        IRect::new(geometry.x, geometry.y + bar_h, geometry.w, geometry.h - bar_h)
+    } else {
+        IRect::new(geometry.x, geometry.y, geometry.w, geometry.h - bar_h)
+    }
+}
+
+/// The configuration as the last reload gave it.
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub mode: Mode,
+    pub params: LayoutParams,
+    pub rules: Vec<Rule>,
+    pub focus: FocusPolicy,
+    pub layouts: (Kind, Vec<Kind>),
+    pub snap: SnapSettings,
+    pub named: Vec<NamedWorkspace>,
+    pub remember: bool,
+    /// Dialogs that became modal after they opened (not configuration,
+    /// but what the checks need to know: their parent may keep focus).
+    pub late_modal: std::collections::BTreeSet<WindowId>,
+    /// A rule kept (or keeps) windows from taking focus when they open.
+    pub quiet: bool,
+    /// The last step moved the pointer during a grab.
+    pub moved: bool,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Config {
+            mode: Mode::Tiling,
+            params: LayoutParams::default(),
+            rules: Vec::new(),
+            focus: FocusPolicy::default(),
+            layouts: (Kind::Columns, Kind::ALL.to_vec()),
+            snap: SnapSettings::default(),
+            named: Vec::new(),
+            remember: true,
+            late_modal: Default::default(),
+            quiet: false,
+            moved: false,
+        }
+    }
+}
+
+impl Config {
+    /// A model as metator starts it with this configuration.
+    pub fn model(&self) -> Model {
+        let mut model = Model::new(self.mode, self.params);
+        model.apply(Input::Rules(self.rules.clone()));
+        model.apply(Input::Focus(self.focus));
+        model.set_layouts(self.layouts.0, &self.layouts.1);
+        model.set_snap(self.snap);
+        model.set_named_workspaces(self.named.clone());
+        model.set_remember(self.remember);
+        model
+    }
+}
+
+/// What a step did that the checks need to know.
+#[derive(Debug, Default, Clone)]
+pub struct Note {
+    /// An output appeared, went, changed or was renamed.
+    pub outputs_changed: bool,
+    /// The step was a restart; the check compares with the old model.
+    pub restarted: bool,
+}
+
+/// The model and what is around it.
+pub struct World {
+    pub model: Model,
+    pub config: Config,
+    pub slots: [Option<Slot>; arb::SLOTS],
+    next_output: u64,
+    next_window: u64,
+    /// Live windows in the order they opened.
+    pub live: Vec<WindowId>,
+    pub info: BTreeMap<WindowId, WindowInfo>,
+    pub sizes: BTreeMap<WindowId, Size>,
+    /// Effects taken since the last check, with the inputs that caused them.
+    pub effects: Vec<Effect>,
+    /// Inputs applied so far, for messages.
+    pub log: Vec<String>,
+    pub restarts: usize,
+    /// The effects of every update so far, checked as they come.
+    pub protocol: Protocol,
+    /// What the protocol check found.
+    pub violations: Vec<String>,
+    /// Every free geometry each window had after a step: what an output
+    /// that comes back may give back exactly.
+    pub seen_free: BTreeMap<WindowId, std::collections::BTreeSet<IRect>>,
+    /// Windows closed in an earlier update, and in this one.
+    closed_earlier: std::collections::BTreeSet<WindowId>,
+    closed_now: Vec<WindowId>,
+}
+
+impl World {
+    pub fn new(config: Config) -> World {
+        World {
+            model: config.model(),
+            config,
+            slots: Default::default(),
+            next_output: 1,
+            next_window: 1,
+            live: Vec::new(),
+            info: BTreeMap::new(),
+            sizes: BTreeMap::new(),
+            effects: Vec::new(),
+            log: Vec::new(),
+            restarts: 0,
+            protocol: Protocol::default(),
+            violations: Vec::new(),
+            seen_free: BTreeMap::new(),
+            closed_earlier: Default::default(),
+            closed_now: Vec::new(),
+        }
+    }
+
+    pub fn apply(&mut self, input: Input) {
+        self.log.push(format!("{input:?}"));
+        if let Input::WindowClosed { id } = input {
+            if self.live.contains(&id) {
+                self.closed_now.push(id);
+            }
+            self.live.retain(|&w| w != id);
+            self.info.remove(&id);
+            self.sizes.remove(&id);
+            for info in self.info.values_mut() {
+                if info.parent == Some(id) {
+                    info.parent = None;
+                }
+            }
+        }
+        if let Input::PointerOpMotion { seat, .. } = input
+            && self.model.grab().is_some_and(|g| g.seat == seat)
+        {
+            self.config.moved = true;
+        }
+        self.model.apply(input);
+        self.effects.extend(self.model.take_effects());
+    }
+
+    pub fn window(&self, index: usize) -> Option<WindowId> {
+        (!self.live.is_empty()).then(|| self.live[index % self.live.len()])
+    }
+
+    fn slot_id(&self, slot: usize) -> OutputId {
+        self.slots[slot % arb::SLOTS].as_ref().map_or(OutputId(999), |s| s.id)
+    }
+
+    /// A point on an output (the slot's, else the first present).
+    pub fn point(&self, at: At) -> Option<PointF> {
+        let slot = self.slots[at.slot % arb::SLOTS]
+            .as_ref()
+            .or_else(|| self.slots.iter().flatten().next())?;
+        let g = slot.geometry;
+        let x = f64::from(g.x) + at.fx * f64::from((g.w - 1).max(0));
+        let y = f64::from(g.y) + at.fy * f64::from((g.h - 1).max(0));
+        Some(PointF::new(x.floor(), y.floor()))
+    }
+
+    /// An update: the targets, and the effects of the update checked.
+    pub fn targets(&mut self) -> Targets {
+        let targets = self.model.targets();
+        self.effects.extend(self.model.take_effects());
+        let effects = std::mem::take(&mut self.effects);
+        self.protocol
+            .update(&effects, &self.model, &self.closed_earlier, &mut self.violations);
+        self.closed_earlier.extend(self.closed_now.drain(..));
+        targets
+    }
+
+    /// Runs one step.
+    pub fn step(&mut self, step: &Step) -> Note {
+        let mut note = Note::default();
+        self.config.moved = false;
+        match step {
+            Step::Open(spec) => {
+                let id = WindowId(self.next_window);
+                self.next_window += 1;
+                let parent = spec.parent.and_then(|p| self.window(p));
+                let info = WindowInfo {
+                    identifier: Some(format!("w{}", id.0)),
+                    app_id: spec.app.map(|a| APPS[a].to_owned()),
+                    title: spec.title.map(|t| TITLES[t].to_owned()),
+                    parent,
+                    modal: spec.modal && parent.is_some(),
+                    min_size: spec.min,
+                    max_size: spec.max,
+                };
+                self.live.push(id);
+                if spec.bare {
+                    self.info.insert(id, WindowInfo::default());
+                    self.apply(Input::WindowAdded { id });
+                } else {
+                    self.info.insert(id, info.clone());
+                    self.apply(Input::WindowOpened { id, info });
+                }
+                if let Some(size) = spec.commit {
+                    self.sizes.insert(id, size);
+                    self.apply(Input::WindowResized { id, size });
+                }
+            }
+            Step::Close(i) => {
+                if let Some(id) = self.window(*i) {
+                    self.apply(Input::WindowClosed { id });
+                }
+            }
+            Step::Commit(i, size) => {
+                if let Some(id) = self.window(*i) {
+                    self.sizes.insert(id, *size);
+                    self.apply(Input::WindowResized { id, size: *size });
+                }
+            }
+            Step::Info(i, spec) => {
+                let Some(id) = self.window(*i) else {
+                    return note;
+                };
+                let mut info = self.info[&id].clone();
+                match spec {
+                    InfoSpec::Title(t) => info.title = t.map(|t| TITLES[t].to_owned()),
+                    InfoSpec::Hints(min, max) => {
+                        info.min_size = *min;
+                        info.max_size = *max;
+                    }
+                    InfoSpec::Parent(p) => {
+                        info.parent = p.and_then(|p| self.window(p)).filter(|&p| p != id);
+                        if info.modal {
+                            self.config.late_modal.insert(id);
+                        }
+                    }
+                    InfoSpec::Modal(m) => {
+                        if *m && !info.modal {
+                            self.config.late_modal.insert(id);
+                        }
+                        info.modal = *m;
+                    }
+                }
+                self.info.insert(id, info.clone());
+                self.apply(Input::WindowInfo { id, info });
+            }
+            Step::Click(i) => {
+                if let Some(id) = self.window(*i) {
+                    self.apply(Input::WindowClicked { id });
+                }
+            }
+            Step::Request(i, req) => {
+                if let Some(id) = self.window(*i) {
+                    let request = match *req {
+                        Req::Move(seat) => Request::Move { seat: SeatId(seat) },
+                        Req::Resize(seat, bits) => Request::Resize {
+                            seat: SeatId(seat),
+                            edges: arb::edges(bits),
+                        },
+                        Req::Maximize => Request::Maximize,
+                        Req::Unmaximize => Request::Unmaximize,
+                        Req::Fullscreen(o) => Request::Fullscreen {
+                            output: o.map(|o| self.slot_id(o)),
+                        },
+                        Req::ExitFullscreen => Request::ExitFullscreen,
+                        Req::Minimize => Request::Minimize,
+                    };
+                    self.apply(Input::Request { id, request });
+                }
+            }
+            Step::Command(command) => {
+                if let Some(command) = self.resolve(*command) {
+                    self.apply(Input::Command(command));
+                }
+            }
+            Step::Pointer(ptr) => self.pointer(*ptr),
+            Step::Drag(spec) => note = self.drag(spec),
+            Step::Output(out) => {
+                note.outputs_changed = true;
+                self.output(*out);
+            }
+            Step::Attention(i, att) => {
+                if let Some(id) = self.window(*i) {
+                    self.apply(match att {
+                        Att::Activation => Input::Activation { id },
+                        Att::Urgent(urgent) => Input::Urgent { id, urgent: *urgent },
+                        Att::Bell => Input::Bell { id },
+                    });
+                }
+            }
+            Step::Config(cfg) => self.configure(cfg.clone()),
+            Step::Restart => {
+                if self.slots.iter().any(Option::is_some) && self.model.grab().is_none() {
+                    self.restart();
+                    note.restarted = true;
+                }
+            }
+        }
+        note
+    }
+
+    /// A command with its indices made ids.
+    pub fn resolve(&self, command: Command) -> Option<Command> {
+        Some(match command {
+            Command::FocusWindow(WindowId(i)) => Command::FocusWindow(self.window(i as usize)?),
+            // Only the overview sends it, for a window of the focused
+            // output's shown workspace.
+            Command::MoveWindowTo {
+                window: WindowId(i),
+                workspace,
+            } => {
+                let output = self
+                    .model
+                    .focused_output()
+                    .and_then(|f| self.model.outputs().iter().find(|o| o.id == f))
+                    .or(self.model.outputs().first())?;
+                let shown = &output.active_workspace()?.windows;
+                if shown.is_empty() {
+                    return None;
+                }
+                Command::MoveWindowTo {
+                    window: shown[i as usize % shown.len()],
+                    workspace,
+                }
+            }
+            Command::FocusWorkspaceOn {
+                output: OutputId(o),
+                workspace,
+            } => Command::FocusWorkspaceOn {
+                output: self.slot_id(o as usize),
+                workspace,
+            },
+            Command::FocusOutputId(OutputId(o)) => Command::FocusOutputId(self.slot_id(o as usize)),
+            other => other,
+        })
+    }
+
+    fn pointer(&mut self, ptr: Ptr) {
+        match ptr {
+            Ptr::Move(at) => {
+                if let Some(at) = self.point(at) {
+                    self.apply(Input::PointerMoved { seat: SeatId(1), at });
+                }
+            }
+            Ptr::Binding(seat, action) => self.apply(Input::PointerBinding {
+                seat: SeatId(seat),
+                action,
+            }),
+            Ptr::BindingReleased(seat) => self.apply(Input::PointerBindingReleased { seat: SeatId(seat) }),
+            Ptr::OpStarted(seat, at) => {
+                if let Some(at) = self.point(at) {
+                    self.apply(Input::PointerOpStarted { seat: SeatId(seat), at });
+                }
+            }
+            Ptr::OpMotion(seat, at) => {
+                if let Some(to) = self.point(at) {
+                    let from = self
+                        .model
+                        .grab()
+                        .filter(|g| g.seat == SeatId(seat))
+                        .map_or(PointF::default(), |g| g.pointer);
+                    self.apply(Input::PointerOpMotion {
+                        seat: SeatId(seat),
+                        delta: PointF::new(to.x - from.x, to.y - from.y),
+                    });
+                }
+            }
+            Ptr::OpReleased(seat, v) => self.apply(Input::PointerOpReleased {
+                seat: SeatId(seat),
+                velocity: PointF::new(v, -v / 2.0),
+            }),
+            Ptr::DirectStarted(i, x, y) => {
+                if let Some(id) = self.window(i) {
+                    self.apply(Input::DirectStarted {
+                        id,
+                        at: PointF::new(x, y),
+                    });
+                }
+            }
+            Ptr::FrameGrab(i, seat, edges) => {
+                if let Some(id) = self.window(i)
+                    && let Some(rect) = self.model.shown_rect(id)
+                {
+                    let from = PointF::new(f64::from(rect.x) + 10.0, f64::from(rect.y) + 5.0);
+                    self.apply(Input::FrameGrab {
+                        id,
+                        seat: SeatId(seat),
+                        from,
+                        edges: edges.map(arb::edges),
+                    });
+                }
+            }
+        }
+    }
+
+    /// A whole drag, as limen reports it: the pointer over the window, the
+    /// press, the operation's start, direct mode, motions, the end.
+    pub fn drag(&mut self, spec: &DragSpec) -> Note {
+        let mut note = Note::default();
+        let Some(id) = self.window(spec.window) else {
+            return note;
+        };
+        // Where it is drawn now.
+        self.targets();
+        // On the part of it that is drawn and on its output: the pointer
+        // never leaves the outputs.
+        let Some(rect) = self.model.drawn_rect(id) else {
+            return note;
+        };
+        let Some(output) = self.model.window(id).and_then(|w| self.model.output_of(w.workspace)) else {
+            return note;
+        };
+        let g = output.geometry;
+        let (x0, y0) = (rect.x.max(g.x), rect.y.max(g.y));
+        let (x1, y1) = (rect.right().min(g.right()), rect.bottom().min(g.bottom()));
+        if x1 <= x0 || y1 <= y0 {
+            return note;
+        }
+        let press = PointF::new(
+            (f64::from(x0) + spec.grab.0 * f64::from(x1 - x0)).floor(),
+            (f64::from(y0) + spec.grab.1 * f64::from(y1 - y0)).floor(),
+        );
+        let seat = SeatId(1);
+        self.apply(Input::PointerMoved { seat, at: press });
+        if spec.request {
+            let request = match spec.action {
+                PointerAction::Move => Request::Move { seat },
+                PointerAction::Resize => Request::Resize {
+                    seat,
+                    edges: metator::stack::interact::Edges::BOTTOM_RIGHT,
+                },
+            };
+            self.apply(Input::Request { id, request });
+        } else {
+            self.apply(Input::PointerBinding {
+                seat,
+                action: spec.action,
+            });
+        }
+        let Some(grab) = self.model.grab().filter(|g| g.seat == seat).cloned() else {
+            return note;
+        };
+        self.apply(Input::PointerOpStarted { seat, at: press });
+        // limen says where the node is when direct mode begins.
+        if self.effects.contains(&Effect::BeginDirect(grab.window)) {
+            let at = PointF::new(grab.start.x.into(), grab.start.y.into());
+            self.apply(Input::DirectStarted { id: grab.window, at });
+        }
+        for at in &spec.path {
+            if let Some(to) = self.point(*at) {
+                self.apply(Input::PointerOpMotion {
+                    seat,
+                    delta: PointF::new(to.x - press.x, to.y - press.y),
+                });
+            }
+            // An update between motions.
+            self.targets();
+        }
+        match spec.end {
+            DragEnd::Release => self.apply(Input::PointerOpReleased {
+                seat,
+                velocity: PointF::new(400.0, 0.0),
+            }),
+            DragEnd::BindingUp => self.apply(Input::PointerBindingReleased { seat }),
+            DragEnd::Open => {}
+            DragEnd::Cancel(cancel) => {
+                match cancel {
+                    Cancel::Mode => self.apply(Input::Command(Command::ToggleMode)),
+                    Cancel::Floating => self.apply(Input::Command(Command::ToggleFloating)),
+                    Cancel::Fullscreen => self.apply(Input::Command(Command::ToggleFullscreen)),
+                    Cancel::Minimize => self.apply(Input::Request {
+                        id: grab.window,
+                        request: Request::Minimize,
+                    }),
+                    Cancel::Close => self.apply(Input::WindowClosed { id: grab.window }),
+                    Cancel::OutputGone => {
+                        let output = self
+                            .model
+                            .window(grab.window)
+                            .and_then(|w| self.model.output_of(w.workspace))
+                            .map(|o| o.id);
+                        if let Some(slot) = self.slots.iter().position(|s| s.as_ref().map(|s| s.id) == output) {
+                            note.outputs_changed = true;
+                            self.output(Out::Remove(slot));
+                        }
+                    }
+                    Cancel::Workspace => self.apply(Input::Command(Command::MoveWindowToWorkspace(
+                        metator::model::Vertical::Down,
+                    ))),
+                }
+                // limen ends the operation when asked; a release may
+                // still come after.
+                self.apply(Input::PointerOpReleased {
+                    seat,
+                    velocity: PointF::default(),
+                });
+            }
+        }
+        note
+    }
+
+    pub fn output(&mut self, out: Out) {
+        match out {
+            Out::Add {
+                slot,
+                geom,
+                key,
+                identity,
+            } => {
+                if self.slots[slot].is_some() {
+                    self.output(Out::Remove(slot));
+                }
+                let id = OutputId(self.next_output);
+                self.next_output += 1;
+                let geometry = geometry(geom);
+                let s = Slot {
+                    id,
+                    key: self.free_key(key, slot),
+                    identity: identity.map(|i| IDENTITIES[i].to_owned()),
+                    geometry,
+                    bar: geom.bar,
+                };
+                // As the connection does: the identity before the output,
+                // then its geometry.
+                self.apply(Input::OutputIdentity {
+                    id,
+                    identity: s.identity.clone(),
+                });
+                self.apply(Input::OutputAdded {
+                    id,
+                    key: s.key.clone(),
+                    area: s.area(),
+                });
+                self.apply(Input::OutputGeometry { id, rect: geometry });
+                self.slots[slot] = Some(s);
+            }
+            Out::Remove(slot) => {
+                if let Some(s) = self.slots[slot].take() {
+                    self.apply(Input::OutputRemoved { id: s.id });
+                }
+            }
+            Out::Replug(slot) => {
+                let Some(old) = self.slots[slot].clone() else {
+                    return;
+                };
+                let id = OutputId(self.next_output);
+                self.next_output += 1;
+                self.apply(Input::OutputIdentity {
+                    id,
+                    identity: old.identity.clone(),
+                });
+                self.apply(Input::OutputAdded {
+                    id,
+                    key: old.key.clone(),
+                    area: old.area(),
+                });
+                self.apply(Input::OutputGeometry { id, rect: old.geometry });
+                self.apply(Input::OutputRemoved { id: old.id });
+                self.slots[slot] = Some(Slot { id, ..old });
+            }
+            Out::Resize(slot, geom) => {
+                let Some(s) = self.slots[slot].as_mut() else {
+                    return;
+                };
+                s.geometry = geometry(geom);
+                s.bar = geom.bar;
+                let (id, rect, area) = (s.id, s.geometry, s.area());
+                self.apply(Input::OutputGeometry { id, rect });
+                self.apply(Input::OutputChanged { id, area });
+            }
+            Out::Bar(slot, bar) => {
+                let Some(s) = self.slots[slot].as_mut() else {
+                    return;
+                };
+                s.bar = bar;
+                let (id, area) = (s.id, s.area());
+                self.apply(Input::OutputChanged { id, area });
+            }
+            Out::Rekey(slot, key) => {
+                let key = self.free_key(key, slot);
+                let Some(s) = self.slots[slot].as_mut() else {
+                    return;
+                };
+                s.key = key;
+                let (id, key) = (s.id, s.key.clone());
+                self.apply(Input::OutputKey { id, key });
+            }
+            Out::Identity(slot, identity) => {
+                let Some(s) = self.slots[slot].as_mut() else {
+                    return;
+                };
+                s.identity = identity.map(|i| IDENTITIES[i].to_owned());
+                let (id, identity) = (s.id, s.identity.clone());
+                self.apply(Input::OutputIdentity { id, identity });
+            }
+        }
+    }
+
+    /// A connector name no other output has (two outputs are never on one
+    /// connector): the one asked for, else the next free one.
+    fn free_key(&self, key: usize, slot: usize) -> String {
+        let taken = |k: &str| {
+            self.slots
+                .iter()
+                .enumerate()
+                .any(|(i, s)| i != slot && s.as_ref().is_some_and(|s| s.key == k))
+        };
+        (0..KEYS.len())
+            .map(|i| KEYS[(key + i) % KEYS.len()])
+            .find(|k| !taken(k))
+            .expect("more names than outputs")
+            .to_owned()
+    }
+
+    pub fn configure(&mut self, cfg: Cfg) {
+        self.log.push(format!("{cfg:?}"));
+        match cfg {
+            Cfg::Params(p) => {
+                self.config.params = p;
+                self.apply(Input::Params(p));
+            }
+            Cfg::Rules(r) => {
+                self.config.quiet |= r.iter().any(|r| r.focus == Some(false));
+                self.config.rules = r.clone();
+                self.apply(Input::Rules(r));
+            }
+            Cfg::Focus(f) => {
+                self.config.focus = f;
+                self.apply(Input::Focus(f));
+            }
+            Cfg::Layouts(d, c) => {
+                self.model.set_layouts(d, &c);
+                self.config.layouts = (d, c);
+            }
+            Cfg::Snap(s) => {
+                self.model.set_snap(s);
+                self.config.snap = s;
+            }
+            Cfg::Named(n) => {
+                self.model.set_named_workspaces(n.clone());
+                self.config.named = n;
+            }
+            Cfg::Remember(r) => {
+                self.model.set_remember(r);
+                self.config.remember = r;
+            }
+        }
+    }
+
+    /// metator starts again: a new model with the configuration, the
+    /// outputs, then every window in stacking order with the tag the old
+    /// one kept with it, its size, whether its node was shown, and the
+    /// focus as limen reports it.
+    pub fn restart(&mut self) {
+        self.restarts += 1;
+        let targets = self.targets();
+        let mut config = self.config.clone();
+        config.mode = self.model.mode();
+        let mut model = config.model();
+        // Outputs in the order the old model has them.
+        for output in self.model.outputs() {
+            let slot = self
+                .slots
+                .iter()
+                .flatten()
+                .find(|s| s.id == output.id)
+                .expect("slot of output");
+            model.apply(Input::OutputIdentity {
+                id: slot.id,
+                identity: slot.identity.clone(),
+            });
+            model.apply(Input::OutputAdded {
+                id: slot.id,
+                key: output.key.clone(),
+                area: output.area,
+            });
+            model.apply(Input::OutputGeometry {
+                id: slot.id,
+                rect: output.geometry,
+            });
+        }
+        for &id in &targets.stack {
+            let window = self.model.window(id).expect("stacked window");
+            // What the tag says (`wire::make_named_tag`).
+            let place = self.model.output_of(window.workspace).map(|o| {
+                let index = o
+                    .workspaces
+                    .iter()
+                    .position(|w| w.id == window.workspace)
+                    .expect("on its output");
+                (o.key.clone(), index)
+            });
+            let name = self
+                .model
+                .output_of(window.workspace)
+                .and_then(|_| self.model.workspace(window.workspace)?.name.clone());
+            let info = self.info[&id].clone();
+            model.apply(Input::WindowOpened { id, info });
+            model.apply(Input::Restore {
+                id,
+                place,
+                name,
+                shown: targets.windows[&id].visible,
+                minimized: window.minimized,
+            });
+            if let Some(&size) = self.sizes.get(&id) {
+                model.apply(Input::WindowResized { id, size });
+            }
+        }
+        if let Some(focus) = self.model.focus() {
+            model.apply(Input::WindowClicked { id: focus });
+        }
+        // A new connection: no operation, no direct mode.
+        model.take_effects();
+        self.effects.clear();
+        self.protocol.reset();
+        self.closed_now.clear();
+        self.log.push("restart".into());
+        self.config = config;
+        self.model = model;
+    }
+}
+
+pub fn geometry(geom: GeomSpec) -> IRect {
+    IRect::new(geom.x, geom.y, geom.w, geom.h)
+}

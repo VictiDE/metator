@@ -1,0 +1,92 @@
+# What the window manager promises
+
+Statements the design implies, each checked by `tests/properties` (the `properties` test target) after every update of random input sequences, or by a metamorphic or differential check. The identifiers are the ones the tests print when a check fails.
+
+## How the checks run
+
+- **The alphabet** (`tests/properties/arb.rs`): windows opening and closing (size hints, fixed sizes, dialogs, modal dialogs, app ids and titles that rules match, windows opened before anything is known of them), what windows commit and say about themselves later (titles, hints, parents, modality), clicks, every request a window makes (move, resize, maximize, fullscreen on an output, minimize), every command a binding or the shell can run (focus, move and swap in four directions, workspaces, outputs, layout switches and messages, tiling and stacking, floating, maximize, fullscreen, minimize, the scratchpad, on top, on all workspaces, keyboard snapping, whole columns), pointer bindings and operations (whole drags that release, end by the binding's button, are cancelled by a mode switch, floating, fullscreen, minimizing, closing, the output going or a workspace move, or are left running), outputs added (with connector names and monitor identities), removed, replugged within one update, resized, given a bar, renamed, recognised; activation, urgency and the bell; configuration reloads (layout parameters, rules, focus policy, the layout cycle, snapping, named workspaces, remembering); and a restart.
+- **The harness** (`harness.rs`) feeds them the way the connection does: an output's identity before the output, its geometry after it, a window's size after the window; motions measured from the press; a new metator learns the outputs, then every window in stacking order with the tag the old one kept (`metator ws=DP-1:2 min name=web`), its size, whether its node was shown, and the focused window.
+- **Every update**: the model's targets are computed, the effects of the update checked as a protocol, then every invariant below; then a second update without input must change nothing.
+- `METATOR_PROPTEST_CASES=N` sets the number of cases (the defaults keep the target under 30 s; 30 000 cases in release take about ten seconds a property on a laptop).
+
+## Structure
+
+- **I-W1** Every window is on exactly one workspace, and says so (`Window::workspace`); every window has a target and is in the stacking order once.
+- **I-W2** Every workspace is in one place: on one output, or without one.
+- **I-W3** An output shows one of its workspaces; the last one is empty and unnamed; an empty unnamed workspace elsewhere is the shown one.
+- **I-L1** A workspace's layout holds exactly its tiled windows (not floating, not minimized), once each, and its active window is one of them.
+
+## Focus
+
+- **I-F1** Focus is on a live window that is shown: on the shown workspace of its output, not minimized, not hidden by its layout. Without focus, nothing is shown on the focused output's workspace (unless a rule kept a window from taking focus).
+- **I-F2** The focused output is the focused window's.
+- **I-F3** A workspace's focus history holds its own windows, once each, none minimized; what it remembers as focused is one of its windows.
+- **I-F4** A window with a modal dialog open is not focused (the dialog is). Not asserted for dialogs that became modal, or got their parent, after they opened, nor while rules keep windows from taking focus.
+
+## Geometry
+
+- **I-G2** A tiled window has a slot and is never drawn outside it (smaller: centred in it; larger: clipped to it).
+- **I-G3** On a shown workspace, tiles of list layouts stay inside the usable area minus the outer gap; columns keep the strip's height and show the focused column whole when it fits. Not on outputs of a few pixels, where tiles collapse.
+- **I-G4** Shown tiles do not overlap (a maximized window in a list layout is laid over the rest on purpose; a window moved with the pointer follows it). Without gaps, edges computed apart may round one pixel into each other.
+- **I-G5** A fullscreen window covers its whole output, and the bar's layer there is hidden while it is shown.
+- **I-G6** A free resize asks for a size within the window's hints and at least 32 × 32 (after a motion; before one it asks for the size the window has).
+- **I-N1** No negative size, nothing that overflows, opacity between 0 and 1, finite direct positions and velocities.
+- **I-N2** No output, an output of no size, 500 windows: nothing panics, every check holds.
+
+## Stacking
+
+- **I-S1** A shown fullscreen window is above every window not its own dialog.
+- **I-S2** A dialog is above its parent.
+- **I-S3** A window kept on top is above the others (fullscreen windows and dialogs aside).
+- **I-S4** In tiling mode, floating windows are above tiled ones.
+- **I-P1** The window found under a point is the topmost window drawn there: at the centre of every shown window, the window found is shown and drawn over that point.
+
+## Effects
+
+- **I-E1** No effect names a window closed in an earlier update.
+- **I-E2** Pointer operations and direct mode open and close in pairs: one operation per seat, `begin_direct` before positions and `end_direct`, nothing left open without a grab.
+- **I-E3** The grabbed window is live, not minimized, not fullscreen.
+
+## Settling and round trips
+
+- **I-D1** A second update without input changes no target and has no effect. (Not on outputs a few pixels wide, where the strip's view may flip between two offsets with nothing on it.)
+- **I-D2** Stating the same fact twice (a size, an area, a connector name, a setting, rules, a layout, a click, a maximize, minimize or fullscreen request) is stating it once.
+- **I-M1** Tiling → stacking → tiling (and the other way) gives every window its place back.
+- **I-M2** Maximize, fullscreen, a keyboard snap and the opposite arrow undo themselves exactly; minimizing and bringing back a free window too.
+- **I-M3** A layout switch and back restores the arrangement of layouts that keep only the order (grid, monocle). For every layout it does not (ignored test, known): see Open.
+- **I-M4** A move ended early leaves the window where it was before the drag.
+- **I-O2** An output that goes and comes back (the same monitor on the same connector, also within one update, or on another connector) gets its own workspaces back in their order, with the free geometry their windows had; another monitor on its connector does not.
+- **I-O3** After an output changes, a free window that was on it, at least partly, still is.
+- **I-L3** What is done on the focused output leaves the windows of the others where they are.
+- **I-R1** A restart puts every window back: per output the same workspaces in the same order with the same windows (named ones by name), the same windows minimized and shown, the same focus.
+- **I-R2** A tag says what was written into it.
+- **I-K1** Configuration reloads as victi-config gives them, at any point, keep every invariant.
+- **I-H1** The events of one update, in any order limen may send them, end in the same targets (the fake compositor, `tests/compositor/takeover.rs`).
+
+## Layouts on their own (`layout.rs`)
+
+- **I-L2** For any operations: one tile per window in layout order, finite and non-negative; hidden and raised windows are the layout's; the active one is not hidden; tiles inside the area minus the outer gap (a tile thinner than the gap collapses inside its cell); list layouts without maximized windows tile the area exactly; shown tiles do not overlap; arranging again from the returned scroll gives the same.
+- **I-L4** Removing the window just inserted gives the arrangement back.
+- **I-L5** Twice the area and twice the gaps give twice every rectangle (without swaps or drops, whose half-pixel thresholds do not scale).
+- **I-L6** A list layout's rectangles depend on the number of windows only, not on which is where or active.
+- **I-L7** The grid equals a plain reference.
+- **I-L8** Converting a layout keeps its windows in order and the active one.
+
+## The shell's socket (`ipc.rs`)
+
+- **I-C1** No request line makes the parser panic; every line gets one JSON answer with `ok`.
+- **I-C2** A request longer than `ipc::MAX_LINE` (64 KiB) is refused and the connection closed; nothing reads it whole.
+- **I-C3** A subscriber that does not read never blocks publishing, and holds at most `ipc::SUBSCRIBER_QUEUE` lines before it is dropped; one that reads gets everything.
+
+## What is not asserted, and why
+
+- **Hints for tiled windows.** A tiled window is proposed its slot whatever its hints say; the documented rule is centring or clipping (I-G2), which is checked instead.
+- **Snapped and maximized free windows** are proposed their zone, whatever their hints say.
+- **Free windows the user left partly off an output** stay so; only output changes are checked to keep windows reachable (I-O3).
+- **Exact geometry after bringing back a minimized tiled window**: it opens next to the active window, not where it was (a design question below).
+- **Focus after a restart when nothing had focus**: limen tells a new metator the focused window, not the focused output, so the first output's window may take focus.
+- **Restarts with rules**: rules apply again to every window a restarted metator takes over; a rule that puts windows on all workspaces gathers them on the shown one (a design question below).
+- **Named workspaces without an output, or away from their output, across a restart**: they are made again where the settings put them (the first output, their own one), so their names are compared only where they are.
+- **Windows on all workspaces after their output goes**: they stay with whichever output shows them (a design question below).
+- **The layout switch for layouts with state** (I-M3 for columns, master-stack, spiral, dwindle): known open bug, the test is `#[ignore]`d until per-layout state per workspace lands.
+- **The pixels**: frames, the overview and the switcher are tested elsewhere (`tests/chrome`, `tests/compositor/frames.rs`, `tests/e2e`).
