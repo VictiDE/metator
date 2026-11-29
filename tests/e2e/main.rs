@@ -175,6 +175,8 @@ impl Session {
         };
         let metator = metator
             .env("WAYLAND_DISPLAY", format!("{SOCKET}-wm"))
+            // As the session launcher sets it.
+            .env("LIMEN_WM_DISPLAY", format!("{SOCKET}-wm"))
             .env("METATOR_LOG", std::env::var("E2E_METATOR_LOG").unwrap_or_else(|_| "debug".into()))
             .env("PLEAMAR_NO_PORTAL", "1")
             .arg("--config-dir")
@@ -451,4 +453,64 @@ fn metator_under_limen() {
     ipc.request("action focus-right");
     let focus = events.until("focus on a", |e| e["event"] == "focus" && e["focus"]["app_id"] == "a");
     assert_eq!(focus["focus"]["output"], ipc.request("state")["state"]["outputs"][0]["name"]);
+}
+
+/// Kills the process whose pid is in a file, when dropped.
+struct KillOnDrop(PathBuf);
+
+impl Drop for KillOnDrop {
+    fn drop(&mut self) {
+        if let Ok(pid) = fs::read_to_string(&self.0) {
+            let _ = Command::new("kill").arg(pid.trim()).status();
+        }
+    }
+}
+
+/// A program started from the shell's socket (as from a binding) is an
+/// ordinary client: it gets limen's client socket, not the window manager's,
+/// and none of metator's variables, and its window opens.
+#[test]
+fn a_spawned_program_is_an_ordinary_client() {
+    let bin = match binaries() {
+        Ok(bin) => bin,
+        Err(why) => {
+            eprintln!("skipping the end-to-end test against limen: {why}");
+            return;
+        }
+    };
+    let mut s = Session::start_with(
+        &bin,
+        Setup {
+            name: "spawn",
+            config: CONFIG,
+            scenes: None,
+            files: &[],
+        },
+    );
+    let env = s.runtime.join("spawned.env");
+    let pid = s.runtime.join("spawned.pid");
+    let _stub = KillOnDrop(pid.clone());
+    let script = format!(
+        "env > '{}'; echo $$ > '{}'; exec '{}' --window spawned=ff00ff",
+        env.display(),
+        pid.display(),
+        s.stub_bin.display()
+    );
+    let quoted = script.replace('\\', "\\\\").replace('"', "\\\"");
+    s.ipc().request(&format!("action spawn sh -c \"{quoted}\""));
+    s.wait_for("the spawned program's window", |st| {
+        window(st, "spawned").is_some_and(|w| w["visible"] == true)
+    });
+
+    let text = fs::read_to_string(&env).expect("the spawned program wrote its environment");
+    let lines: Vec<&str> = text.lines().collect();
+    assert!(lines.contains(&format!("WAYLAND_DISPLAY={SOCKET}").as_str()), "{text}");
+    let runtime = format!("XDG_RUNTIME_DIR={}", s.runtime.display());
+    assert!(lines.contains(&runtime.as_str()), "{text}");
+    for name in ["LIMEN_WM_DISPLAY=", "WAYLAND_SOCKET=", "METATOR_"] {
+        assert!(
+            !lines.iter().any(|l| l.starts_with(name)),
+            "{name} reached the program:\n{text}"
+        );
+    }
 }
