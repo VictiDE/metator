@@ -15,7 +15,8 @@ use std::sync::Arc;
 
 use limen_protocols::window_management::server::{
     limen_decoration_v1, limen_key_binding_v1, limen_layer_v1, limen_node_v1, limen_output_v1,
-    limen_pointer_binding_v1, limen_seat_v1, limen_shell_surface_v1, limen_window_manager_v1, limen_window_v1,
+    limen_pointer_binding_v1, limen_seat_v1, limen_shell_surface_v1, limen_view_v1, limen_window_manager_v1,
+    limen_window_v1,
 };
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use wayland_server::protocol::wl_compositor::{self, WlCompositor};
@@ -48,6 +49,10 @@ pub enum Req {
     DecorationMode(String, u32),
     /// `set_tag`.
     Tag(String, String),
+    /// A view of this window (`get_view`), and its node's box: position,
+    /// then size.
+    View(String),
+    ViewDestroyed(String),
     NodeDestroyed(String),
     WindowDestroyed(String),
     /// keysym, modifiers
@@ -110,6 +115,37 @@ pub struct WindowData {
 /// User data of a node: the window it belongs to.
 pub struct NodeData {
     pub window: String,
+}
+
+/// User data of a view: the window it shows.
+pub struct ViewData {
+    pub window: String,
+}
+
+impl Dispatch<limen_view_v1::LimenViewV1, ViewData> for Fake {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &limen_view_v1::LimenViewV1,
+        request: limen_view_v1::Request,
+        data: &ViewData,
+        _: &DisplayHandle,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        match request {
+            limen_view_v1::Request::Destroy => state.record(Req::ViewDestroyed(data.window.clone())),
+            limen_view_v1::Request::GetNode { id } => {
+                // Its requests are recorded as of a node named so.
+                init.init(
+                    id,
+                    NodeData {
+                        window: format!("view {}", data.window),
+                    },
+                );
+            }
+            _ => {}
+        }
+    }
 }
 
 /// User data of a key binding: its index in [`Fake::bindings`].
@@ -216,6 +252,8 @@ impl Fake {
         if name.starts_with("shell ") {
             return true;
         }
+        // A view's node: its window must be open.
+        let name = name.strip_prefix("view ").unwrap_or(name);
         match self.windows.get(name) {
             Some(w) if !w.closed => true,
             _ => {
@@ -366,6 +404,10 @@ impl Dispatch<LimenWindowV1, WindowData> for Fake {
             }
             // Not update state.
             Request::SetTag { tag } => state.record(Req::Tag(name, tag)),
+            Request::GetView { id } => {
+                init.init(id, ViewData { window: name.clone() });
+                state.record(Req::View(name));
+            }
             request => {
                 if !state.update_state(&format!("window request {request:?}")) || !state.window_open(&name, "request") {
                     return;

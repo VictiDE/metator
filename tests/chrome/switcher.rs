@@ -150,3 +150,24 @@ fn cards_place_and_hit_test() {
     assert_eq!(menu::first_shown(20, 5, 19), 15);
     assert_eq!(menu::first_shown(3, 5, 2), 0);
 }
+
+/// A row's thumbnail goes into the square the scene keeps for the row's
+/// icon, with the window's proportions, centred.
+#[test]
+fn thumbnails_fit_the_icon_square() {
+    use metator::chrome::menu::Card;
+    use metator::chrome::switcher::thumbnail;
+    use metator::geom::{IRect, Size};
+    let card = Card::switcher(11.0);
+    let rect = IRect::new(100, 200, card.width, card.size(3).h);
+    let side = card.row - 20;
+    let wide = thumbnail(&card, rect, 1, Size::new(1600, 900));
+    assert_eq!(wide.w, side);
+    assert!(wide.h < side && wide.h > 0);
+    assert_eq!(wide.x, 100 + card.pad + 8);
+    let square_y = 200 + card.pad + card.row + (card.row - side) / 2;
+    assert_eq!(wide.y, square_y + (side - wide.h) / 2);
+    let tall = thumbnail(&card, rect, 0, Size::new(300, 900));
+    assert_eq!(tall.h, side);
+    assert!(tall.w < side);
+}

@@ -57,6 +57,7 @@ use std::time::{Duration, Instant};
 use limen_protocols::window_management::client::limen_decoration_v1::{LimenDecorationV1, Placement as DecorationPlacement};
 use limen_protocols::window_management::client::limen_node_v1::{LimenNodeV1, Property};
 use limen_protocols::window_management::client::limen_shell_surface_v1::LimenShellSurfaceV1;
+use limen_protocols::window_management::client::limen_view_v1::LimenViewV1;
 use limen_protocols::window_management::client::limen_window_v1::{DecorationHint, DecorationMode};
 use victi_config::{Appearance, ConfigEvent, SharedConfig};
 use wayland_client::globals::GlobalList;
@@ -143,6 +144,14 @@ struct Shell {
     values: BTreeMap<String, Value>,
 }
 
+/// A live thumbnail of a window (`limen_view_v1`) in the switcher's card.
+struct Thumb {
+    view: LimenViewV1,
+    node: LimenNodeV1,
+    /// The box it was last given.
+    placed: Option<IRect>,
+}
+
 /// The window menu, while it is open.
 struct Menu {
     window: WindowId,
@@ -179,6 +188,8 @@ pub struct Chrome {
     switcher: switcher::Switcher,
     switcher_shell: Option<Shell>,
     switcher_focused: bool,
+    /// The thumbnails of the switcher's rows shown, by window.
+    thumbs: BTreeMap<WindowId, Thumb>,
     overview: overview::Overview,
     overview_output: Option<crate::model::OutputId>,
     overview_surfaces: Option<OverviewSurfaces>,
@@ -260,6 +271,7 @@ impl Chrome {
             switcher: switcher::Switcher::default(),
             switcher_shell: None,
             switcher_focused: false,
+            thumbs: BTreeMap::new(),
             overview: overview::Overview::default(),
             overview_output: None,
             overview_surfaces: None,
@@ -1352,14 +1364,68 @@ impl Wm {
                 stage.set(shell.scene, &values);
             }
         }
+        let shell_node = shell.node.clone();
         if !self.chrome.switcher_focused {
             self.chrome.switcher_focused = true;
             let s = shell.shell.clone();
             self.focus_shell(&s);
         }
+        // Live thumbnails where the scene leaves a square for each row's
+        // icon: the window's own content (a view of it), fitted into the
+        // square, above the card.
+        let shown: Vec<(usize, WindowId)> = self
+            .chrome
+            .switcher
+            .entries()
+            .iter()
+            .skip(first)
+            .take(rows)
+            .enumerate()
+            .map(|(i, e)| (i, e.window))
+            .collect();
+        let mut keep = Vec::new();
+        for (i, id) in shown {
+            let Some(window) = self.mirror.windows.get(&id) else {
+                continue;
+            };
+            let Some(content) = window.dimensions.filter(|d| d.w > 0 && d.h > 0) else {
+                continue;
+            };
+            let thumb = switcher::thumbnail(&card, rect, i, content);
+            keep.push(id);
+            let thumb_state = self.chrome.thumbs.entry(id).or_insert_with(|| {
+                let view = window.proxy.get_view(qh, ());
+                let node = view.get_node(qh, ());
+                node.set_motion_instant(Property::all());
+                Thumb {
+                    view,
+                    node,
+                    placed: None,
+                }
+            });
+            if thumb_state.placed != Some(thumb) {
+                thumb_state.node.set_position(thumb.x, thumb.y);
+                thumb_state.node.set_size(thumb.w, thumb.h);
+                let r = switcher::THUMB_RADIUS;
+                thumb_state.node.set_clip(0, 0, thumb.w, thumb.h, r, r, r, r);
+                thumb_state.placed = Some(thumb);
+            }
+            thumb_state.node.place_above(&shell_node);
+        }
+        let gone: Vec<WindowId> = self.chrome.thumbs.keys().filter(|w| !keep.contains(w)).copied().collect();
+        for id in gone {
+            if let Some(t) = self.chrome.thumbs.remove(&id) {
+                t.node.destroy();
+                t.view.destroy();
+            }
+        }
     }
 
     fn destroy_switcher(&mut self) {
+        for (_, t) in std::mem::take(&mut self.chrome.thumbs) {
+            t.node.destroy();
+            t.view.destroy();
+        }
         if let Some(shell) = self.chrome.switcher_shell.take() {
             self.destroy_shell(shell);
         }
@@ -1810,6 +1876,8 @@ impl Wm {
         self.chrome.stage.as_mut()
     }
 }
+
+wayland_client::delegate_noop!(Wm: ignore LimenViewV1);
 
 impl std::fmt::Debug for Chrome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

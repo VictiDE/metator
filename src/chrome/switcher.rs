@@ -9,6 +9,7 @@
 //! open until one of those.
 
 use super::keys::Key;
+use crate::geom::{IRect, Size};
 use crate::model::WindowId;
 
 /// One window in the list.
@@ -195,4 +196,22 @@ pub fn order(history: &[WindowId], windows: &[WindowId]) -> Vec<WindowId> {
     let mut out: Vec<WindowId> = history.iter().rev().filter(|w| windows.contains(w)).copied().collect();
     out.extend(windows.iter().filter(|w| !history.contains(w)));
     out
+}
+
+/// The corner radius of a thumbnail.
+pub const THUMB_RADIUS: f64 = 4.0;
+
+/// Where the live thumbnail of row `row` (among those shown) of a switcher
+/// card at `card_rect` goes, for content of `content` size: inside the
+/// square `wm/switcher/switcher.scn` keeps for the row's icon (a side of
+/// the row's height less 20, `space_2` = 8 in from the card's padding),
+/// keeping the window's proportions, centred in it.
+pub fn thumbnail(card: &super::menu::Card, card_rect: IRect, row: usize, content: Size) -> IRect {
+    let side = (card.row - 20).max(1);
+    let x = card_rect.x + card.pad + 8;
+    let y = card_rect.y + card.pad + row as i32 * card.row + (card.row - side) / 2;
+    let scale = (f64::from(side) / f64::from(content.w.max(1))).min(f64::from(side) / f64::from(content.h.max(1)));
+    let w = ((f64::from(content.w) * scale).round() as i32).max(1);
+    let h = ((f64::from(content.h) * scale).round() as i32).max(1);
+    IRect::new(x + (side - w) / 2, y + (side - h) / 2, w, h)
 }

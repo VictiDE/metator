@@ -299,8 +299,8 @@ fn a_stacked_window_gets_a_title_bar_and_loses_it_maximized() {
 #[test]
 fn minimize_hides_until_the_switcher_brings_it_back() {
     let (mut h, stage) = Harness::with_stage();
-    h.add_window("w1");
-    h.add_window("w2");
+    h.add_window("w1").dimensions(400, 300);
+    h.add_window("w2").dimensions(300, 300);
     let log = h.update();
     let surface = decoration_surface(&log, "w2");
     let scene = stage.scene_on(surface);
@@ -321,6 +321,15 @@ fn minimize_hides_until_the_switcher_brings_it_back() {
         })
         .expect("a shell surface");
     assert!(log.contains(&Req::FocusShell(shell)));
+    // Each row has a live thumbnail of its window (a view, also of the
+    // minimized one), on the card.
+    for name in ["w1", "w2"] {
+        assert!(log.contains(&Req::View(s(name))), "{name} has no thumbnail: {log:#?}");
+        assert!(
+            log.iter().any(|r| matches!(r, Req::Position(n, ..) if *n == format!("view {name}"))),
+            "{log:#?}"
+        );
+    }
     assert_eq!(stage.kinds().last(), Some(&Kind::Switcher));
     let log = stage.log.lock().unwrap();
     assert!(log.values.iter().any(|(_, v)| *v == Value::fact("sw.1.minimized", true)), "w2 listed as minimized");
