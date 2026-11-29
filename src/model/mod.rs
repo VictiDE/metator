@@ -1734,10 +1734,12 @@ impl Model {
             return;
         };
         let ws_id = window.workspace;
+        let mut was_active = None;
         if window.minimized {
             let floating = window.floating;
             self.windows.get_mut(&id).expect("checked").minimized = false;
             if !floating && let Some(ws) = self.workspace_mut(ws_id) {
+                was_active = ws.layout.active();
                 ws.layout.insert(id);
             }
         }
@@ -1750,6 +1752,12 @@ impl Model {
         }
         if self.is_visible(id) {
             self.set_focus(id);
+        } else if let Some(active) = was_active
+            && let Some(ws) = self.workspace_mut(ws_id)
+        {
+            // Not focused (no output shows it): the view stays with the
+            // window it followed.
+            ws.layout.set_active(active);
         }
     }
 

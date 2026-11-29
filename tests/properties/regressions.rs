@@ -278,3 +278,40 @@ fn an_activated_minimized_window_comes_back() {
     assert_eq!(targets.focus, Some(w(1)));
     assert!(targets.windows[&w(1)].visible);
 }
+
+/// focused one.
+#[test]
+fn bringing_back_an_unshown_window_keeps_the_view() {
+    // One column at a time on the screen.
+    let mut model = Model::new(
+        Mode::Tiling,
+        LayoutParams {
+            default_width: 0.9,
+            ..LayoutParams::default()
+        },
+    );
+    open(&mut model, 1);
+    open(&mut model, 2);
+    model.apply(Input::Request {
+        id: w(1),
+        request: Request::Minimize,
+    });
+    command(&mut model, Command::FocusWindow(w(1)));
+    output(&mut model, 1, "DP-1", IRect::new(0, 0, 640, 480));
+    model.targets();
+    let focus = model.focus().unwrap();
+    let slot = model.window(focus).unwrap().slot.unwrap();
+    assert!(slot.x >= 0 && slot.right() <= 640, "focused {focus:?} at {slot:?}");
+}
+
+fn press(model: &mut Model, x: f64, y: f64, action: PointerAction) {
+    model.apply(Input::PointerMoved {
+        seat: SEAT,
+        at: PointF::new(x, y),
+    });
+    model.apply(Input::PointerBinding { seat: SEAT, action });
+    model.apply(Input::PointerOpStarted {
+        seat: SEAT,
+        at: PointF::new(x, y),
+    });
+}
