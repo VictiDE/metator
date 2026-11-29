@@ -32,6 +32,7 @@ pub mod policy;
 pub mod rules;
 pub mod script;
 pub mod stack;
+pub mod stacks;
 pub mod state_file;
 pub mod state_out;
 pub mod transition;
