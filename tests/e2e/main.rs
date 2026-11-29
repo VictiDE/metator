@@ -28,6 +28,7 @@ mod a11y;
 mod frames;
 mod gestures;
 mod maximize;
+mod menu;
 mod outputs;
 mod polish;
 mod script;
