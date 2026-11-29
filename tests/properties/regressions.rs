@@ -258,3 +258,23 @@ fn a_window_on_every_workspace_gets_focus_where_it_is_alone() {
     assert!(targets.windows[&w(1)].visible);
     assert_eq!(targets.focus, Some(w(1)));
 }
+
+/// focusing it hidden.
+#[test]
+fn an_activated_minimized_window_comes_back() {
+    let mut model = model(Mode::Tiling);
+    model.apply(Input::Focus(FocusPolicy {
+        follows_mouse: false,
+        on_activation: Activation::Focus,
+    }));
+    open(&mut model, 1);
+    open(&mut model, 2);
+    model.apply(Input::Request {
+        id: w(1),
+        request: Request::Minimize,
+    });
+    model.apply(Input::Activation { id: w(1) });
+    let targets = model.targets();
+    assert_eq!(targets.focus, Some(w(1)));
+    assert!(targets.windows[&w(1)].visible);
+}

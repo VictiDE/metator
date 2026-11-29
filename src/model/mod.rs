@@ -1304,12 +1304,8 @@ impl Model {
             self.windows.get_mut(&id).expect("checked").urgent = true;
             return;
         }
-        if let Some(Place::Output(o, w)) = self.locate(window.workspace) {
-            self.outputs[o].active = w;
-            self.focused_output = Some(self.outputs[o].id);
-            self.normalize_all();
-        }
-        self.set_focus(id);
+        // Shown wherever it is, back from being minimized too.
+        self.bring(id);
     }
 
     fn pointer_moved(&mut self, at: PointF) {
