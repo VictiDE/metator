@@ -477,3 +477,28 @@ fn unmaximizing_a_column_restores_the_view() {
     command(&mut model, Command::ToggleMaximize);
     assert_eq!(model.targets().windows, before.windows);
 }
+
+/// than its slot shows only the slot).
+#[test]
+fn a_dialog_is_centred_over_its_parent_as_drawn() {
+    let mut model = model(Mode::Tiling);
+    open(&mut model, 1);
+    commit(&mut model, 1, 3000, 2000);
+    model.targets();
+    open_with(
+        &mut model,
+        2,
+        WindowInfo {
+            parent: Some(w(1)),
+            ..WindowInfo::default()
+        },
+    );
+    commit(&mut model, 2, 100, 80);
+    let parent = model.drawn_rect(w(1)).unwrap();
+    let dialog = model.window(w(2)).unwrap().free.unwrap();
+    let (pc, dc) = (parent.centre2(), dialog.centre2());
+    assert!(
+        (pc.0 - dc.0).abs() <= 2 && (pc.1 - dc.1).abs() <= 2,
+        "{parent:?} {dialog:?}"
+    );
+}

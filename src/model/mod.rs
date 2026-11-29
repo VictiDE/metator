@@ -1178,7 +1178,7 @@ impl Model {
             .info
             .parent
             .filter(|&p| self.windows.get(&p).is_some_and(|pw| pw.workspace == window.workspace))
-            .and_then(|p| self.shown_rect(p))
+            .and_then(|p| self.drawn_rect(p))
             .unwrap_or(area);
         let rect = over.centred(size).clamped_into(area);
         if let Some(window) = self.windows.get_mut(&id) {

@@ -153,7 +153,7 @@ impl Model {
             return (Some(rect), false);
         }
         let size = rule.size.or(info.fixed_size()).map(|s| info.clamp(s));
-        let over = parent.and_then(|p| self.shown_rect(p)).unwrap_or(area);
+        let over = parent.and_then(|p| self.drawn_rect(p)).unwrap_or(area);
         match (rule.position, size) {
             (Some(Position::At(at)), size) => {
                 let size = size.unwrap_or_else(|| crate::stack::place::fallback_size(area));
