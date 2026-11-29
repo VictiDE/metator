@@ -6,7 +6,9 @@
 //! metator's own budget (2 s; limen ends the window manager at 10 s).
 //!
 //! `E2E_STALL_ROUNDS` (default 2) repeats the sequence; `E2E_STALL_FOOT`
-//! names a terminal to run `btop` (or `top`) in, as the session did.
+//! names a terminal (foot) to run a busy program in, as the session did
+//! (`btop` there; a shell printing as fast as it can here, which needs no
+//! UTF-8 locale).
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
@@ -113,19 +115,20 @@ fn no_update_stays_open_through_a_real_sessions_sequence() {
         for app in &apps {
             s.stub(app, &["--window", &format!("{app}=c84040")]);
         }
+        // (Columns scrolled off the output are not drawn: mapped is enough.)
         for app in &apps {
             let id = app.clone();
-            s.wait_for(&format!("{app} shown"), move |st| {
-                window(st, &id).is_some_and(|w| w["visible"] == true)
-            });
+            s.wait_for(&format!("{app} mapped"), move |st| window(st, &id).is_some());
         }
         // A terminal with a busy program.
         if let Ok(foot) = std::env::var("E2E_STALL_FOOT") {
-            s.spawn_client(&format!("foot{round}"), &foot, &["-a", &format!("foot{round}"), "btop"]);
+            s.spawn_client(
+                &format!("foot{round}"),
+                &foot,
+                &["-a", &format!("foot{round}"), "sh", "-c", "while :; do date; done"],
+            );
             let id = format!("foot{round}");
-            s.wait_for("the terminal shown", move |st| {
-                window(st, &id).is_some_and(|w| w["visible"] == true)
-            });
+            s.wait_for("the terminal shown", move |st| window(st, &id).is_some());
         }
         // The switcher, there and back.
         s.key(KEY_LEFTALT, true);
