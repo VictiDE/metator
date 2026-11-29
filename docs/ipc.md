@@ -74,7 +74,10 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
     "floating": false,
     "maximized": false,
     "fullscreen": false
-  }
+  },
+  "attention": [
+    {"window": "limen-window-9", "app_id": "org.gnome.Calendar", "title": "Calendar", "output": "DP-1", "workspace": 2}
+  ]
 }
 ```
 
@@ -82,6 +85,7 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
 - `outputs`, in the order they appeared. `name` is the connector name when metator could learn it from the output's `wl_output` (version 4, `name`); until then, and on compositors without it, `wl_output-N` (the global's name). `focused`: new windows open here. Rectangles are `[x, y, width, height]` in global logical pixels; `usable_area` is what is left beside the bar.
 - `workspaces` of an output, top to bottom. Workspaces are dynamic: there is always exactly one empty workspace at the end, and an empty workspace elsewhere goes away once it is left, so `index` changes as workspaces come and go; `id` does not (ids are never reused). `active`: shown on its output (each output shows one). `occupied`: has windows. `urgent`: a window on it asks for attention. `focused`: holds the focused window.
 - `focus`: the focused window, or `null`. `window` is limen's window identifier (`limen_window_v1.identifier`), unique for the compositor's lifetime. `workspace` is the index on its output.
+- `attention`: the windows that ask for attention, until they get focus: urgent ones (limen's `urgent`, an activation the focus policy only marks) and ones that rang the bell while another had focus. Each as the `focus` names a window (no states). Their workspaces are also `urgent`.
 
 ## Events
 
@@ -92,6 +96,8 @@ After `subscribe`: `{"ok":true}`, then `{"event":"state","state":STATE}` with ev
 | `workspaces` | `outputs` (as in the state) | outputs or workspaces changed: one appeared or went, shown, occupied, urgent, focused |
 | `focus` | `focus` (as in the state, or `null`) | another window has focus, or the focused one changed title, app id or state |
 | `mode` | `mode`, `layout` | the mode or the layout changed |
+| `attention` | `attention` (as in the state) | a window began or stopped asking for attention |
+| `bell` | `window` (the identifier, or `null` for a bell of no window) | a client rang the bell (`xdg_system_bell_v1`); one per ring, after the update that reported it, with no state of its own |
 
 A client that reads too slowly does not hold metator up: events queue for it; a client that has gone is dropped at the next event.
 
