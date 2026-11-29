@@ -35,6 +35,7 @@ pub mod stack;
 pub mod state_file;
 pub mod state_out;
 pub mod transition;
+pub mod watchdog;
 pub mod wire;
 
 pub use conn::{Error, Exit, Options, run};
