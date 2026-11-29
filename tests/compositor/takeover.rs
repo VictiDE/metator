@@ -64,3 +64,114 @@ fn a_monitor_replugged_between_two_updates_keeps_its_windows() {
     assert_eq!(position(&log, "w1"), None, "it stays where it is: {log:#?}");
     assert_eq!(h.finish(), Exit::Finished);
 }
+
+/// takes the operation along; the next one starts.
+#[test]
+fn a_seat_removed_during_a_drag_ends_it() {
+    const BTN_LEFT: u32 = 0x110;
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), None);
+    desktop(&mut h);
+    h.add_window("w1");
+    h.update();
+    h.pointer_at(400.0, 400.0);
+    h.press_button(BTN_LEFT, SUPER);
+    let log = h.update();
+    assert!(log.contains(&Req::StartPointerOp), "{log:#?}");
+    h.seat().removed();
+    h.update();
+    h.fake.pointer_op = false;
+    h.add_seat();
+    h.update();
+    h.pointer_at(400.0, 400.0);
+    h.press_button(BTN_LEFT, SUPER);
+    let log = h.update();
+    assert!(log.contains(&Req::StartPointerOp), "a new drag starts: {log:#?}");
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+/// One group of events limen may send between two updates; the groups'
+/// order is free, the events within one keep theirs.
+#[derive(Debug, Clone, Copy)]
+enum Group {
+    Resize,
+    Title,
+    Close,
+    Open,
+    Area,
+    Pointer,
+}
+
+/// Runs the base session, then the groups in the given order, and says
+/// where every window ended up and which had focus.
+fn session(
+    order: &[Group],
+) -> (
+    BTreeMap<String, (i32, i32)>,
+    BTreeMap<String, (i32, i32)>,
+    Option<String>,
+) {
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), None);
+    let output = h.add_output(30, (0, 0, 1920, 1080), (0, 40, 1920, 1040));
+    h.add_seat();
+    for name in ["w1", "w2", "w3"] {
+        h.add_window(name);
+        h.resize(name, 948, 1024);
+    }
+    h.update();
+    for group in order {
+        match group {
+            Group::Resize => h.resize("w1", 500, 400),
+            Group::Title => h.window("w2").title(Some("renamed".into())),
+            Group::Close => h.close("w3"),
+            Group::Open => {
+                h.add_window("w4");
+                h.resize("w4", 948, 1024);
+            }
+            Group::Area => output.usable_area(0, 0, 1920, 1080),
+            Group::Pointer => h.pointer_at(400.0, 400.0),
+        }
+    }
+    h.update();
+    let log = h.fake.log.clone();
+    let mut positions = BTreeMap::new();
+    let mut sizes = BTreeMap::new();
+    let mut focus = None;
+    for r in &log {
+        match r {
+            Req::Position(n, x, y) => {
+                positions.insert(n.clone(), (*x, *y));
+            }
+            Req::Propose(n, w, hh) => {
+                sizes.insert(n.clone(), (*w, *hh));
+            }
+            Req::Focus(n) => focus = Some(n.clone()),
+            Req::ClearFocus => focus = None,
+            _ => {}
+        }
+    }
+    positions.remove("w3");
+    sizes.remove("w3");
+    assert_eq!(h.finish(), Exit::Finished);
+    (positions, sizes, focus)
+}
+
+proptest! {
+    #![proptest_config(proptest::test_runner::Config {
+        cases: std::env::var("METATOR_PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(8),
+        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::Off)),
+        ..proptest::test_runner::Config::default()
+    })]
+
+    /// I-H1: the events of one update, in any order limen may send them,
+    /// end in the same targets.
+    #[test]
+    fn the_order_of_events_within_an_update_does_not_matter(
+        order in Just(vec![Group::Resize, Group::Title, Group::Close, Group::Open, Group::Area, Group::Pointer])
+            .prop_shuffle(),
+    ) {
+        let canonical = session(&[Group::Resize, Group::Title, Group::Close, Group::Open, Group::Area, Group::Pointer]);
+        prop_assert_eq!(session(&order), canonical, "{:?}", order);
+    }
+}

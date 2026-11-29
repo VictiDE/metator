@@ -68,6 +68,11 @@ impl Dispatch<LimenSeatV1, ()> for Wm {
         }
         match event {
             Event::Removed => {
+                // A pointer operation on it ends where it is.
+                wm.pending.push(Pending::Input(Input::PointerOpReleased {
+                    seat: crate::model::SeatId(id.0),
+                    velocity: crate::geom::PointF::default(),
+                }));
                 wm.bindings.remove_seat(id);
                 wm.wire.pointer.remove_seat(id);
                 wm.mirror.remove_seat(id);
