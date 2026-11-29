@@ -170,6 +170,7 @@ fn frames_under_limen() {
         &bin,
         Setup {
             name: "frames",
+            limen_args: &[],
             outputs: None,
             config: "",
             scenes: Some(&scenes),
@@ -414,6 +415,7 @@ fn frames_switcher_and_overview_on_two_outputs() {
         Setup {
             env: &[],
             name: "frames-outputs",
+            limen_args: &[],
             outputs: Some("1280x720,1920x1080@1.5"),
             config: "",
             scenes: Some(&scenes),

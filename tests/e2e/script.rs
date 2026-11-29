@@ -39,6 +39,7 @@ fn a_scripted_layout_and_a_scripted_rule_under_limen() {
         &bin,
         Setup {
             name: "scripts",
+            limen_args: &[],
             outputs: None,
             config: "",
             scenes: Some(&scenes),

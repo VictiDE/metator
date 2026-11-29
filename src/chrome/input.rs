@@ -30,7 +30,7 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1:
 
 use super::keys::{Key, mask};
 use super::overview;
-use super::stage::{Mods, Pointer};
+use super::stage::Pointer;
 use crate::conn::Wm;
 use crate::geom::PointF;
 use crate::model::{SeatId, WindowId};
@@ -73,8 +73,6 @@ pub struct Input {
     /// The serial of the latest button press on metator's surfaces (a
     /// popup's grab names it).
     press_serial: u32,
-    /// Text from keys, once the compositor has sent its keymap.
-    composer: Option<super::text::Composer>,
 }
 
 impl Input {
@@ -109,7 +107,6 @@ impl Input {
             keyboard_on: None,
             mods: 0,
             press_serial: 0,
-            composer: None,
         }
     }
 
@@ -208,15 +205,6 @@ impl Input {
             && s.version() >= 5
         {
             s.release();
-        }
-    }
-
-    fn mods(&self) -> Mods {
-        Mods {
-            ctrl: self.mods & mask::CTRL != 0,
-            alt: self.mods & mask::ALT != 0,
-            shift: self.mods & mask::SHIFT != 0,
-            logo: self.mods & mask::LOGO != 0,
         }
     }
 }
@@ -464,30 +452,34 @@ impl Dispatch<WlKeyboard, ()> for Wm {
                     _ => {}
                 }
             }
+            // scaena makes the keys: keysyms and composed text (dead keys,
+            // Compose) from the compositor's keymap and modifiers.
             wl_keyboard::Event::Keymap { format, fd, size } => {
-                wm.chrome.input.composer = match format {
-                    WEnum::Value(wl_keyboard::KeymapFormat::XkbV1) => super::text::Composer::from_fd(fd, size),
-                    _ => None,
-                };
+                if format == WEnum::Value(wl_keyboard::KeymapFormat::XkbV1)
+                    && let Some(stage) = wm.stage_mut()
+                {
+                    stage.keymap(fd, size);
+                }
+            }
+            wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                if let Some(stage) = wm.stage_mut() {
+                    stage.repeat_info(rate, delay);
+                }
             }
             wl_keyboard::Event::Key { key, state, .. } => {
                 let pressed = state == WEnum::Value(wl_keyboard::KeyState::Pressed);
-                let text = pressed
-                    .then(|| wm.chrome.input.composer.as_ref().and_then(|c| c.text(key)))
-                    .flatten();
+                // Every key goes to the scene with the keyboard (and is
+                // made once: composing has state); metator acts on the
+                // keys it knows by their codes, the same on every layout,
+                // and on the text typed.
+                let to = wm.chrome.input.keyboard_on.and_then(|o| wm.scene_of(o));
+                let typed = match wm.stage_mut() {
+                    Some(stage) => stage.key(to, key, pressed),
+                    None => return,
+                };
                 let k = Key::from_code(key);
-                if k.is_none() && text.is_none() {
-                    return;
-                }
-                let mods = wm.chrome.input.mods();
-                if let Some(k) = k
-                    && let Some((scene, _)) = wm.chrome.input.keyboard_on.and_then(|o| wm.scene_of(o))
-                    && let Some(stage) = wm.stage_mut()
-                {
-                    stage.key(scene, k.keysym(), mods, key, pressed);
-                }
-                if pressed {
-                    wm.key_pressed(k, text);
+                if pressed && (k.is_some() || typed.text.is_some()) {
+                    wm.key_pressed(k, typed.text);
                 }
             }
             wl_keyboard::Event::Modifiers {
@@ -497,8 +489,8 @@ impl Dispatch<WlKeyboard, ()> for Wm {
                 group,
                 ..
             } => {
-                if let Some(c) = wm.chrome.input.composer.as_mut() {
-                    c.modifiers(mods_depressed, mods_latched, mods_locked, group);
+                if let Some(stage) = wm.stage_mut() {
+                    stage.modifiers(mods_depressed, mods_latched, mods_locked, group);
                 }
                 wm.chrome.input.mods = mods_depressed;
                 if wm.chrome.switcher.is_open() {

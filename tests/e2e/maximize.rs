@@ -36,6 +36,7 @@ fn start(name: &str, config: &str) -> Option<Session> {
         &bin,
         Setup {
             name,
+            limen_args: &[],
             outputs: None,
             config,
             scenes: Some(&scenes),

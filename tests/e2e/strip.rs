@@ -64,6 +64,7 @@ fn a_strip_scrolled_past_its_output_is_drawn_on_no_other() {
         &bin,
         Setup {
             name: "strip",
+            limen_args: &[],
             outputs: Some(OUTPUTS),
             config: "",
             scenes: Some(&scenes),

@@ -13,8 +13,9 @@
 //! pointer, and dropped on a workspace of the strip it moves there
 //! ([`Outcome::MoveTo`]; anywhere else it goes back to its cell). A middle
 //! click or Delete closes a window ([`Outcome::Close`]). Typing filters
-//! the windows by title and app id ([`Overview::text`], from xkbcommon's
-//! text for the key); Backspace takes a character back, Escape clears the
+//! the windows by title and app id ([`Overview::text`], the text scaena
+//! made for the key with the compositor's keymap: dead keys and Compose
+//! compose); Backspace takes a character back, Escape clears the
 //! filter before it leaves.
 //!
 //! Everything here is in global logical pixels, outer boxes (frames

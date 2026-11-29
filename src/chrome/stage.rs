@@ -6,7 +6,7 @@
 //! shown on one or more of metator's surfaces ("sheets", in the order they
 //! were given).
 
-use std::os::fd::BorrowedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::time::Duration;
 
 use wayland_client::protocol::wl_surface::WlSurface;
@@ -94,13 +94,25 @@ pub enum Pointer {
     Wheel(f32),
 }
 
-/// Modifiers held with a key.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct Mods {
-    pub ctrl: bool,
-    pub alt: bool,
-    pub shift: bool,
-    pub logo: bool,
+/// What a key did, as the stage made it from the seat's keymap: the text it
+/// typed, composed (a dead key and the letter after it make one letter), if
+/// any.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Typed {
+    /// `None` for a key that types nothing (an arrow, a modifier, a
+    /// release) and for a dead key waiting for the next one.
+    pub text: Option<String>,
+    /// A dead key or a Compose sequence has begun and waits for more keys.
+    pub composing: bool,
+}
+
+/// What a scene's window is to assistive technologies (AT-SPI).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// A window (AT-SPI's `frame`): a window's frame, the overview.
+    Window,
+    /// A dialog (`dialog`): the switcher, the window menu.
+    Dialog,
 }
 
 /// What a scene asks of the window manager.
@@ -180,10 +192,47 @@ pub trait Stage {
 
     fn pointer(&mut self, id: SceneId, sheet: usize, event: Pointer);
 
-    /// A key, by its xkb keysym, with the Linux code it came from.
-    fn key(&mut self, id: SceneId, keysym: u32, mods: Mods, code: u32, pressed: bool);
+    /// The seat's keymap (`wl_keyboard.keymap`, `xkb_v1`): what keys are
+    /// turned into text with.
+    fn keymap(&mut self, fd: OwnedFd, size: u32) {
+        let _ = (fd, size);
+    }
+
+    /// `wl_keyboard.modifiers`, as it came.
+    fn modifiers(&mut self, depressed: u32, latched: u32, locked: u32, group: u32) {
+        let _ = (depressed, latched, locked, group);
+    }
+
+    /// `wl_keyboard.repeat_info`: the scenes repeat a key held on them so.
+    fn repeat_info(&mut self, rate: i32, delay: i32) {
+        let _ = (rate, delay);
+    }
+
+    /// A key of the seat (its Linux code), pressed or released: given to
+    /// the scene and sheet that have the keyboard, if any, and what it typed
+    /// with the keymap and modifiers said (composing dead keys and Compose)
+    /// returned.
+    fn key(&mut self, to: Option<(SceneId, usize)>, code: u32, pressed: bool) -> Typed;
 
     fn keyboard_focus(&mut self, id: SceneId, sheet: usize, focused: bool);
+
+    /// Tells assistive technologies of the scene: a window of metator's on
+    /// AT-SPI, with this name and role, holding the scene's zones; on the
+    /// bus only while one listens.
+    fn expose(&mut self, id: SceneId, name: &str, role: Role) {
+        let _ = (id, name, role);
+    }
+
+    /// A new name for an exposed scene's window ("frame of <new title>").
+    fn set_accessible_name(&mut self, id: SceneId, name: &str) {
+        let _ = (id, name);
+    }
+
+    /// Where an exposed scene's main sheet is on the screen (logical
+    /// pixels), so assistive technologies get screen positions too.
+    fn set_screen_position(&mut self, id: SceneId, at: Option<(i32, i32)>) {
+        let _ = (id, at);
+    }
 
     /// Fires an event of the scene.
     fn emit(&mut self, id: SceneId, event: &str, value: Option<f32>);

@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use limen_protocols::window_management::server::limen_window_v1::DecorationHint;
 use metator::chrome::stage::{
-    BeforeCommit, Committed, Kind, Mods, Pointer, SceneId, Stage, StageEvent, Ticket, Value, View,
+    BeforeCommit, Committed, Kind, Pointer, SceneId, Stage, StageEvent, Ticket, Typed, Value, View,
 };
 use victi_config::MetatorConfig;
 use wayland_client::Proxy;
@@ -206,7 +206,9 @@ impl Stage for TestStage {
     }
 
     fn pointer(&mut self, _: SceneId, _: usize, _: Pointer) {}
-    fn key(&mut self, _: SceneId, _: u32, _: Mods, _: u32, _: bool) {}
+    fn key(&mut self, _: Option<(SceneId, usize)>, _: u32, _: bool) -> Typed {
+        Typed::default()
+    }
     fn keyboard_focus(&mut self, _: SceneId, _: usize, _: bool) {}
     fn emit(&mut self, id: SceneId, event: &str, _: Option<f32>) {
         self.shared.log.lock().unwrap().emitted.push((id, event.to_owned()));

@@ -29,7 +29,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::os::fd::{AsFd, BorrowedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
@@ -38,7 +38,9 @@ use std::time::{Duration, Instant};
 use pleamar::embed::{self, Event, Events, Host, Instance, InstanceId, Options, Scene, Sheet};
 use wayland_client::Connection;
 
-use super::stage::{BeforeCommit, Committed, Kind, Mods, Pointer, SceneId, Stage, StageEvent, Ticket, Value, View};
+use super::stage::{
+    BeforeCommit, Committed, Kind, Pointer, Role, SceneId, Stage, StageEvent, Ticket, Typed, Value, View,
+};
 
 struct Running {
     instance: Instance,
@@ -58,9 +60,20 @@ enum Op {
         ticket: Arc<Pending>,
     },
     Pointer(usize, Pointer),
-    Key(u32, Mods, u32, bool),
+    /// A key made before the scene could take it from its sheet
+    /// (`Sheet::key_event`): handed over as it was made.
+    Key {
+        name: String,
+        text: Option<String>,
+        mods: embed::Mods,
+        code: u32,
+        pressed: bool,
+    },
     Focus(usize, bool),
     Emit(String, Option<f32>),
+    Expose(String, Role),
+    Name(String),
+    Position(Option<(i32, i32)>),
 }
 
 /// One scene: running, or still starting with what waits for it.
@@ -68,6 +81,9 @@ enum Op {
 struct Slot {
     running: Option<Running>,
     queued: Vec<Op>,
+    /// Keys pressed through the queue ([`Op::Key`]): their releases go the
+    /// same way (the sheet only lets go of the keys it was given).
+    keys_queued: Vec<u32>,
 }
 
 /// What the main thread and the scenes' threads share.
@@ -265,21 +281,32 @@ fn apply(r: &Running, op: Op) {
                 Pointer::Wheel(n) => r.instance.wheel(s, n),
             }
         }
-        Op::Key(keysym, mods, code, pressed) => {
-            let mods = embed::Mods {
-                ctrl: mods.ctrl,
-                alt: mods.alt,
-                shift: mods.shift,
-                logo: mods.logo,
-            };
-            r.instance.keysym(keysym, None, mods, code, pressed);
-        }
+        Op::Key {
+            name,
+            text,
+            mods,
+            code,
+            pressed,
+        } => r.instance.key(&name, text.as_deref(), mods, code, pressed),
         Op::Focus(sheet, focused) => {
             if let Some(s) = r.sheets.get(sheet) {
                 r.instance.keyboard_focus(s, focused);
             }
         }
         Op::Emit(event, value) => r.instance.emit(&event, value),
+        Op::Expose(name, role) => r.instance.expose(embed::Accessible {
+            name,
+            role: match role {
+                Role::Window => embed::AccessibleRole::Window,
+                Role::Dialog => embed::AccessibleRole::Dialog,
+            },
+            // Many frames cost nothing while no assistive technology
+            // listens (library.md, "Assistive technologies").
+            lazy: true,
+            secret: Vec::new(),
+        }),
+        Op::Name(name) => r.instance.set_accessible_name(&name),
+        Op::Position(at) => r.instance.set_screen_position(at),
     }
 }
 
@@ -491,8 +518,86 @@ impl Stage for ScaenaStage {
         self.send(id, Op::Pointer(sheet, event));
     }
 
-    fn key(&mut self, id: SceneId, keysym: u32, mods: Mods, code: u32, pressed: bool) {
-        self.send(id, Op::Key(keysym, mods, code, pressed));
+    fn keymap(&mut self, fd: OwnedFd, size: u32) {
+        if let Err(e) = self.host.keymap(fd, size) {
+            tracing::warn!("chrome: {e}; no text from keys");
+        }
+    }
+
+    fn modifiers(&mut self, depressed: u32, latched: u32, locked: u32, group: u32) {
+        self.host.modifiers(depressed, latched, locked, group);
+    }
+
+    fn repeat_info(&mut self, rate: i32, delay: i32) {
+        self.host.repeat_info(rate, delay);
+    }
+
+    /// scaena makes the key with the host's keymap (`Host::keys`): through
+    /// the sheet with the keyboard (`Sheet::key_event`, which gives it to
+    /// the scene), or, for a scene still starting, here, handed over in turn
+    /// with what waits for it. Each key is made once: composing has state.
+    fn key(&mut self, to: Option<(SceneId, usize)>, code: u32, pressed: bool) -> Typed {
+        let state = if pressed {
+            embed::KeyState::Pressed
+        } else {
+            embed::KeyState::Released
+        };
+        let typed = |t: Option<embed::Typed>| {
+            t.map(|t| Typed {
+                text: t.text,
+                composing: t.composing,
+            })
+            .unwrap_or_default()
+        };
+        let mut shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(slot) = to.and_then(|(id, _)| shared.slots.get_mut(&id)) else {
+            drop(shared);
+            return typed(self.host.keys().translate(code, state));
+        };
+        let sheet = to.map_or(0, |(_, sheet)| sheet);
+        let pressed_queued = slot.keys_queued.contains(&code);
+        if let Some(r) = &slot.running
+            && slot.queued.is_empty()
+            && (pressed || !pressed_queued)
+            && let Some(s) = r.sheets.get(sheet)
+        {
+            if pressed {
+                slot.keys_queued.retain(|c| *c != code);
+            }
+            return typed(s.key_event(code, state));
+        }
+        let made = self.host.keys().translate(code, state);
+        if let Some(t) = &made {
+            if pressed {
+                slot.keys_queued.push(code);
+            } else {
+                slot.keys_queued.retain(|c| *c != code);
+            }
+            let op = Op::Key {
+                name: t.name.clone(),
+                text: t.text.clone(),
+                mods: t.mods,
+                code,
+                pressed,
+            };
+            match &slot.running {
+                Some(r) if slot.queued.is_empty() => apply(r, op),
+                _ => slot.queued.push(op),
+            }
+        }
+        typed(made)
+    }
+
+    fn expose(&mut self, id: SceneId, name: &str, role: Role) {
+        self.send(id, Op::Expose(name.to_owned(), role));
+    }
+
+    fn set_accessible_name(&mut self, id: SceneId, name: &str) {
+        self.send(id, Op::Name(name.to_owned()));
+    }
+
+    fn set_screen_position(&mut self, id: SceneId, at: Option<(i32, i32)>) {
+        self.send(id, Op::Position(at));
     }
 
     fn keyboard_focus(&mut self, id: SceneId, sheet: usize, focused: bool) {

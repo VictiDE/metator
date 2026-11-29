@@ -72,6 +72,7 @@ fn every_layout_with_one_three_and_six_windows() {
         &bin,
         Setup {
             name: "layouts",
+            limen_args: &[],
             outputs: None,
             config: "",
             scenes: Some(&scenes),
@@ -168,6 +169,7 @@ fn a_tabbed_column_under_limen() {
         &bin,
         Setup {
             name: "tabbed",
+            limen_args: &[],
             outputs: None,
             config: "",
             scenes: Some(&scenes),
@@ -217,6 +219,7 @@ fn snapping_under_limen() {
         &bin,
         Setup {
             name: "snapping",
+            limen_args: &[],
             outputs: None,
             config: "mode = \"stacking\"\n",
             scenes: Some(&scenes),
@@ -317,6 +320,7 @@ fn the_overview_drags_filters_and_closes() {
         &bin,
         Setup {
             name: "overview",
+            limen_args: &[],
             outputs: None,
             // A named workspace: its pill shows the name, not "1".
             config: "[[workspaces]]\nname = \"web\"\n",
@@ -439,6 +443,7 @@ fn the_wm_scenes_follow_the_appearance() {
             &bin,
             Setup {
                 name,
+                limen_args: &[],
                 outputs: None,
                 config: "[[workspaces]]\nname = \"web\"\n",
                 scenes: Some(&scenes),
