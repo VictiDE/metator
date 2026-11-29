@@ -200,9 +200,13 @@ pub enum Input {
     /// of the output with key `output`, as metator kept it with the window
     /// (`limen_window_v1.set_tag`); minimized. Applied right after the
     /// window opened. Without a place (no tag), only `minimized` counts.
+    /// A window that was on a named workspace goes back to the workspace of
+    /// that name on the output (the index may have changed with the
+    /// settings or the order outputs came in).
     Restore {
         id: WindowId,
         place: Option<(String, usize)>,
+        name: Option<String>,
         shown: bool,
         minimized: bool,
     },
@@ -404,6 +408,8 @@ pub struct Model {
     /// Workspaces made again for windows a previous window manager left
     /// ([`Input::Restore`]): by output key and the index they had there.
     restored: BTreeMap<(String, usize), WorkspaceId>,
+    /// Of those, the ones a shown window was restored to.
+    restored_shown: BTreeSet<WorkspaceId>,
     /// Outputs' identities ([`Input::OutputIdentity`]).
     identities: BTreeMap<OutputId, String>,
     /// The layout new workspaces get.
@@ -441,6 +447,7 @@ impl Model {
             grab: None,
             saved_free: BTreeMap::new(),
             restored: BTreeMap::new(),
+            restored_shown: BTreeSet::new(),
             identities: BTreeMap::new(),
             default_layout: Kind::Columns,
             layout_cycle: Kind::ALL.to_vec(),
@@ -589,9 +596,10 @@ impl Model {
             Input::Restore {
                 id,
                 place,
+                name,
                 shown,
                 minimized,
-            } => self.restore(id, place, shown, minimized),
+            } => self.restore(id, place, name.as_deref(), shown, minimized),
             Input::Activation { id } => self.activation(id),
             Input::Urgent { id, urgent } => {
                 let focused = self.focus == Some(id);
@@ -2003,7 +2011,14 @@ impl Model {
     /// again if it was. A window that comes without a place but was hidden
     /// is minimized, so it stays off the shown workspace and the switcher
     /// and the overview bring it back.
-    fn restore(&mut self, id: WindowId, place: Option<(String, usize)>, shown: bool, minimized: bool) {
+    fn restore(
+        &mut self,
+        id: WindowId,
+        place: Option<(String, usize)>,
+        name: Option<&str>,
+        shown: bool,
+        minimized: bool,
+    ) {
         if !self.windows.contains_key(&id) {
             return;
         }
@@ -2016,33 +2031,90 @@ impl Model {
                 _ => {
                     let output = &self.outputs[o];
                     let active = output.workspaces[output.active].id;
-                    let active_taken = self.restored.iter().any(|(k, w)| *w == active && k.0 == key);
-                    let ws = if shown && !minimized && !active_taken {
+                    let taken = |id: WorkspaceId| self.restored.iter().any(|(k, w)| *w == id && k.0 == key);
+                    // A named workspace is the one of that name, wherever
+                    // the settings put it now.
+                    let named = name.and_then(|n| {
+                        output
+                            .workspaces
+                            .iter()
+                            .find(|w| w.name.as_deref() == Some(n) && !taken(w.id))
+                            .map(|w| w.id)
+                    });
+                    let active_named = output.workspaces[output.active].name.is_some();
+                    let ws = if let Some(named) = named {
+                        named
+                    } else if shown && !minimized && !taken(active) && !active_named {
                         active
                     } else {
                         // Before the first workspace made again for a
-                        // greater index, else before the empty one at the
-                        // end.
+                        // greater index, else before the shown one while
+                        // nothing is known of it (it is empty, and the
+                        // windows shown there come later), else before the
+                        // empty one at the end.
                         let made = self.new_workspace();
                         let ws = made.id;
                         let restored = &self.restored;
                         let output = &mut self.outputs[o];
                         let last = output.workspaces.len().saturating_sub(1);
+                        let shown = &output.workspaces[output.active];
+                        let unknown = (shown.is_empty() || shown.windows == [id])
+                            && shown.name.is_none()
+                            && !restored.values().any(|r| *r == shown.id);
                         let at = output.workspaces[..last]
                             .iter()
                             .position(|w| restored.iter().any(|((k, i), r)| *r == w.id && *k == key && *i > index))
-                            .unwrap_or(last);
+                            .unwrap_or(if unknown { output.active } else { last });
                         let active_id = output.workspaces[output.active].id;
                         output.workspaces.insert(at, made);
                         output.active = output.workspaces.iter().position(|w| w.id == active_id).unwrap_or(0);
                         ws
                     };
-                    self.restored.insert((key, index), ws);
+                    self.restored.insert((key.clone(), index), ws);
                     ws
                 }
             };
+            // A shown window's workspace is the shown one, also when a
+            // hidden window (minimized, or behind it in its layout) came
+            // first and made it again.
+            if shown
+                && !minimized
+                && let Some(Place::Output(o, w)) = self.locate(to)
+                && self.outputs[o].active != w
+                && self.outputs[o]
+                    .active_workspace()
+                    .is_some_and(|a| !self.restored_shown.contains(&a.id))
+            {
+                self.outputs[o].active = w;
+                self.normalize_all();
+            }
+            // A window that was not shown (and not minimized, which hides it
+            // anywhere) was not on the shown workspace: a fresh output that
+            // shows the one it belongs to (a named one, first) shows the
+            // empty one at the end until a shown window says which.
+            if shown && !minimized {
+                self.restored_shown.insert(to);
+            }
+            if !shown
+                && !minimized
+                && !self.restored_shown.contains(&to)
+                && let Some(Place::Output(o, w)) = self.locate(to)
+                && self.outputs[o].active == w
+            {
+                self.outputs[o].active = self.outputs[o].workspaces.len() - 1;
+            }
+            self.order_restored(o, &key);
             if self.windows[&id].workspace != to {
                 self.move_window(id, to, None, false);
+                // It joined the layout as its active window; the focused
+                // one stays that (the view follows it).
+                if let Some(f) = self
+                    .focus
+                    .filter(|f| self.windows.get(f).is_some_and(|w| w.workspace == to))
+                    && let Some(ws) = self.workspace_mut(to)
+                {
+                    ws.layout.set_active(f);
+                }
             }
         }
         // Hidden with a place: its workspace was not shown. Hidden without
@@ -2050,6 +2122,44 @@ impl Model {
         if minimized || (!placed && !shown) {
             self.minimize(id);
         }
+        // Windows took focus as they opened on the shown workspace, which
+        // may not be shown now: what is shown has it (until limen says
+        // which window had it, `focused_window`).
+        if self.focus.is_none_or(|f| !self.is_visible(f)) {
+            self.focus = None;
+            self.focus_workspace_of_output(self.focused_output);
+        } else if self.focus == Some(id) {
+            // Shown, maybe on another output: that one is focused.
+            self.set_focus(id);
+        }
+    }
+
+    /// Keeps the workspaces made again on an output in the order of the
+    /// indices they had there, whichever window came first (the shown
+    /// workspace is taken as it is, wherever it lies).
+    fn order_restored(&mut self, o: usize, key: &str) {
+        let restored = &self.restored;
+        let index = |id: WorkspaceId| {
+            restored
+                .iter()
+                .find(|((k, _), w)| k == key && **w == id)
+                .map(|((_, i), _)| *i)
+        };
+        let output = &mut self.outputs[o];
+        let active = output.workspaces.get(output.active).map(|w| w.id);
+        let all = std::mem::take(&mut output.workspaces);
+        let places: Vec<Option<usize>> = all.iter().map(|w| index(w.id)).collect();
+        let (mut made, mut others): (Vec<Workspace>, Vec<Workspace>) =
+            all.into_iter().partition(|w| index(w.id).is_some());
+        made.sort_by_key(|w| index(w.id));
+        let (mut made, mut others) = (made.drain(..), others.drain(..));
+        output.workspaces = places
+            .iter()
+            .filter_map(|p| if p.is_some() { made.next() } else { others.next() })
+            .collect();
+        output.active = active
+            .and_then(|id| output.workspaces.iter().position(|w| w.id == id))
+            .unwrap_or(0);
     }
 
     // Helpers ----------------------------------------------------------------

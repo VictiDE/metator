@@ -121,3 +121,104 @@ fn a_monitor_replugged_within_one_update_keeps_its_workspaces() {
     let dp1 = model.outputs().iter().position(|o| o.id == OutputId(3)).unwrap();
     assert_eq!(shown_workspace(&model, dp1), [w(1)]);
 }
+
+/// back empty.
+#[test]
+fn a_restart_shows_the_workspace_that_was_shown() {
+    let mut model = model(Mode::Tiling);
+    restore(&mut model, 1, 0, false, true, None);
+    restore(&mut model, 2, 0, true, false, None);
+    model.targets();
+    assert_eq!(shown_workspace(&model, 0), [w(1), w(2)]);
+    assert!(model.is_shown(w(2)));
+    assert_eq!(model.focus(), Some(w(2)));
+}
+
+/// What a restarted metator gets for a window: opened, then put back.
+fn restore(model: &mut Model, n: u64, index: usize, shown: bool, minimized: bool, name: Option<&str>) {
+    open(model, n);
+    model.apply(Input::Restore {
+        id: w(n),
+        place: Some(("DP-1".into(), index)),
+        name: name.map(String::from),
+        shown,
+        minimized,
+    });
+}
+
+/// windows limen announces first.
+#[test]
+fn a_restart_keeps_the_order_of_workspaces() {
+    let mut model = model(Mode::Tiling);
+    restore(&mut model, 1, 0, false, false, None);
+    restore(&mut model, 2, 1, true, false, None);
+    model.targets();
+    let order: Vec<Vec<WindowId>> = model.outputs()[0]
+        .workspaces
+        .iter()
+        .filter(|w| !w.is_empty())
+        .map(|w| w.windows.clone())
+        .collect();
+    assert_eq!(order, [vec![w(1)], vec![w(2)]]);
+}
+
+/// workspace does not keep it.
+#[test]
+fn a_restart_leaves_no_focus_on_a_hidden_window() {
+    let mut model = model(Mode::Tiling);
+    restore(&mut model, 1, 0, false, false, None);
+    model.targets();
+    assert_eq!(model.focus(), None);
+    // The shown (empty) workspace stays after it, as before.
+    assert_eq!(model.outputs()[0].active, 1);
+}
+
+/// also when it was not shown.
+#[test]
+fn a_restart_puts_windows_back_on_named_workspaces() {
+    let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+    model.set_named_workspaces(vec![NamedWorkspace {
+        name: "web".into(),
+        output: None,
+        layout: None,
+    }]);
+    output(&mut model, 1, "DP-1", IRect::new(0, 0, 640, 480));
+    restore(&mut model, 1, 0, false, false, Some("web"));
+    restore(&mut model, 2, 1, true, false, None);
+    model.targets();
+    let ws = &model.outputs()[0].workspaces;
+    assert_eq!(ws[0].name.as_deref(), Some("web"));
+    assert_eq!(ws[0].windows, [w(1)]);
+    assert_eq!(shown_workspace(&model, 0), [w(2)]);
+}
+
+/// the focused one.
+#[test]
+fn a_restored_window_leaves_the_view_on_the_focused_one() {
+    let mut model = model(Mode::Tiling);
+    // One column at a time on the screen.
+    model.apply(Input::Params(LayoutParams {
+        default_width: 0.9,
+        ..LayoutParams::default()
+    }));
+    restore(&mut model, 1, 0, true, false, None);
+    restore(&mut model, 2, 0, true, false, None);
+    restore(&mut model, 3, 0, true, false, None);
+    model.apply(Input::WindowClicked { id: w(1) });
+    model.targets();
+    // Restored later on the same workspace: w4 opens elsewhere first.
+    command(&mut model, Command::FocusWorkspace(2));
+    open(&mut model, 4);
+    command(&mut model, Command::FocusWorkspace(1));
+    model.apply(Input::Restore {
+        id: w(4),
+        place: Some(("DP-1".into(), 0)),
+        name: None,
+        shown: true,
+        minimized: false,
+    });
+    model.targets();
+    let focus = model.focus().unwrap();
+    let slot = model.window(focus).unwrap().slot.unwrap();
+    assert!(slot.x >= 0 && slot.right() <= 640, "focused {focus:?} at {slot:?}");
+}

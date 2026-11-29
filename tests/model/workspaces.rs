@@ -307,6 +307,7 @@ fn a_restart_puts_windows_back_on_their_workspaces() {
         model.apply(Input::Restore {
             id: w(n),
             place: place.map(|i| ("DP-1".to_owned(), i)),
+            name: None,
             shown,
             minimized,
         });

@@ -156,6 +156,22 @@ pub fn make_tag(output: &str, workspace: usize, minimized: bool) -> String {
     format!("metator ws={output}:{workspace}{min}")
 }
 
+/// [`make_tag`] for a window on a named workspace: the name goes last, to
+/// the end of the tag (it may have spaces), `metator ws=DP-1:0 name=web`.
+pub fn make_named_tag(output: &str, workspace: usize, minimized: bool, name: Option<&str>) -> String {
+    let tag = make_tag(output, workspace, minimized);
+    match name {
+        Some(name) => format!("{tag} name={name}"),
+        None => tag,
+    }
+}
+
+/// The workspace's name in a tag of [`make_named_tag`].
+pub fn tag_name(tag: &str) -> Option<String> {
+    parse_tag(tag)?;
+    tag.split_once(" name=").map(|(_, name)| name.to_owned())
+}
+
 /// What [`make_tag`] wrote; `None` for a tag that is not metator's.
 pub fn parse_tag(tag: &str) -> Option<(String, usize, bool)> {
     let mut words = tag.split_whitespace();
@@ -164,6 +180,10 @@ pub fn parse_tag(tag: &str) -> Option<(String, usize, bool)> {
     }
     let (mut place, mut minimized) = (None, false);
     for word in words {
+        if word.starts_with("name=") {
+            // The rest is the name.
+            break;
+        }
         if let Some(ws) = word.strip_prefix("ws=") {
             let (output, index) = ws.rsplit_once(':')?;
             place = Some((output.to_owned(), index.parse().ok()?));
@@ -320,6 +340,7 @@ impl Wm {
                     self.wire.fed_info.insert(id, info.clone());
                     // There before metator: back where the previous one had it.
                     let place = window.tag.as_deref().and_then(parse_tag);
+                    let name = window.tag.as_deref().and_then(tag_name);
                     let shown = window.current.is_none_or(|c| c.shown);
                     if window.current.is_some() || place.is_some() {
                         let (place, minimized) = match place {
@@ -329,6 +350,7 @@ impl Wm {
                         self.wire.after.push(Input::Restore {
                             id,
                             place,
+                            name,
                             shown,
                             minimized,
                         });
@@ -409,7 +431,8 @@ impl Wm {
             let Some(index) = output.workspaces.iter().position(|ws| ws.id == w.workspace) else {
                 continue;
             };
-            let tag = make_tag(&output.key, index, w.minimized);
+            let name = output.workspaces[index].name.as_deref();
+            let tag = make_named_tag(&output.key, index, w.minimized, name);
             if window.sent_tag.as_ref() != Some(&tag) {
                 window.proxy.set_tag(tag.clone());
                 window.sent_tag = Some(tag);
