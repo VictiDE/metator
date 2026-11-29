@@ -409,7 +409,7 @@ impl Chrome {
             input,
             watchers: Some(options.appearance_events),
             sizes,
-            finder: icons::Finder::new(icons::DataDirs::from_env()),
+            finder: icons::Finder::new(),
             icon_files: BTreeMap::new(),
             clips: BTreeMap::new(),
             retired: Vec::new(),
@@ -1043,17 +1043,13 @@ impl Wm {
                 return (format!("{}?{serial}", path.display()), letter);
             }
         }
-        // A name (the window's own, or its desktop entry's) only if an icon
-        // theme has it: else the letter.
-        if let Some(name) = w.icon.clone().filter(|n| self.chrome.finder.exists(n)) {
-            return (name, letter);
+        // The file of the window's own icon name, else of its desktop entry's
+        // icon (scaena's lookup): else the letter.
+        let named = w.icon.clone();
+        if let Some(file) = named.and_then(|n| self.chrome.finder.icon(&n)) {
+            return (file, letter);
         }
-        let icon = self
-            .chrome
-            .finder
-            .for_app(&app)
-            .filter(|i| self.chrome.finder.exists(i))
-            .unwrap_or_default();
+        let icon = self.chrome.finder.for_app(&app).unwrap_or_default();
         (icon, letter)
     }
 

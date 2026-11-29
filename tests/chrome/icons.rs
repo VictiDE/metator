@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use metator::chrome::icons::{DataDirs, Finder, IconImage, best, from_argb8888, letter, write_png};
+use metator::chrome::icons::{Finder, IconImage, best, from_argb8888, letter, write_png};
 
 #[test]
 fn the_letter_is_the_app_ids_last_part() {
@@ -53,40 +53,52 @@ fn the_largest_picture_is_written_as_a_png() {
 #[test]
 fn an_app_ids_icon_comes_from_its_desktop_entry() {
     let dir = scratch("entries");
+    // scaena's lookup reads the environment (and the system's icon themes
+    // besides): names that only this folder has (no other test of this
+    // binary looks icons up).
+    // SAFETY: no other thread of this test binary reads these variables.
+    unsafe {
+        std::env::set_var("XDG_DATA_HOME", &dir);
+        std::env::set_var("XDG_DATA_DIRS", &dir);
+        std::env::set_var("XDG_CONFIG_HOME", dir.join("config"));
+        std::env::set_var("HOME", &dir);
+    }
     let apps = dir.join("applications");
     std::fs::create_dir_all(&apps).unwrap();
     std::fs::write(
-        apps.join("org.kde.dolphin.desktop"),
-        "[Desktop Entry]\nName=Dolphin\nIcon=system-file-manager\n",
+        apps.join("org.example.MetatorFiles.desktop"),
+        "[Desktop Entry]\nName=Files\nIcon=metator-test-files\n",
     )
     .unwrap();
     std::fs::write(
-        apps.join("firefox.desktop"),
-        "[Desktop Entry]\nIcon=firefox\nStartupWMClass=Navigator\n[Desktop Action new]\nIcon=other\n",
+        apps.join("metator-test-browser.desktop"),
+        "[Desktop Entry]\nIcon=metator-test-browser\nStartupWMClass=MetatorTestNavigator\n\
+         [Desktop Action new]\nIcon=other\n",
     )
     .unwrap();
-    std::fs::create_dir_all(dir.join("icons/hicolor/48x48/apps")).unwrap();
-    std::fs::write(dir.join("icons/hicolor/48x48/apps/thing.png"), "").unwrap();
-    let mut finder = Finder::new(DataDirs(vec![dir.clone()]));
+    let icons = dir.join("icons/hicolor/48x48/apps");
+    std::fs::create_dir_all(&icons).unwrap();
+    for name in ["metator-test-thing", "metator-test-files", "metator-test-browser"] {
+        std::fs::write(icons.join(format!("{name}.png")), "").unwrap();
+    }
+    let file = |name: &str| Some(icons.join(format!("{name}.png")).to_string_lossy().into_owned());
+    let mut finder = Finder::new();
+    assert_eq!(finder.for_app("org.example.MetatorFiles"), file("metator-test-files"));
     assert_eq!(
-        finder.for_app("org.kde.dolphin").as_deref(),
-        Some("system-file-manager")
-    );
-    assert_eq!(
-        finder.for_app("Navigator").as_deref(),
-        Some("firefox"),
+        finder.for_app("MetatorTestNavigator"),
+        file("metator-test-browser"),
         "by StartupWMClass"
     );
     assert_eq!(
-        finder.for_app("thing").as_deref(),
-        Some("thing"),
+        finder.for_app("metator-test-thing"),
+        file("metator-test-thing"),
         "an icon of the theme by that name"
     );
-    assert_eq!(finder.for_app("nothing"), None);
+    assert_eq!(finder.for_app("metator-test-nothing"), None);
     assert_eq!(finder.for_app(""), None);
     // A name a window gives is shown only if a theme has it.
-    assert!(finder.exists("thing"));
-    assert!(!finder.exists("longfoot"));
-    assert!(!finder.exists(""));
+    assert_eq!(finder.icon("metator-test-thing"), file("metator-test-thing"));
+    assert_eq!(finder.icon("metator-test-longfoot"), None);
+    assert_eq!(finder.icon(""), None);
     let _ = std::fs::remove_dir_all(&dir);
 }
