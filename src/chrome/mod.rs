@@ -1153,8 +1153,28 @@ impl Wm {
             self.sync_hint(qh);
             self.chrome.theme_changed = false;
         }
+        let mut refeed = false;
         for (id, d) in &self.chrome.decided {
-            self.chrome.sent_insets.insert(*id, d.insets);
+            let before = self.chrome.sent_insets.insert(*id, d.insets);
+            // The model works in outer boxes, and a window's size reached it
+            // with the insets known then: none for a window whose size came
+            // before its frame was first decided (every window a restarted
+            // metator takes over). Told again, so it is not taken for smaller
+            // than its slot (and centred in it). A later change of look is
+            // not: the window is proposed a new size and commits it, and its
+            // old size with the new insets would fight that commit.
+            if before.is_none()
+                && d.insets != Insets::NONE
+                && let Some(size) = self.mirror.windows.get(id).and_then(|w| w.dimensions)
+            {
+                self.pending
+                    .push(Pending::Input(Input::WindowResized { id: *id, size }));
+                refeed = true;
+            }
+        }
+        if refeed {
+            // Applied in the update that follows this one.
+            self.manager.update_dirty();
         }
         // Every redrawn frame is on the wire before the update finishes.
         let deadline = Instant::now() + frame_wait();
