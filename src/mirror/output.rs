@@ -37,6 +37,18 @@ impl MirrorOutput {
         self.usable_area.or(self.geometry)
     }
 
+    /// What monitor this is, when the compositor said make, model and a
+    /// serial number: without a serial number two monitors of a kind look
+    /// the same, so there is no identity then.
+    pub fn identity(&self) -> Option<String> {
+        let serial = self.serial_number.as_deref().filter(|s| !s.is_empty())?;
+        Some(format!(
+            "{}\u{1f}{}\u{1f}{serial}",
+            self.make.as_deref().unwrap_or_default(),
+            self.model.as_deref().unwrap_or_default()
+        ))
+    }
+
     /// A name that stays the same across a removal and return of the
     /// output, as far as the protocol lets metator know one.
     pub fn key(&self) -> String {
@@ -91,6 +103,11 @@ impl Mirror {
                 continue;
             };
             if !output.announced {
+                // limen sends the identity before the first update.
+                inputs.push(Input::OutputIdentity {
+                    id,
+                    identity: output.identity(),
+                });
                 inputs.push(Input::OutputAdded {
                     id,
                     key: output.key(),

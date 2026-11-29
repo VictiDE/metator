@@ -28,6 +28,8 @@ pub struct Workspace {
     pub history: Vec<WindowId>,
     /// The key of the output this workspace was moved away from, if it was.
     pub origin: Option<String>,
+    /// That output's identity, if it had one (`Input::OutputIdentity`).
+    pub origin_identity: Option<String>,
     /// The usable area its windows' free geometry was laid out in, while it
     /// has no output; free geometry moves along when it finds one.
     pub free_area: Option<IRect>,
@@ -43,6 +45,7 @@ impl Workspace {
             focus: None,
             history: Vec::new(),
             origin: None,
+            origin_identity: None,
             free_area: None,
             layout,
         }

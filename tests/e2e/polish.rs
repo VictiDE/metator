@@ -75,6 +75,7 @@ fn a_new_window_never_shows_without_its_frame() {
     let mut s = Session::start_with(
         &bin,
         Setup {
+            outputs: None,
             name: "first-frame",
             config: "",
             scenes: Some(&scenes),
@@ -145,6 +146,7 @@ fn a_scene_whose_render_fails_is_started_again() {
     let mut s = Session::start_with(
         &bin,
         Setup {
+            outputs: None,
             name: "revive",
             config: "",
             scenes: Some(&scenes),
@@ -190,6 +192,7 @@ fn the_overview_hides_the_bar_not_the_notifications() {
     let mut s = Session::start_with(
         &bin,
         Setup {
+            outputs: None,
             name: "overview-layers",
             config: "",
             scenes: Some(&scenes),
