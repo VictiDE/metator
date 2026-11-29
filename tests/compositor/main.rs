@@ -7,6 +7,7 @@
 mod fake;
 mod features;
 mod frames;
+mod script;
 mod wm2;
 
 use std::os::unix::net::UnixStream;

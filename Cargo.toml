@@ -65,6 +65,10 @@ name = "chrome"
 path = "tests/chrome/main.rs"
 
 [[test]]
+name = "script"
+path = "tests/script/main.rs"
+
+[[test]]
 name = "e2e"
 path = "tests/e2e/main.rs"
 

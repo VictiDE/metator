@@ -237,7 +237,10 @@ fn a_workspace_that_goes_back_to_a_layout_finds_its_arrangement_again() {
         add(&mut model, n);
     }
     // Columns: 1 at 0.8 of the width, 2 and 3 in one tabbed column.
-    command(&mut model, Command::Layout(Message::ConsumeIntoColumn(metator::layout::Horizontal::Left)));
+    command(
+        &mut model,
+        Command::Layout(Message::ConsumeIntoColumn(metator::layout::Horizontal::Left)),
+    );
     command(&mut model, Command::Layout(Message::ToggleTabbed));
     command(&mut model, Command::FocusWindow(w(1)));
     command(&mut model, Command::Layout(Message::SetColumnWidth(0.8)));
