@@ -75,7 +75,7 @@ fn at_most_so_many_windows() {
 fn keys_move_the_selection_and_pick() {
     let mut o = Overview::default();
     assert_eq!(o.key(Key::Return), Outcome::None, "closed");
-    let g = layout(AREA, &items(&vec![(600, 400); 4]), 2, &Metrics::default());
+    let g = layout(AREA, &items(&[(600, 400); 4]), 2, &Metrics::default());
     assert_eq!(g.columns, 2);
     o.open(g, Some(WindowId(2)));
     assert_eq!(o.selected, 1, "the focused window");

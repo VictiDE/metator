@@ -89,6 +89,7 @@ pub fn scaena(root: PathBuf) -> StageFactory {
 }
 
 /// How metator's own surfaces are set up for one run.
+#[derive(Default)]
 pub struct ChromeOptions {
     /// `None`: nothing is drawn; windows keep their own decorations and
     /// the switcher and the overview are not there.
@@ -96,17 +97,6 @@ pub struct ChromeOptions {
     pub settings: ChromeSettings,
     pub appearance: Appearance,
     pub appearance_events: Option<Receiver<ConfigEvent<SharedConfig>>>,
-}
-
-impl Default for ChromeOptions {
-    fn default() -> ChromeOptions {
-        ChromeOptions {
-            stage: None,
-            settings: ChromeSettings::default(),
-            appearance: Appearance::default(),
-            appearance_events: None,
-        }
-    }
 }
 
 /// A message for the chrome from another thread (through the inbox).
@@ -136,6 +126,9 @@ struct Frame {
     /// The last redraw missed its update: the next one does not wait.
     catch_up: bool,
 }
+
+/// A shell surface's parts: the surface, its role and its node.
+type ShellParts = (WlSurface, LimenShellSurfaceV1, LimenNodeV1);
 
 /// A shell surface showing a scene.
 struct Shell {
@@ -367,6 +360,7 @@ impl Chrome {
 }
 
 /// The values a frame scene shows, from scratch.
+#[allow(clippy::too_many_arguments, reason = "what one frame shows; each is a plain value")]
 fn frame_values(
     m: &Metrics,
     buttons: &ButtonLayout,
@@ -822,7 +816,7 @@ impl Wm {
                 if self.chrome.frames.contains_key(&id) {
                     self.drop_frame(id);
                 }
-                if self.chrome.frames.get(&id).is_none()
+                if !self.chrome.frames.contains_key(&id)
                     && self.chrome.clip_instant.contains_key(&id)
                     && let Some(f) = self.chrome.decided.get(&id)
                     && !f.framed
@@ -1032,7 +1026,7 @@ impl Wm {
         scale: f64,
         values: &[Value],
         qh: &QueueHandle<Wm>,
-    ) -> Option<(Shell, Vec<(WlSurface, LimenShellSurfaceV1, LimenNodeV1)>)> {
+    ) -> Option<(Shell, Vec<ShellParts>)> {
         let compositor = self.chrome.compositor.as_ref()?;
         let mut made = Vec::new();
         for _ in rects {
@@ -2077,11 +2071,7 @@ impl Dispatch<XdgPopup, ()> for Wm {
                 }
             }
             // A press elsewhere (limen's grab), or the grab was refused.
-            xdg_popup::Event::PopupDone => {
-                if ours(wm) {
-                    wm.close_menu();
-                }
-            }
+            xdg_popup::Event::PopupDone if ours(wm) => wm.close_menu(),
             _ => {}
         }
     }

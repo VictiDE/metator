@@ -352,7 +352,7 @@ pub fn buttons(look: Look, m: &Metrics, layout: &ButtonLayout, outer_w: i32) -> 
     let mut left = 0;
     let mut right = 0;
     for (i, b) in layout.left.iter().enumerate() {
-        if (left + right) as i32 >= room {
+        if left + right >= room {
             break;
         }
         out.push((*b, IRect::new(reach + margin + i as i32 * step, y, m.button, m.button)));
@@ -360,7 +360,7 @@ pub fn buttons(look: Look, m: &Metrics, layout: &ButtonLayout, outer_w: i32) -> 
     }
     // The right side is written left to right, so the last one is outermost.
     for (i, b) in layout.right.iter().rev().enumerate() {
-        if (left + right) as i32 >= room {
+        if left + right >= room {
             break;
         }
         let x = reach + outer_w - margin - m.button - i as i32 * step;

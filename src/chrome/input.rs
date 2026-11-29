@@ -215,7 +215,7 @@ impl Wm {
         self.mirror.seats.keys().next().map(|s| SeatId(s.0))
     }
 
-    fn to_stage(&mut self, owner: Option<Owner>, event: Pointer) {
+    fn send_to_stage(&mut self, owner: Option<Owner>, event: Pointer) {
         let Some((scene, sheet)) = owner.and_then(|o| self.scene_of(o)) else {
             return;
         };
@@ -347,7 +347,7 @@ impl Dispatch<WlPointer, ()> for Wm {
                 input.enter_serial = serial;
                 input.pointer_on = owner;
                 input.at = (surface_x, surface_y);
-                wm.to_stage(owner, Pointer::Enter(surface_x, surface_y));
+                wm.send_to_stage(owner, Pointer::Enter(surface_x, surface_y));
                 wm.pointer_moved();
             }
             wl_pointer::Event::Leave { .. } => {
@@ -356,9 +356,9 @@ impl Dispatch<WlPointer, ()> for Wm {
                 // pointer): the scene hears the buttons go up.
                 wm.chrome.input.move_armed = None;
                 for button in std::mem::take(&mut wm.chrome.input.held) {
-                    wm.to_stage(owner, Pointer::Button(button, false));
+                    wm.send_to_stage(owner, Pointer::Button(button, false));
                 }
-                wm.to_stage(owner, Pointer::Leave);
+                wm.send_to_stage(owner, Pointer::Leave);
                 if owner == Some(Owner::Menu) {
                     wm.menu_select(None);
                 }
@@ -366,7 +366,7 @@ impl Dispatch<WlPointer, ()> for Wm {
             wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
                 wm.chrome.input.at = (surface_x, surface_y);
                 let owner = wm.chrome.input.pointer_on;
-                wm.to_stage(owner, Pointer::Motion(surface_x, surface_y));
+                wm.send_to_stage(owner, Pointer::Motion(surface_x, surface_y));
                 wm.pointer_moved();
             }
             wl_pointer::Event::Button {
@@ -379,11 +379,11 @@ impl Dispatch<WlPointer, ()> for Wm {
                     if !wm.chrome.input.held.contains(&button) {
                         wm.chrome.input.held.push(button);
                     }
-                    wm.to_stage(owner, Pointer::Button(button, true));
+                    wm.send_to_stage(owner, Pointer::Button(button, true));
                     wm.pointer_pressed(button);
                 } else {
                     wm.chrome.input.held.retain(|b| *b != button);
-                    wm.to_stage(owner, Pointer::Button(button, false));
+                    wm.send_to_stage(owner, Pointer::Button(button, false));
                     if button == BTN_LEFT || wm.chrome.input.held.is_empty() {
                         wm.pointer_released();
                     }
@@ -391,11 +391,11 @@ impl Dispatch<WlPointer, ()> for Wm {
             }
             wl_pointer::Event::AxisValue120 { value120, .. } => {
                 let owner = wm.chrome.input.pointer_on;
-                wm.to_stage(owner, Pointer::Wheel(-value120 as f32 / 120.0));
+                wm.send_to_stage(owner, Pointer::Wheel(-value120 as f32 / 120.0));
             }
             wl_pointer::Event::AxisDiscrete { discrete, .. } => {
                 let owner = wm.chrome.input.pointer_on;
-                wm.to_stage(owner, Pointer::Wheel(-discrete as f32));
+                wm.send_to_stage(owner, Pointer::Wheel(-discrete as f32));
             }
             _ => {}
         }
