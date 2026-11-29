@@ -146,12 +146,18 @@ impl Harness {
     /// metator with a compositor global and the test stage, on the usual
     /// desktop (one output, one seat).
     fn with_stage() -> (Harness, Shared) {
+        Harness::with_stage_and(|_| {})
+    }
+
+    /// Like [`Harness::with_stage`], with more options set by `setup`.
+    fn with_stage_and(setup: impl FnOnce(&mut metator::Options) + Send + 'static) -> (Harness, Shared) {
         let mut h = Harness::new();
         h.handle.create_global::<Fake, WlCompositor, ()>(6, ());
         h.globals += 1;
         let shared = Shared::default();
         let stage_shared = shared.clone();
         h.connect_with(MetatorConfig::default(), None, move |options| {
+            setup(options);
             options.chrome.stage = Some(Box::new(move |_| {
                 let (wake, waker) = UnixStream::pair().map_err(|e| e.to_string())?;
                 wake.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -358,4 +364,29 @@ fn the_overview_scales_the_windows_and_comes_back() {
     let log2 = h.update();
     assert!(log.contains(&Req::Focus(s("w2"))) || log2.contains(&Req::Focus(s("w2"))));
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+#[test]
+fn with_reduced_motion_the_overview_cuts() {
+    let (mut h, _) = Harness::with_stage_and(|o| o.chrome.appearance.reduced_motion = true);
+    h.add_window("w1");
+    h.update();
+    h.resize("w1", 944, 1020);
+    h.update();
+    let instant = |log: &[Req]| {
+        log.iter()
+            .any(|r| matches!(r, Req::Other(o) if o.starts_with("node w1 SetMotionInstant") && o.contains("Scale")))
+    };
+    let spring_back = |log: &[Req]| log.iter().any(|r| matches!(r, Req::Spring(w, bits, _, _) if w == "w1" && bits & 4 != 0));
+    h.press(0xff09, 64);
+    let log = h.update();
+    assert!(instant(&log), "position and scale change at once: {log:?}");
+    assert!(log.iter().any(|r| matches!(r, Req::Scale(w, s) if w == "w1" && *s < 1.0)));
+    // The next update gives the spring back.
+    let log = h.update();
+    assert!(spring_back(&log), "{log:?}");
+    // Leaving cuts too.
+    h.press(0xff09, 64);
+    let log = h.update();
+    assert!(instant(&log) && log.contains(&Req::Scale(s("w1"), 1.0)));
 }
