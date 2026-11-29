@@ -103,3 +103,21 @@ fn free_windows_come_back_onto_their_output() {
     let free = model.window(w(1)).unwrap().free.unwrap();
     assert!(IRect::new(0, 0, 640, 480).contains_rect(free), "{free:?}");
 }
+
+/// removal, in one update: its workspaces still go home.
+#[test]
+fn a_monitor_replugged_within_one_update_keeps_its_workspaces() {
+    let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+    output(&mut model, 1, "DP-1", IRect::new(0, 0, 640, 480));
+    output(&mut model, 2, "HDMI-A-1", IRect::new(640, 0, 640, 480));
+    command(&mut model, Command::FocusOutputId(OutputId(1)));
+    open(&mut model, 1);
+    command(&mut model, Command::FocusOutputId(OutputId(2)));
+    model.targets();
+    // The new DP-1 first, then the old one goes.
+    output(&mut model, 3, "DP-1", IRect::new(0, 0, 640, 480));
+    model.apply(Input::OutputRemoved { id: OutputId(1) });
+    model.targets();
+    let dp1 = model.outputs().iter().position(|o| o.id == OutputId(3)).unwrap();
+    assert_eq!(shown_workspace(&model, dp1), [w(1)]);
+}

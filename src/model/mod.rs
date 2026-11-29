@@ -1027,6 +1027,31 @@ impl Model {
                 w
             })
             .collect();
+        // The same monitor (or, without identities, connector) is there
+        // already: limen told its return before its removal, in one
+        // update. Its own workspaces go home to it.
+        let replugged = self
+            .outputs
+            .iter()
+            .position(|o| match (&identity, self.identities.get(&o.id)) {
+                (Some(was), Some(is)) => was == is,
+                _ => o.key == output.key,
+            });
+        let (home, moved): (Vec<Workspace>, Vec<Workspace>) = match replugged {
+            Some(_) => moved
+                .into_iter()
+                .partition(|w| w.origin.as_deref() == Some(output.key.as_str()) && w.origin_identity == identity),
+            None => (Vec::new(), moved),
+        };
+        if let Some(r) = replugged
+            && !home.is_empty()
+        {
+            self.homeless.extend(home.into_iter().map(|mut w| {
+                w.free_area = Some(output.area);
+                w
+            }));
+            self.reclaim(r);
+        }
 
         let target = self
             .focused_output
@@ -1047,7 +1072,7 @@ impl Model {
             })),
         }
         if self.focused_output == Some(id) {
-            self.focused_output = target.map(|t| self.outputs[t].id);
+            self.focused_output = replugged.or(target).map(|t| self.outputs[t].id);
         }
         self.normalize_all();
         if self.focus.is_none_or(|f| !self.is_visible(f)) {
