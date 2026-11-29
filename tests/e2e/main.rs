@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 mod frames;
+mod outputs;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const LAVAPIPE_ICD: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";
@@ -104,6 +105,8 @@ struct Setup<'a> {
     scenes: Option<&'a Path>,
     /// More files for the configuration directory (`victi.toml`).
     files: &'a [(&'a str, &'a str)],
+    /// limen's headless outputs (`--outputs`); none: one of 1280 × 720.
+    outputs: Option<&'a str>,
 }
 
 impl Session {
@@ -112,6 +115,7 @@ impl Session {
             bin,
             Setup {
                 name: "e2e",
+                outputs: None,
                 config: CONFIG,
                 scenes: None,
                 files: &[],
@@ -134,7 +138,11 @@ impl Session {
 
         let (stdout, stderr) = log(&out, "limen.log");
         let limen = command(&bin.limen, &runtime)
-            .args(["--backend", "headless", "--socket", SOCKET, "--size", "1280x720"])
+            .args(["--backend", "headless", "--socket", SOCKET])
+            .args(match setup.outputs {
+                Some(specs) => ["--outputs", specs],
+                None => ["--size", "1280x720"],
+            })
             .args(["--debug-socket", DEBUG_SOCKET])
             // On a GPU, scaena's frames carry explicit-sync acquire points;
             // limen keeps a window's new buffer held until its synced frame
@@ -479,6 +487,7 @@ fn a_spawned_program_is_an_ordinary_client() {
         &bin,
         Setup {
             name: "spawn",
+            outputs: None,
             config: CONFIG,
             scenes: None,
             files: &[],

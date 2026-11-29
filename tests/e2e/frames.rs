@@ -168,6 +168,7 @@ fn frames_under_limen() {
         &bin,
         Setup {
             name: "frames",
+            outputs: None,
             config: "",
             scenes: Some(&scenes),
             files: &[("victi.toml", &theme)],
@@ -352,4 +353,77 @@ fn frames_under_limen() {
     s.click(close, BTN_LEFT);
     s.wait_for("a closed", |st| window(st, "a").is_none());
     s.picture("closed");
+}
+
+/// Whether every shell surface lies in `area` (x, y, width, height).
+fn shells_inside(state: &Value, area: [i64; 4]) -> bool {
+    state["shells"].as_array().is_some_and(|shells| {
+        shells.iter().all(|s| {
+            let r: Vec<i64> = (0..4).map(|i| s["rect"][i].as_f64().unwrap_or(-1.0).round() as i64).collect();
+            r[0] >= area[0] && r[1] >= area[1] && r[0] + r[2] <= area[0] + area[2] && r[1] + r[3] <= area[1] + area[3]
+        })
+    })
+}
+
+/// Two outputs (the second at scale 1.5): frames on both, and the switcher
+/// and the overview on the focused output only.
+#[test]
+fn frames_switcher_and_overview_on_two_outputs() {
+    let Some((bin, scenes)) = setup() else {
+        return;
+    };
+    let mut s = Session::start_with(
+        &bin,
+        Setup {
+            name: "frames-outputs",
+            outputs: Some("1280x720,1920x1080@1.5"),
+            config: "",
+            scenes: Some(&scenes),
+            files: &[],
+        },
+    );
+    const LEFT: [i64; 4] = [0, 0, 1280, 720];
+    const RIGHT: [i64; 4] = [1280, 0, 1280, 720];
+    let mut ipc = s.ipc();
+    s.open_window("a", "c84040");
+    ipc.request("action focus-output-right");
+    s.wait_for("HEADLESS-2 focused", |_| true);
+    std::thread::sleep(Duration::from_millis(200));
+    s.open_window("b", "4060c8");
+    s.open_window("c", "40c860");
+    let border = expected(Look::Border);
+    let st = s.wait_for("framed on both outputs", |st| {
+        ["a", "b", "c"].iter().all(|w| frame_of(st, w) == Some(border))
+    });
+    let inside = |st: &Value, app: &str, area: [i64; 4]| {
+        let [x, y, w, h] = rect(st, app);
+        x >= area[0] && x + w <= area[0] + area[2] && y >= area[1] && y + h <= area[1] + area[3]
+    };
+    assert!(inside(&st, "a", LEFT) && inside(&st, "b", RIGHT) && inside(&st, "c", RIGHT), "{st}");
+    s.picture("frames");
+    let layout = s.out.join("frames-layout.png");
+    s.debug(&format!("screenshot-layout {} 1", layout.display()));
+    let right = s.out.join("frames-HEADLESS-2.png");
+    s.debug(&format!("screenshot {} HEADLESS-2", right.display()));
+
+    // Alt+Tab on HEADLESS-2: its windows, on HEADLESS-2.
+    s.key(KEY_LEFTALT, true);
+    s.key(KEY_TAB, true);
+    s.key(KEY_TAB, false);
+    let st = s.wait_for("the switcher", |st| shells(st) == 1 && shells_shown(st) && views_shown(st) == 2);
+    assert!(shells_inside(&st, RIGHT), "the switcher is not on HEADLESS-2: {}", st["shells"]);
+    s.debug(&format!("screenshot {} HEADLESS-2", s.out.join("switcher-HEADLESS-2.png").display()));
+    s.key(KEY_LEFTALT, false);
+    s.wait_for("the switcher gone", |st| shells(st) == 0);
+
+    // The overview of HEADLESS-2: its windows on a grid there; a stays.
+    let before = rect(&st, "a");
+    ipc.request("action toggle-overview");
+    let st = s.wait_for("the overview", |st| shells(st) == 2 && shells_shown(st));
+    assert!(shells_inside(&st, RIGHT), "the overview is not on HEADLESS-2: {}", st["shells"]);
+    assert!(inside(&st, "b", RIGHT) && inside(&st, "c", RIGHT));
+    assert_eq!(rect(&st, "a"), before, "HEADLESS-1's window moved");
+    s.debug(&format!("screenshot {} HEADLESS-2", s.out.join("overview-HEADLESS-2.png").display()));
+    ipc.request("action toggle-overview");
+    s.wait_for("the overview gone", |st| shells(st) == 0);
 }
