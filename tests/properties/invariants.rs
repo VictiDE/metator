@@ -347,7 +347,7 @@ fn fits_i32(r: IRect) -> bool {
     r.x.checked_add(r.w).is_some() && r.y.checked_add(r.h).is_some()
 }
 
-/// I-G1..I-G6.
+/// I-G1..I-G7.
 fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<String>) {
     let params = model.params();
     for (id, target) in &targets.windows {
@@ -377,6 +377,26 @@ fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<Str
         // Minimized windows are out of the layout (and keep no slot).
         if !target.tiled || output.is_none() || window.minimized {
             continue;
+        }
+        // I-G7: a strip's window is confined to its output's usable area,
+        // and drawn (and hit) nowhere outside it.
+        if let Some(o) = output {
+            let moved = model.grab().is_some_and(|g| g.window == *id && !g.is_resize());
+            if !moved && target.confine != Some(o.area) {
+                out.push(format!(
+                    "I-G7: tiled {id:?} confined to {:?}, its output's area is {:?}",
+                    target.confine, o.area
+                ));
+            }
+            if let Some(drawn) = model.drawn_rect(*id)
+                && !moved
+                && !o.area.contains_rect(drawn)
+            {
+                out.push(format!(
+                    "I-G7: tiled {id:?} drawn at {drawn:?}, outside its output's area {:?}",
+                    o.area
+                ));
+            }
         }
         // I-G2: a tiled window has a slot and never draws outside it.
         let Some(slot) = window.slot else {
