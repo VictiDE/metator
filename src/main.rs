@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use metator::bindings::actions;
 use metator::policy::Policy;
 use metator::{Exit, Options};
 use tracing_subscriber::EnvFilter;
@@ -14,7 +15,7 @@ use metator::chrome::settings::ChromeConfig;
 use victi_config::{MetatorConfig, SharedConfig};
 use wayland_client::Connection;
 
-const USAGE: &str = "usage: metator [--config-dir DIR] [--scenes DIR | --no-scenes]
+const USAGE: &str = "usage: metator [--config-dir DIR] [--scenes DIR | --no-scenes] [--client-display NAME]
        metator msg REQUEST...
 
   --config-dir DIR   read metator.toml, metator-extra.toml and victi.toml
@@ -24,12 +25,19 @@ const USAGE: &str = "usage: metator [--config-dir DIR] [--scenes DIR | --no-scen
                      METATOR_SCENES, else $XDG_DATA_HOME/victi-shell or
                      /usr/share/victi-shell if they have wm/frame/frame.scn
   --no-scenes        draw nothing: windows keep their own decorations
+  --client-display NAME
+                     the compositor's socket for ordinary clients, which the
+                     programs metator starts get as WAYLAND_DISPLAY; default
+                     METATOR_CLIENT_DISPLAY, else WAYLAND_DISPLAY without a
+                     trailing -wm
   -h, --help         show this help
   -V, --version      show the version
   msg REQUEST...     send a request to the running metator (`metator msg --help`)
 
 The shell's socket is METATOR_SOCKET if set, else
-$XDG_RUNTIME_DIR/metator-<display>.sock (the display without a trailing -wm).
+$XDG_RUNTIME_DIR/metator-<display>.sock (the client display, else
+WAYLAND_DISPLAY without a trailing -wm). Programs metator starts get none of
+LIMEN_WM_DISPLAY, WAYLAND_SOCKET and the METATOR_ variables.
 Logging goes to stderr; set METATOR_LOG (for example METATOR_LOG=debug) to
 change how much.";
 
@@ -37,6 +45,7 @@ struct Args {
     dir: Option<PathBuf>,
     scenes: Option<PathBuf>,
     no_scenes: bool,
+    client_display: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -44,6 +53,7 @@ fn parse_args() -> Result<Args, String> {
     let mut dir = None;
     let mut scenes = None;
     let mut no_scenes = false;
+    let mut client_display = None;
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--scenes") => {
@@ -51,6 +61,11 @@ fn parse_args() -> Result<Args, String> {
                 scenes = Some(PathBuf::from(value));
             }
             Some("--no-scenes") => no_scenes = true,
+            Some("--client-display") => {
+                let value = args.next().ok_or("--client-display needs a display name")?;
+                let value = value.into_string().map_err(|_| "--client-display: not UTF-8")?;
+                client_display = Some(value);
+            }
             Some("--config-dir") => {
                 let value = args.next().ok_or("--config-dir needs a directory")?;
                 dir = Some(PathBuf::from(value));
@@ -69,7 +84,12 @@ fn parse_args() -> Result<Args, String> {
             _ => return Err(format!("unknown argument {}\n\n{USAGE}", arg.to_string_lossy())),
         }
     }
-    Ok(Args { dir, scenes, no_scenes })
+    Ok(Args {
+        dir,
+        scenes,
+        no_scenes,
+        client_display,
+    })
 }
 
 /// Where the scenes are: the argument, `METATOR_SCENES`, or an installed
@@ -184,7 +204,20 @@ fn main() -> ExitCode {
     };
 
     let display = std::env::var("WAYLAND_DISPLAY").ok();
-    options.ipc_socket = metator::ipc::socket_path(display.as_deref());
+    // Programs metator starts are clients of the ordinary socket, never of
+    // the window manager's.
+    let explicit = args.client_display.clone().or_else(|| std::env::var(actions::CLIENT_DISPLAY_VAR).ok());
+    let client_display = actions::client_display(explicit.as_deref(), display.as_deref());
+    match &client_display {
+        Some(name) => tracing::info!("programs started from bindings connect to {name}"),
+        None => tracing::warn!(
+            "no client display (--client-display, {} or a WAYLAND_DISPLAY ending in -wm): \
+             programs started from bindings get no WAYLAND_DISPLAY",
+            actions::CLIENT_DISPLAY_VAR
+        ),
+    }
+    options.ipc_socket = metator::ipc::socket_path(client_display.as_deref().or(display.as_deref()));
+    options.spawn = Box::new(move |command| actions::spawn_on(command, client_display.as_deref()));
     if options.ipc_socket.is_none() {
         tracing::warn!("no socket for the shell: XDG_RUNTIME_DIR is not set");
     }

@@ -6,7 +6,7 @@ Code: `src/ipc/` (server and `metator msg`), `src/state_out.rs` (the state), `sr
 
 ## The socket
 
-`$XDG_RUNTIME_DIR/metator-<display>.sock`, where `<display>` is the client display the shell connects to (`WAYLAND_DISPLAY` of the shell, for example `limen-0`). metator itself runs with `WAYLAND_DISPLAY` set to limen's window-manager socket (`limen-0-wm`); it drops a trailing `-wm` from the name, so both sides arrive at `metator-limen-0.sock`. A `WAYLAND_DISPLAY` that is a path counts by its file name. `METATOR_SOCKET` (a path) overrides all of this, on both sides.
+`$XDG_RUNTIME_DIR/metator-<display>.sock`, where `<display>` is the client display the shell connects to (`WAYLAND_DISPLAY` of the shell, for example `limen-0`). metator itself runs with `WAYLAND_DISPLAY` set to limen's window-manager socket (`limen-0-wm`); it drops a trailing `-wm` from the name, so both sides arrive at `metator-limen-0.sock`. A client display given to metator (`--client-display NAME` or `METATOR_CLIENT_DISPLAY`) is used instead, for a window-manager socket not named with `-wm`. A `WAYLAND_DISPLAY` that is a path counts by its file name. `METATOR_SOCKET` (a path) overrides all of this, on both sides.
 
 The runtime directory is private to the user; the socket has no authentication of its own. A socket file left behind by a metator that is gone is replaced; if another metator still answers on it, the new one does not listen (and says so in its log). metator removes the socket when it exits.
 

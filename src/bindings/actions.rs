@@ -1,5 +1,6 @@
 //! What each configured action does.
 
+use std::ffi::{OsStr, OsString};
 use std::process::{Command as Process, Stdio};
 
 use victi_config::Action;
@@ -114,15 +115,78 @@ pub fn parse(name: &str, args: &[String]) -> Result<Action, String> {
     }
 }
 
-/// Starts a program detached from metator: no standard input, its own
-/// process group, and a thread that reaps it when it exits. It does not get
-/// metator's own Wayland socket.
+/// Names the client display explicitly, as `--client-display` does.
+pub const CLIENT_DISPLAY_VAR: &str = "METATOR_CLIENT_DISPLAY";
+
+/// The Wayland display of ordinary clients, which the programs metator
+/// starts connect to: `explicit` (`--client-display`, else
+/// `METATOR_CLIENT_DISPLAY`) if given, else metator's own display (limen's
+/// window-manager socket) without the `-wm` limen appends to the client
+/// socket's name. None when neither gives one.
+pub fn client_display(explicit: Option<&str>, own: Option<&str>) -> Option<String> {
+    if let Some(display) = explicit.filter(|d| !d.is_empty()) {
+        return Some(display.to_owned());
+    }
+    own?.strip_suffix("-wm").filter(|d| !d.is_empty()).map(str::to_owned)
+}
+
+/// [`client_display`] from metator's environment.
+pub fn client_display_from_env() -> Option<String> {
+    client_display(
+        std::env::var(CLIENT_DISPLAY_VAR).ok().as_deref(),
+        std::env::var("WAYLAND_DISPLAY").ok().as_deref(),
+    )
+}
+
+/// Variables a started program does not get: metator's own (`METATOR_*`)
+/// and those that lead to the window-manager socket (`WAYLAND_DISPLAY` is
+/// then set to the client display).
+fn withheld(name: &OsStr) -> bool {
+    name == "WAYLAND_DISPLAY"
+        || name == "WAYLAND_SOCKET"
+        || name == "LIMEN_WM_DISPLAY"
+        || name.as_encoded_bytes().starts_with(b"METATOR_")
+}
+
+/// The environment of a started program: `vars` (metator's) without what
+/// [`withheld`] names, and `WAYLAND_DISPLAY` set to `display`, the client
+/// display; without one the program gets no `WAYLAND_DISPLAY`.
+pub fn child_env(
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+    display: Option<&str>,
+) -> Vec<(OsString, OsString)> {
+    let mut env: Vec<_> = vars.into_iter().filter(|(name, _)| !withheld(name)).collect();
+    if let Some(display) = display {
+        env.push(("WAYLAND_DISPLAY".into(), display.into()));
+    }
+    env
+}
+
+/// Starts a program on the client display metator's environment gives
+/// ([`client_display_from_env`]); see [`spawn_with_env`].
 pub fn spawn(command: &[String]) {
+    spawn_on(command, client_display_from_env().as_deref());
+}
+
+/// Starts a program on `display`; see [`spawn_with_env`].
+pub fn spawn_on(command: &[String], display: Option<&str>) {
+    spawn_with_env(command, display, std::env::vars_os());
+}
+
+/// Starts a program detached from metator: no standard input, its own
+/// process group, and a thread that reaps it when it exits. Its environment
+/// is `vars` as [`child_env`] makes it: it is a client of the ordinary
+/// socket, never of the window-manager one.
+pub fn spawn_with_env(command: &[String], display: Option<&str>, vars: impl IntoIterator<Item = (OsString, OsString)>) {
     let Some((program, args)) = command.split_first() else {
         return;
     };
     let mut process = Process::new(program);
-    process.args(args).stdin(Stdio::null()).env_remove("WAYLAND_SOCKET");
+    process
+        .args(args)
+        .stdin(Stdio::null())
+        .env_clear()
+        .envs(child_env(vars, display));
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -142,5 +206,83 @@ pub fn spawn(command: &[String]) {
             }
         }
         Err(e) => tracing::warn!("cannot start {program}: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_client_display_is_the_explicit_one_or_the_own_one_without_wm() {
+        assert_eq!(
+            client_display(Some("wayland-7"), Some("limen-0-wm")).as_deref(),
+            Some("wayland-7")
+        );
+        assert_eq!(client_display(Some(""), Some("limen-0-wm")).as_deref(), Some("limen-0"));
+        assert_eq!(client_display(None, Some("limen-0-wm")).as_deref(), Some("limen-0"));
+        assert_eq!(
+            client_display(None, Some("/run/user/1000/limen-0-wm")).as_deref(),
+            Some("/run/user/1000/limen-0")
+        );
+        // Not a window-manager socket's name: nothing to give programs.
+        assert_eq!(client_display(None, Some("wayland-1")), None);
+        assert_eq!(client_display(None, Some("-wm")), None);
+        assert_eq!(client_display(None, None), None);
+    }
+
+    /// The real spawn path: `sh` writes the environment it got to a file.
+    #[test]
+    fn a_spawned_program_gets_the_client_socket_and_none_of_metators_variables() {
+        let dir = std::env::temp_dir().join(format!("metator-spawn-env-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let out = dir.join("env");
+        let done = dir.join("done");
+        let vars: Vec<(OsString, OsString)> = [
+            ("PATH", std::env::var("PATH").unwrap_or_else(|_| "/usr/bin:/bin".into())),
+            ("HOME", "/home/someone".into()),
+            ("XDG_RUNTIME_DIR", "/run/user/1000".into()),
+            ("WAYLAND_DISPLAY", "limen-0-wm".into()),
+            ("WAYLAND_SOCKET", "5".into()),
+            ("LIMEN_WM_DISPLAY", "limen-0-wm".into()),
+            ("METATOR_SOCKET", "/run/user/1000/metator-limen-0.sock".into()),
+            ("METATOR_LOG", "debug".into()),
+            ("METATOR_CLIENT_DISPLAY", "limen-0".into()),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.into(), v.into()))
+        .collect();
+        let script = format!("env > '{}'; : > '{}'", out.display(), done.display());
+        spawn_with_env(&["sh".into(), "-c".into(), script], Some("limen-0"), vars);
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !done.exists() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the spawned sh never wrote its environment"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        let env = std::fs::read_to_string(&out).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let lines: Vec<&str> = env.lines().collect();
+        assert!(lines.contains(&"WAYLAND_DISPLAY=limen-0"), "{env}");
+        assert!(lines.contains(&"XDG_RUNTIME_DIR=/run/user/1000"), "{env}");
+        assert!(lines.contains(&"HOME=/home/someone"), "{env}");
+        for name in ["WAYLAND_SOCKET=", "LIMEN_WM_DISPLAY=", "METATOR_"] {
+            assert!(
+                !lines.iter().any(|l| l.starts_with(name)),
+                "{name} reached the program:\n{env}"
+            );
+        }
+    }
+
+    #[test]
+    fn without_a_client_display_a_program_gets_no_wayland_display() {
+        let vars = [
+            ("WAYLAND_DISPLAY".into(), "limen-0-wm".into()),
+            ("HOME".into(), "/h".into()),
+        ];
+        assert_eq!(child_env(vars, None), [(OsString::from("HOME"), OsString::from("/h"))]);
     }
 }
