@@ -434,3 +434,12 @@ fn a_tiled_drop_lands_where_the_pointer_is_now() {
     let focus = targets.focus.unwrap();
     assert!(targets.windows[&focus].visible, "focus on hidden {focus:?}");
 }
+
+/// A tile thinner than the gap collapses inside its cell, not past it.
+#[test]
+fn a_collapsed_tile_stays_in_its_cell() {
+    let cell = Rect::new(600.0, 0.0, 10.0, 100.0);
+    let r = cell.inset(13.5);
+    assert_eq!(r.w, 0.0);
+    assert!(r.x >= cell.x && r.x <= cell.x + cell.w, "{r:?}");
+}

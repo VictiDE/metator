@@ -144,11 +144,20 @@ impl Rect {
     }
 
     /// Shrinks the rectangle by `by` on every side (grows it for a negative
-    /// value). The size never goes below zero.
+    /// value). The size never goes below zero: a side shorter than `2 × by`
+    /// collapses to its middle, so the result stays inside the rectangle.
     pub fn inset(self, by: f64) -> Rect {
-        let w = (self.w - 2.0 * by).max(0.0);
-        let h = (self.h - 2.0 * by).max(0.0);
-        Rect::new(self.x + by, self.y + by, w, h)
+        let side = |at: f64, len: f64| {
+            let shrunk = len - 2.0 * by;
+            if shrunk >= 0.0 {
+                (at + by, shrunk)
+            } else {
+                (at + len / 2.0, 0.0)
+            }
+        };
+        let (x, w) = side(self.x, self.w);
+        let (y, h) = side(self.y, self.h);
+        Rect::new(x, y, w, h)
     }
 
     /// Rounds the edges to whole pixels.
