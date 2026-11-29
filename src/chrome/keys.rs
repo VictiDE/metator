@@ -1,5 +1,5 @@
 //! Keys on metator's own surfaces (the window menu, the switcher, the
-//! overview) and the key bindings of the settings seam.
+//! overview).
 //!
 //! metator gets `wl_keyboard` events for its shell surfaces on its own
 //! connection. It does not link xkbcommon: the few keys its surfaces act on

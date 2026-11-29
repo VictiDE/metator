@@ -60,6 +60,24 @@ fn named_workspaces_are_made_on_top_and_stay_when_empty() {
     assert_eq!(model.named_workspace("side"), Some((OutputId(3), 0)));
 }
 
+#[test]
+fn a_name_that_leaves_the_settings_is_an_ordinary_workspace_again() {
+    let mut model = model(Mode::Tiling);
+    model.set_named_workspaces(vec![named("web", None, None), named("chat", None, None)]);
+    assert_eq!(names(&model, 0), [Some("web".into()), Some("chat".into()), None]);
+    // Settings changed: only "chat" is left. "web" is empty and no longer
+    // named, so it goes; "chat" stays.
+    model.set_named_workspaces(vec![named("chat", None, None)]);
+    assert_eq!(names(&model, 0), [Some("chat".into()), None]);
+    assert_eq!(model.named_workspace("web"), None);
+    // One with a window keeps the window, and goes when it is empty.
+    command(&mut model, Command::FocusWorkspace(1));
+    add(&mut model, 1);
+    model.set_named_workspaces(Vec::new());
+    assert_eq!(names(&model, 0), [None, None]);
+    assert_eq!(model.outputs()[0].workspaces[0].windows, [w(1)]);
+}
+
 fn two_outputs() -> metator::model::Model {
     let mut model = model(Mode::Tiling);
     model.apply(Input::OutputAdded {

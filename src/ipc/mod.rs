@@ -62,7 +62,7 @@ pub enum Request {
     State,
     Version,
     Subscribe,
-    Action(crate::bindings::actions::WmAction),
+    Action(victi_config::Action),
     /// An action on a named output (`focus-workspace N OUTPUT`,
     /// `focus-output NAME`).
     OnOutput(crate::inbox::OutputRequest),
@@ -392,28 +392,23 @@ mod tests {
         assert!(parse("state now").is_err());
         assert_eq!(
             parse("action toggle-fullscreen"),
-            Ok(Request::Action(victi_config::Action::ToggleFullscreen.into()))
+            Ok(Request::Action(victi_config::Action::ToggleFullscreen))
         );
         assert_eq!(
             parse("action focus-workspace 3"),
-            Ok(Request::Action(
-                victi_config::Action::FocusWorkspace { workspace: 3 }.into()
-            ))
+            Ok(Request::Action(victi_config::Action::FocusWorkspace { workspace: 3 }))
         );
         assert_eq!(
             parse("action spawn foot -e top"),
-            Ok(Request::Action(
-                victi_config::Action::Spawn {
-                    command: vec!["foot".into(), "-e".into(), "top".into()],
-                }
-                .into()
-            ))
+            Ok(Request::Action(victi_config::Action::Spawn {
+                command: vec!["foot".into(), "-e".into(), "top".into()],
+            }))
         );
         assert_eq!(
             parse("action set-layout master-stack"),
-            Ok(Request::Action(
-                crate::bindings::actions::Own::SetLayout(crate::layout::Kind::MasterStack).into()
-            ))
+            Ok(Request::Action(victi_config::Action::SetLayout {
+                layout: victi_config::LayoutKind::MasterStack
+            }))
         );
         assert!(parse("action set-layout tabs").is_err());
         assert!(parse("action next-layout").is_ok());
@@ -421,7 +416,7 @@ mod tests {
         assert!(parse("action close-window now").is_err());
         assert_eq!(
             parse("action switcher-next"),
-            Ok(Request::Action(victi_config::Action::SwitcherNext.into()))
+            Ok(Request::Action(victi_config::Action::SwitcherNext))
         );
         assert_eq!(
             parse("action focus-workspace 2 DP-1"),

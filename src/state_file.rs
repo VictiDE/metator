@@ -1,6 +1,6 @@
 //! The sizes and places of free windows kept per app id between runs
 //! (`model::Remembered`), in a small JSON file when one is named
-//! (`METATOR_STATE_FILE`, or the seam's `state_file`):
+//! (`[stacking] state_file`, or `METATOR_STATE_FILE`):
 //!
 //! ```json
 //! {"version": 1, "windows": {"foot": {"output": "DP-1", "x": 40, "y": 30, "w": 800, "h": 600}}}

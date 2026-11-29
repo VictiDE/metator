@@ -4,10 +4,8 @@
 //! Every binding is created on every seat. When the configuration changes,
 //! all bindings are destroyed and created again from the new list.
 //!
-//! Besides the configured list, metator's own actions (which victi-config
-//! cannot bind yet, `actions::Own`) have built-in chords (`policy.rs`); one
-//! is registered only when the configured list does not use its chord.
-//! Pointer bindings are in `pointer.rs`; gestures are not built yet.
+//! The list is `[[bindings]]` of `metator.toml`, whose defaults include the
+//! chords of metator's own actions. Pointer bindings are in `pointer.rs`; gestures are not built yet.
 
 pub mod actions;
 pub mod keys;
@@ -17,18 +15,16 @@ use std::collections::HashMap;
 
 use limen_protocols::window_management::client::limen_key_binding_v1::{self, LimenKeyBindingV1};
 use limen_protocols::window_management::client::limen_seat_v1::{LimenSeatV1, Modifiers};
-use victi_config::{Binding, Chord};
+use victi_config::{Action, Binding, Chord};
 use wayland_client::backend::ObjectId;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 
 use crate::conn::{Pending, Wm};
 use crate::mirror::SeatId;
 
-use actions::{Own, WmAction};
-
 struct Registered {
     proxy: LimenKeyBindingV1,
-    action: WmAction,
+    action: Action,
     seat: SeatId,
     /// The chord's modifiers, as the protocol's mask.
     modifiers: u32,
@@ -37,39 +33,20 @@ struct Registered {
 /// The bindings registered with the compositor.
 pub struct KeyBindings {
     list: Vec<Binding>,
-    /// metator's own actions with their built-in chords.
-    own: Vec<(Chord, Own)>,
     registered: HashMap<ObjectId, Registered>,
 }
 
 impl KeyBindings {
     pub fn new(list: Vec<Binding>) -> KeyBindings {
-        KeyBindings::with_own(list, crate::policy::own_bindings())
-    }
-
-    pub fn with_own(list: Vec<Binding>, own: Vec<(Chord, Own)>) -> KeyBindings {
         KeyBindings {
             list,
-            own,
             registered: HashMap::new(),
         }
     }
 
-    /// Every binding that is registered: the configured ones, then the
-    /// built-in chords of metator's own actions whose chord the list does
-    /// not use.
-    pub fn effective(&self) -> Vec<(Chord, WmAction)> {
-        let mut out: Vec<(Chord, WmAction)> = self
-            .list
-            .iter()
-            .map(|b| (b.chord.clone(), WmAction::Config(b.action.clone())))
-            .collect();
-        for (chord, action) in &self.own {
-            if !out.iter().any(|(c, _)| c == chord) {
-                out.push((chord.clone(), WmAction::Own(action.clone())));
-            }
-        }
-        out
+    /// Every binding that is registered: the configured list.
+    pub fn effective(&self) -> Vec<(Chord, Action)> {
+        self.list.iter().map(|b| (b.chord.clone(), b.action.clone())).collect()
     }
 
     /// The configured list.

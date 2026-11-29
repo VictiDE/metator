@@ -110,7 +110,9 @@ fn a_window_dragged_to_the_edge_snaps_and_its_place_is_kept_for_its_app() {
     let _ = std::fs::remove_file(&file);
     let mut h = Harness::new();
     let path = file.clone();
-    h.connect_with(stacking(), None, move |o| o.seam.state_file = Some(path));
+    h.connect_with(stacking(), None, move |o| {
+        o.config.stacking.state_file = path.to_string_lossy().into_owned()
+    });
     desktop(&mut h);
     h.add_window("w1");
     h.resize("w1", 800, 600);
@@ -155,7 +157,9 @@ fn a_window_dragged_to_the_edge_snaps_and_its_place_is_kept_for_its_app() {
     // A new metator reads it: a foot window opens there.
     let mut h = Harness::new();
     let path = file.clone();
-    h.connect_with(stacking(), None, move |o| o.seam.state_file = Some(path));
+    h.connect_with(stacking(), None, move |o| {
+        o.config.stacking.state_file = path.to_string_lossy().into_owned()
+    });
     desktop(&mut h);
     h.add_window("w2");
     let log = h.update();
@@ -169,16 +173,16 @@ const ALT: u32 = 8;
 
 #[test]
 fn named_workspaces_back_and_forth_and_a_workspace_to_another_output() {
-    use metator::model::NamedWorkspace;
+    use victi_config::WorkspaceConfig;
     let path = socket_path("named");
     let mut h = Harness::new();
     let socket = path.clone();
     h.connect_with(MetatorConfig::default(), None, move |o| {
         o.ipc_socket = Some(socket);
-        o.seam.workspaces = vec![NamedWorkspace {
+        o.config.workspaces = vec![WorkspaceConfig {
             name: "web".into(),
             output: None,
-            layout: Some(metator::layout::Kind::Monocle),
+            layout: Some(victi_config::LayoutKind::Monocle),
         }];
     });
     desktop(&mut h);
@@ -221,5 +225,90 @@ fn named_workspaces_back_and_forth_and_a_workspace_to_another_output() {
         true,
         "a name is taken as is"
     );
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+fn from_toml(source: &str) -> MetatorConfig {
+    victi_config::load_str(std::path::Path::new("metator.toml"), source).expect("valid configuration")
+}
+
+#[test]
+fn layouts_workspaces_and_rules_come_from_the_configuration() {
+    let path = socket_path("configured");
+    let mut h = Harness::new();
+    let socket = path.clone();
+    let config = from_toml(
+        "[layout]\ndefault = \"monocle\"\ncycle = [\"monocle\", \"grid\", \"master-stack\"]\n\
+         [layout.master_stack]\nratio = 0.7\nmasters = 1\norientation = \"top\"\n\
+         [[workspaces]]\nname = \"web\"\nlayout = \"grid\"\n\
+         [[rules]]\napp_id = \"foot\"\nalways_on_top = true\nall_workspaces = true\n",
+    );
+    h.connect_with(config, None, move |o| o.ipc_socket = Some(socket));
+    desktop(&mut h);
+    h.add_window("w1");
+    h.add_window("w2");
+    h.update();
+    let mut ipc = Ipc::connect(&path);
+    let state = ipc.request("state")["state"].clone();
+    let ws = &state["outputs"][0]["workspaces"];
+    // The named workspace has its own layout.
+    assert_eq!(
+        (&ws[0]["name"], &ws[0]["layout"]),
+        (&Value::from("web"), &Value::from("grid"))
+    );
+    // The rule's keys: on top and on every workspace.
+    assert_eq!(state["windows"][0]["always_on_top"], true);
+    assert_eq!(state["windows"][0]["all_workspaces"], true);
+
+    // next-layout goes round the configured cycle: from grid to
+    // master-stack, then back to monocle.
+    h.press(KEY_SPACE, SUPER | SHIFT);
+    h.update();
+    let state = ipc.request("state")["state"].clone();
+    assert_eq!(state["layout"], "master-stack");
+    assert_eq!(workspace(&state)["layout_state"]["ratio"], 0.7);
+    assert_eq!(workspace(&state)["layout_state"]["masters"], 1);
+    assert_eq!(workspace(&state)["layout_state"]["orientation"], "top");
+    h.press(KEY_SPACE, SUPER | SHIFT);
+    h.update();
+    assert_eq!(ipc.request("state")["state"]["layout"], "monocle");
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+#[test]
+fn a_changed_configuration_changes_layouts_and_named_workspaces_live() {
+    let path = socket_path("configured-live");
+    let (tx, rx): (Sender<ConfigEvent<MetatorConfig>>, _) = mpsc::channel();
+    let mut h = Harness::new();
+    let socket = path.clone();
+    h.connect_with(MetatorConfig::default(), Some(rx), move |o| o.ipc_socket = Some(socket));
+    desktop(&mut h);
+    h.add_window("w1");
+    h.update();
+    let mut ipc = Ipc::connect(&path);
+    let ws = |ipc: &mut Ipc| ipc.request("state")["state"]["outputs"][0]["workspaces"].clone();
+    assert_eq!(ws(&mut ipc).as_array().unwrap().len(), 2);
+
+    // A name and a new default layout: the empty workspace at the end takes
+    // the layout, the named one is made at the top.
+    let dirty = h.fake.dirty_requests;
+    tx.send(ConfigEvent::Updated(from_toml(
+        "[layout]\ndefault = \"grid\"\ncycle = [\"grid\", \"columns\"]\n[[workspaces]]\nname = \"mail\"\nlayout = \"dwindle\"\n",
+    )))
+    .unwrap();
+    h.pump_until("update_dirty", |f| f.dirty_requests > dirty);
+    h.update();
+    let list = ws(&mut ipc);
+    assert_eq!(list[0]["name"], "mail");
+    assert_eq!(list[0]["layout"], "dwindle");
+    assert_eq!(list.as_array().unwrap().last().unwrap()["layout"], "grid");
+
+    // The name goes from the file: the workspace is an ordinary one again.
+    let dirty = h.fake.dirty_requests;
+    tx.send(ConfigEvent::Updated(MetatorConfig::default())).unwrap();
+    h.pump_until("update_dirty", |f| f.dirty_requests > dirty);
+    h.update();
+    let list = ws(&mut ipc);
+    assert!(list.as_array().unwrap().iter().all(|w| w["name"].is_null()), "{list}");
     assert_eq!(h.finish(), Exit::Finished);
 }

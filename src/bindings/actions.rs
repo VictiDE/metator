@@ -1,7 +1,5 @@
 //! What each action does: the ones victi-config names (`[[bindings]]` of
-//! `metator.toml`) and metator's own that victi-config has no name for
-//! yet ([`Own`]), which the shell's socket runs by the same kind of name and
-//! which have built-in chords (`policy.rs`, the settings seam).
+//! `metator.toml`), which the shell's socket runs by the same names.
 
 use std::ffi::{OsStr, OsString};
 use std::process::{Command as Process, Stdio};
@@ -15,121 +13,21 @@ use crate::model::{Command, Vertical};
 /// column's width by.
 pub const COLUMN_STEP: f64 = 0.1;
 
-/// Every action metator runs.
-#[derive(Debug, Clone, PartialEq)]
-pub enum WmAction {
-    /// One victi-config names.
-    Config(Action),
-    /// One of metator's own.
-    Own(Own),
-}
-
-impl From<Action> for WmAction {
-    fn from(action: Action) -> WmAction {
-        WmAction::Config(action)
-    }
-}
-
-impl From<Own> for WmAction {
-    fn from(action: Own) -> WmAction {
-        WmAction::Own(action)
-    }
-}
-
-/// metator's own actions, which victi-config cannot bind yet. Their names
-/// (kebab-case, as `metator.toml` writes actions) are in [`OWN_ACTIONS`]
-/// and [`parse`].
-#[derive(Debug, Clone, PartialEq)]
-pub enum Own {
-    /// `next-layout`, `previous-layout`: the next layout of the cycle on
-    /// the focused workspace.
-    CycleLayout(bool),
-    /// `set-layout NAME`.
-    SetLayout(Kind),
-    /// `swap-left`, `-right`, `-up`, `-down`: swap the focused window with
-    /// its neighbour (columns: move the column, or the window in it).
-    Swap(Direction),
-    /// `increase-masters`, `decrease-masters`.
-    MasterCount(i32),
-    /// `rotate-layout`: the master area or the spiral's first split a
-    /// quarter turn on.
-    RotateLayout,
-    /// `cycle-column-width`, `cycle-column-width-back`: the next or
-    /// previous preset width for the focused column.
-    CycleColumnWidth(bool),
-    /// `toggle-tabbed-column`.
-    ToggleTabbed,
-    /// `centre-column`.
-    CentreColumn,
-    /// `move-column-to-workspace-up`, `-down`.
-    MoveColumnToWorkspace(Vertical),
-    /// `move-column-to-output-left`, `-right`.
-    MoveColumnToOutput(Horizontal),
-    /// `snap-left`, `-right`, `-up`, `-down`: the focused free window to a
-    /// half, a quarter, maximized, or back.
-    Snap(Direction),
-    /// `toggle-always-on-top`.
-    ToggleOnTop,
-    /// `toggle-on-all-workspaces`.
-    ToggleSticky,
-    /// `move-workspace-to-output-left`, `-right`.
-    MoveWorkspaceToOutput(Horizontal),
-    /// `focus-workspace-previous`: back and forth.
-    FocusWorkspacePrevious,
-    /// `focus-workspace NAME`: a named workspace, wherever it is.
-    FocusWorkspaceNamed(String),
-    /// `move-to-scratchpad`.
-    MoveToScratchpad,
-    /// `toggle-scratchpad`.
-    ToggleScratchpad,
-}
-
-pub fn dispatch(action: &WmAction) -> Dispatch {
-    match action {
-        WmAction::Config(action) => dispatch_config(action),
-        WmAction::Own(Own::FocusWorkspaceNamed(name)) => Dispatch::Named(name.clone()),
-        WmAction::Own(action) => Dispatch::Model(own_command(action)),
-    }
-}
-
-fn own_command(action: &Own) -> Command {
-    match action {
-        Own::FocusWorkspaceNamed(_) => unreachable!("dispatched by name"),
-        Own::CycleLayout(forward) => Command::CycleLayout(*forward),
-        Own::SetLayout(kind) => Command::SetLayout(*kind),
-        Own::Swap(direction) => Command::Layout(Message::Swap(*direction)),
-        Own::MasterCount(by) => Command::Layout(Message::MasterCount(*by)),
-        Own::RotateLayout => Command::Layout(Message::Rotate),
-        Own::CycleColumnWidth(forward) => Command::Layout(Message::CyclePresetWidth(*forward)),
-        Own::ToggleTabbed => Command::Layout(Message::ToggleTabbed),
-        Own::CentreColumn => Command::Layout(Message::CentreColumn),
-        Own::MoveColumnToWorkspace(direction) => Command::MoveColumnToWorkspace(*direction),
-        Own::MoveColumnToOutput(side) => Command::MoveColumnToOutput(*side),
-        Own::Snap(direction) => Command::Snap(*direction),
-        Own::ToggleOnTop => Command::ToggleOnTop,
-        Own::ToggleSticky => Command::ToggleSticky,
-        Own::MoveWorkspaceToOutput(side) => Command::MoveWorkspaceToOutput(*side),
-        Own::FocusWorkspacePrevious => Command::FocusWorkspacePrevious,
-        Own::MoveToScratchpad => Command::MoveToScratchpad,
-        Own::ToggleScratchpad => Command::ToggleScratchpad,
-    }
-}
-
 /// Where an action goes.
-#[derive(Debug, Clone, PartialEq)]
-pub enum Dispatch {
-    /// A change to window management state.
-    Model(Command),
-    /// Start a program.
-    Spawn(Vec<String>),
-    /// One of what metator draws: the switcher, the overview.
-    Chrome(crate::chrome::settings::ChromeAction),
-    /// Show the workspace with this name.
-    Named(String),
+pub fn dispatch(action: &Action) -> Dispatch {
+    match action {
+        Action::FocusWorkspaceNamed { name } => Dispatch::Named(name.clone()),
+        Action::Spawn { command } => Dispatch::Spawn(command.clone()),
+        Action::SwitcherNext => Dispatch::Chrome(crate::chrome::settings::ChromeAction::SwitcherNext),
+        Action::SwitcherPrevious => Dispatch::Chrome(crate::chrome::settings::ChromeAction::SwitcherPrevious),
+        Action::ToggleOverview => Dispatch::Chrome(crate::chrome::settings::ChromeAction::ToggleOverview),
+        action => Dispatch::Model(model_command(action)),
+    }
 }
 
-fn dispatch_config(action: &Action) -> Dispatch {
-    let command = match action {
+/// The model command of an action that changes window management state.
+fn model_command(action: &Action) -> Command {
+    match action {
         Action::CloseWindow => Command::CloseWindow,
         Action::FocusLeft => Command::Focus(Direction::Left),
         Action::FocusRight => Command::Focus(Direction::Right),
@@ -155,18 +53,58 @@ fn dispatch_config(action: &Action) -> Dispatch {
         Action::MoveWindowToOutputLeft => Command::MoveWindowToOutput(Horizontal::Left),
         Action::MoveWindowToOutputRight => Command::MoveWindowToOutput(Horizontal::Right),
         Action::FocusWorkspace { workspace } => Command::FocusWorkspace(*workspace as usize),
-        Action::Spawn { command } => return Dispatch::Spawn(command.clone()),
-        Action::SwitcherNext => return Dispatch::Chrome(crate::chrome::settings::ChromeAction::SwitcherNext),
-        Action::SwitcherPrevious => {
-            return Dispatch::Chrome(crate::chrome::settings::ChromeAction::SwitcherPrevious);
-        }
-        Action::ToggleOverview => return Dispatch::Chrome(crate::chrome::settings::ChromeAction::ToggleOverview),
-    };
-    Dispatch::Model(command)
+        Action::NextLayout => Command::CycleLayout(true),
+        Action::PreviousLayout => Command::CycleLayout(false),
+        Action::SetLayout { layout } => Command::SetLayout((*layout).into()),
+        Action::SwapLeft => Command::Layout(Message::Swap(Direction::Left)),
+        Action::SwapRight => Command::Layout(Message::Swap(Direction::Right)),
+        Action::SwapUp => Command::Layout(Message::Swap(Direction::Up)),
+        Action::SwapDown => Command::Layout(Message::Swap(Direction::Down)),
+        Action::IncreaseMasters => Command::Layout(Message::MasterCount(1)),
+        Action::DecreaseMasters => Command::Layout(Message::MasterCount(-1)),
+        Action::RotateLayout => Command::Layout(Message::Rotate),
+        Action::CycleColumnWidth => Command::Layout(Message::CyclePresetWidth(true)),
+        Action::CycleColumnWidthBack => Command::Layout(Message::CyclePresetWidth(false)),
+        Action::ToggleTabbedColumn => Command::Layout(Message::ToggleTabbed),
+        Action::CentreColumn => Command::Layout(Message::CentreColumn),
+        Action::MoveColumnToWorkspaceUp => Command::MoveColumnToWorkspace(Vertical::Up),
+        Action::MoveColumnToWorkspaceDown => Command::MoveColumnToWorkspace(Vertical::Down),
+        Action::MoveColumnToOutputLeft => Command::MoveColumnToOutput(Horizontal::Left),
+        Action::MoveColumnToOutputRight => Command::MoveColumnToOutput(Horizontal::Right),
+        Action::SnapLeft => Command::Snap(Direction::Left),
+        Action::SnapRight => Command::Snap(Direction::Right),
+        Action::SnapUp => Command::Snap(Direction::Up),
+        Action::SnapDown => Command::Snap(Direction::Down),
+        Action::ToggleAlwaysOnTop => Command::ToggleOnTop,
+        Action::ToggleOnAllWorkspaces => Command::ToggleSticky,
+        Action::MoveWorkspaceToOutputLeft => Command::MoveWorkspaceToOutput(Horizontal::Left),
+        Action::MoveWorkspaceToOutputRight => Command::MoveWorkspaceToOutput(Horizontal::Right),
+        Action::FocusWorkspacePrevious => Command::FocusWorkspacePrevious,
+        Action::MoveToScratchpad => Command::MoveToScratchpad,
+        Action::ToggleScratchpad => Command::ToggleScratchpad,
+        Action::FocusWorkspaceNamed { .. }
+        | Action::Spawn { .. }
+        | Action::SwitcherNext
+        | Action::SwitcherPrevious
+        | Action::ToggleOverview => unreachable!("dispatched by their own variants"),
+    }
+}
+
+/// Where an action goes.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Dispatch {
+    /// A change to window management state.
+    Model(Command),
+    /// Start a program.
+    Spawn(Vec<String>),
+    /// One of what metator draws: the switcher, the overview.
+    Chrome(crate::chrome::settings::ChromeAction),
+    /// Show the workspace with this name.
+    Named(String),
 }
 
 /// The actions without arguments, by the names `metator.toml` uses.
-const SIMPLE_ACTIONS: &[(&str, Action)] = &[
+pub const SIMPLE_ACTIONS: &[(&str, Action)] = &[
     ("close-window", Action::CloseWindow),
     ("focus-left", Action::FocusLeft),
     ("focus-right", Action::FocusRight),
@@ -194,106 +132,83 @@ const SIMPLE_ACTIONS: &[(&str, Action)] = &[
     ("switcher-next", Action::SwitcherNext),
     ("switcher-previous", Action::SwitcherPrevious),
     ("toggle-overview", Action::ToggleOverview),
+    ("next-layout", Action::NextLayout),
+    ("previous-layout", Action::PreviousLayout),
+    ("swap-left", Action::SwapLeft),
+    ("swap-right", Action::SwapRight),
+    ("swap-up", Action::SwapUp),
+    ("swap-down", Action::SwapDown),
+    ("increase-masters", Action::IncreaseMasters),
+    ("decrease-masters", Action::DecreaseMasters),
+    ("rotate-layout", Action::RotateLayout),
+    ("cycle-column-width", Action::CycleColumnWidth),
+    ("cycle-column-width-back", Action::CycleColumnWidthBack),
+    ("toggle-tabbed-column", Action::ToggleTabbedColumn),
+    ("centre-column", Action::CentreColumn),
+    ("move-column-to-workspace-up", Action::MoveColumnToWorkspaceUp),
+    ("move-column-to-workspace-down", Action::MoveColumnToWorkspaceDown),
+    ("move-column-to-output-left", Action::MoveColumnToOutputLeft),
+    ("move-column-to-output-right", Action::MoveColumnToOutputRight),
+    ("snap-left", Action::SnapLeft),
+    ("snap-right", Action::SnapRight),
+    ("snap-up", Action::SnapUp),
+    ("snap-down", Action::SnapDown),
+    ("toggle-always-on-top", Action::ToggleAlwaysOnTop),
+    ("toggle-on-all-workspaces", Action::ToggleOnAllWorkspaces),
+    ("move-workspace-to-output-left", Action::MoveWorkspaceToOutputLeft),
+    ("move-workspace-to-output-right", Action::MoveWorkspaceToOutputRight),
+    ("focus-workspace-previous", Action::FocusWorkspacePrevious),
+    ("move-to-scratchpad", Action::MoveToScratchpad),
+    ("toggle-scratchpad", Action::ToggleScratchpad),
 ];
 
-/// metator's own actions without arguments, by name.
-pub const OWN_ACTIONS: &[(&str, Own)] = &[
-    ("next-layout", Own::CycleLayout(true)),
-    ("previous-layout", Own::CycleLayout(false)),
-    ("swap-left", Own::Swap(Direction::Left)),
-    ("swap-right", Own::Swap(Direction::Right)),
-    ("swap-up", Own::Swap(Direction::Up)),
-    ("swap-down", Own::Swap(Direction::Down)),
-    ("increase-masters", Own::MasterCount(1)),
-    ("decrease-masters", Own::MasterCount(-1)),
-    ("rotate-layout", Own::RotateLayout),
-    ("cycle-column-width", Own::CycleColumnWidth(true)),
-    ("cycle-column-width-back", Own::CycleColumnWidth(false)),
-    ("toggle-tabbed-column", Own::ToggleTabbed),
-    ("centre-column", Own::CentreColumn),
-    ("move-column-to-workspace-up", Own::MoveColumnToWorkspace(Vertical::Up)),
-    (
-        "move-column-to-workspace-down",
-        Own::MoveColumnToWorkspace(Vertical::Down),
-    ),
-    ("move-column-to-output-left", Own::MoveColumnToOutput(Horizontal::Left)),
-    (
-        "move-column-to-output-right",
-        Own::MoveColumnToOutput(Horizontal::Right),
-    ),
-    ("snap-left", Own::Snap(Direction::Left)),
-    ("snap-right", Own::Snap(Direction::Right)),
-    ("snap-up", Own::Snap(Direction::Up)),
-    ("snap-down", Own::Snap(Direction::Down)),
-    ("toggle-always-on-top", Own::ToggleOnTop),
-    ("toggle-on-all-workspaces", Own::ToggleSticky),
-    (
-        "move-workspace-to-output-left",
-        Own::MoveWorkspaceToOutput(Horizontal::Left),
-    ),
-    (
-        "move-workspace-to-output-right",
-        Own::MoveWorkspaceToOutput(Horizontal::Right),
-    ),
-    ("focus-workspace-previous", Own::FocusWorkspacePrevious),
-    ("move-to-scratchpad", Own::MoveToScratchpad),
-    ("toggle-scratchpad", Own::ToggleScratchpad),
-];
-
-/// Every action name the IPC accepts: all the actions victi-config can bind
-/// and metator's own.
+/// Every action name the IPC accepts: all the actions victi-config can bind.
 pub fn names() -> Vec<&'static str> {
     let mut names: Vec<&str> = SIMPLE_ACTIONS.iter().map(|(n, _)| *n).collect();
-    names.extend(["focus-workspace", "spawn"]);
-    names.extend(OWN_ACTIONS.iter().map(|(n, _)| *n));
-    names.push("set-layout");
+    names.extend(["focus-workspace", "spawn", "set-layout"]);
     names
 }
 
-/// The name of one of metator's own actions (without its arguments).
-pub fn own_name(action: &Own) -> Option<&'static str> {
+/// The name of an action as `metator.toml` writes it (without its arguments).
+pub fn name(action: &Action) -> &'static str {
     match action {
-        Own::SetLayout(_) => return Some("set-layout"),
-        Own::FocusWorkspaceNamed(_) => return Some("focus-workspace"),
-        _ => {}
+        Action::FocusWorkspace { .. } | Action::FocusWorkspaceNamed { .. } => "focus-workspace",
+        Action::Spawn { .. } => "spawn",
+        Action::SetLayout { .. } => "set-layout",
+        other => SIMPLE_ACTIONS
+            .iter()
+            .find(|(_, a)| a == other)
+            .map_or("", |(name, _)| name),
     }
-    OWN_ACTIONS.iter().find(|(_, a)| a == action).map(|(n, _)| *n)
 }
 
 /// Parses an action name and its arguments, as the IPC gets them:
-/// `spawn PROGRAM ARGS...`, `focus-workspace N` (from 1), `set-layout
-/// NAME`, every other action without arguments.
-pub fn parse(name: &str, args: &[String]) -> Result<WmAction, String> {
+/// `spawn PROGRAM ARGS...`, `focus-workspace N` (from 1) or `focus-workspace
+/// NAME`, `set-layout NAME`, every other action without arguments.
+pub fn parse(name: &str, args: &[String]) -> Result<Action, String> {
     if let Some((_, action)) = SIMPLE_ACTIONS.iter().find(|(n, _)| *n == name) {
         return if args.is_empty() {
-            Ok(action.clone().into())
-        } else {
-            Err(format!("action \"{name}\" takes no arguments"))
-        };
-    }
-    if let Some((_, action)) = OWN_ACTIONS.iter().find(|(n, _)| *n == name) {
-        return if args.is_empty() {
-            Ok(action.clone().into())
+            Ok(action.clone())
         } else {
             Err(format!("action \"{name}\" takes no arguments"))
         };
     }
     match name {
-        "spawn" if !args.is_empty() && !args[0].is_empty() => Ok(Action::Spawn { command: args.to_vec() }.into()),
+        "spawn" if !args.is_empty() && !args[0].is_empty() => Ok(Action::Spawn { command: args.to_vec() }),
         "spawn" => Err("action \"spawn\" needs a program: spawn PROGRAM [ARGS...]".into()),
         "focus-workspace" => match args {
             [n] => match n.parse::<u32>() {
-                Ok(workspace) if workspace >= 1 => Ok(Action::FocusWorkspace { workspace }.into()),
+                Ok(workspace) if workspace >= 1 => Ok(Action::FocusWorkspace { workspace }),
                 Ok(_) => Err(format!("focus-workspace wants a number from 1, got \"{n}\"")),
                 // Not a number: a named workspace.
-                Err(_) if !n.is_empty() => Ok(Own::FocusWorkspaceNamed(n.clone()).into()),
+                Err(_) if !n.is_empty() => Ok(Action::FocusWorkspaceNamed { name: n.clone() }),
                 Err(_) => Err("focus-workspace wants a number from 1 or a workspace's name".into()),
             },
-            _ => Err("action \"focus-workspace\" needs one number: focus-workspace N".into()),
+            _ => Err("action \"focus-workspace\" needs one number or name: focus-workspace N".into()),
         },
         "set-layout" => match args {
             [layout] => Kind::from_name(layout)
-                .map(|k| Own::SetLayout(k).into())
+                .map(|k| Action::SetLayout { layout: k.into() })
                 .ok_or_else(|| {
                     format!(
                         "unknown layout \"{layout}\" (expected one of {})",
