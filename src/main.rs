@@ -11,14 +11,13 @@ use metator::bindings::actions;
 use metator::policy::Policy;
 use metator::{Exit, Options};
 use tracing_subscriber::EnvFilter;
-use metator::chrome::settings::ChromeConfig;
 use victi_config::{MetatorConfig, SharedConfig};
 use wayland_client::Connection;
 
 const USAGE: &str = "usage: metator [--config-dir DIR] [--scenes DIR | --no-scenes] [--client-display NAME]
        metator msg REQUEST...
 
-  --config-dir DIR   read metator.toml, metator-extra.toml and victi.toml
+  --config-dir DIR   read metator.toml and victi.toml
                      from DIR (default: $XDG_CONFIG_HOME/victi or ~/.config/victi)
   --scenes DIR       draw frames, the switcher and the overview with the
                      scenes of the victi-shell at DIR (its wm/ folder); default
@@ -141,7 +140,9 @@ fn main() -> ExitCode {
     };
 
     let config = match victi_config::load_dir::<MetatorConfig>(&dir) {
-        Ok(config) => match Policy::from_config(&config) {
+        Ok(config) => match Policy::from_config(&config)
+            .and_then(|_| metator::chrome::settings::ChromeSettings::from_config(&config.frames))
+        {
             Ok(_) => config,
             Err(e) => {
                 tracing::warn!("using the default configuration: {e}");
@@ -174,20 +175,10 @@ fn main() -> ExitCode {
         }
         None => tracing::info!("no scenes: windows keep their own decorations"),
     }
-    match victi_config::load_dir::<ChromeConfig>(&dir).map_err(|e| e.to_string()).and_then(|c| c.settings()) {
+    match metator::chrome::settings::ChromeSettings::from_config(&options.config.frames) {
         Ok(settings) => options.chrome.settings = settings,
-        Err(e) => tracing::warn!("ignoring metator-extra.toml: {e}"),
+        Err(e) => tracing::warn!("frames: using the default settings: {e}"),
     }
-    let _watch_extra = match victi_config::watch_channel::<ChromeConfig>(&dir) {
-        Ok((handle, events)) => {
-            options.chrome.settings_events = Some(events);
-            Some(handle)
-        }
-        Err(e) => {
-            tracing::warn!("changes to metator-extra.toml will not apply live: {e}");
-            None
-        }
-    };
     match victi_config::load_dir::<SharedConfig>(&dir) {
         Ok(shared) => options.chrome.appearance = shared.appearance,
         Err(e) => tracing::warn!("ignoring victi.toml: {e}"),

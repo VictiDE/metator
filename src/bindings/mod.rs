@@ -24,6 +24,8 @@ struct Registered {
     proxy: LimenKeyBindingV1,
     action: Action,
     seat: SeatId,
+    /// The chord's modifiers, as the protocol's mask.
+    modifiers: u32,
 }
 
 /// The bindings registered with the compositor.
@@ -61,6 +63,7 @@ impl KeyBindings {
                     proxy,
                     action: binding.action.clone(),
                     seat: seat_id,
+                    modifiers,
                 },
             );
         }
@@ -97,9 +100,6 @@ impl KeyBindings {
         }
     }
 
-    fn action(&self, id: &ObjectId) -> Option<&Action> {
-        self.registered.get(id).map(|r| &r.action)
-    }
 }
 
 impl Dispatch<LimenKeyBindingV1, ()> for Wm {
@@ -112,10 +112,17 @@ impl Dispatch<LimenKeyBindingV1, ()> for Wm {
         _: &QueueHandle<Self>,
     ) {
         if let limen_key_binding_v1::Event::Pressed = event
-            && let Some(action) = wm.bindings.action(&proxy.id())
+            && let Some(r) = wm.bindings.registered.get(&proxy.id())
         {
-            tracing::debug!("binding pressed: {action:?}");
-            wm.pending.push(Pending::Action(action.clone()));
+            tracing::debug!("binding pressed: {:?}", r.action);
+            match crate::chrome::settings::ChromeAction::of(&r.action) {
+                // The switcher stays open while the chord's modifiers are held.
+                Some(action) => {
+                    let mask = r.modifiers;
+                    wm.chrome_action(action, Some(mask));
+                }
+                None => wm.pending.push(Pending::Action(r.action.clone())),
+            }
         }
     }
 }

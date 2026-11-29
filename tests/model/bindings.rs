@@ -12,11 +12,26 @@ fn chord(s: &str) -> Chord {
 
 #[test]
 fn every_default_binding_has_a_keysym_and_a_model_command_or_spawn() {
+    let defaults = MetatorConfig::default().bindings;
+    for (chord, action) in [
+        ("Alt+Tab", Action::SwitcherNext),
+        ("Alt+Shift+Tab", Action::SwitcherPrevious),
+        ("Super+Tab", Action::ToggleOverview),
+    ] {
+        assert!(
+            defaults.iter().any(|b| b.chord.to_string() == chord && b.action == action),
+            "{chord} is not bound to {action:?} by default"
+        );
+    }
     for binding in MetatorConfig::default().bindings {
         assert!(keys::chord(&binding.chord).is_some(), "{}", binding.chord);
         match (&binding.action, dispatch(&binding.action)) {
             (Action::Spawn { .. }, Dispatch::Spawn(_)) => {}
             (_, Dispatch::Model(_)) => {}
+            (
+                Action::SwitcherNext | Action::SwitcherPrevious | Action::ToggleOverview,
+                Dispatch::Chrome(_),
+            ) => {}
             (action, other) => panic!("{action:?} dispatches to {other:?}"),
         }
     }

@@ -3,14 +3,12 @@
 //! the switcher, the overview) to the window manager's client, like to any
 //! other client. metator hands them to the scenes and acts on some itself:
 //!
-//! - **Moves and resizes from a frame are metator's own.** The press on the
-//!   frame gives it every pointer motion until the release (the implicit
-//!   grab every compositor makes), so metator moves or resizes the window
-//!   from those motions (direct mode, as for any grab) and limen runs no
-//!   pointer operation. That keeps the scene seeing the release, and keeps
-//!   limen's own implicit grab from being left behind (limen swallows the
-//!   release during a pointer operation, after which the surface keeps the
-//!   pointer, in the coordinates it had).
+//! - **Moves and resizes from a frame are pointer operations of limen's**,
+//!   as for a window's own request: limen takes the pointer from the frame
+//!   (the frame gets `leave`, and its scene hears the buttons go up then),
+//!   ends the implicit grab of the press, and measures the motion from the
+//!   press (`pointer_op_started`), so the point grabbed stays under the
+//!   pointer exactly although the operation starts a few pixels later.
 //! - **A move from the title bar starts only once the pointer moves** (4
 //!   px with the button held): a double click (maximize) must reach the
 //!   frame as two clicks.
@@ -32,9 +30,9 @@ use wayland_protocols::wp::cursor_shape::v1::client::wp_cursor_shape_manager_v1:
 
 use super::keys::{Key, mask};
 use super::stage::{Mods, Pointer};
-use crate::conn::{Pending, Wm};
+use crate::conn::Wm;
 use crate::geom::PointF;
-use crate::model::{Input as ModelInput, SeatId, WindowId};
+use crate::model::{SeatId, WindowId};
 
 /// How far the pointer moves with the button held before a press on the
 /// title bar becomes a move.
@@ -68,8 +66,6 @@ pub struct Input {
     press: Option<(WindowId, f64, f64)>,
     /// The frame said `wm_move` for this press.
     move_armed: Option<WindowId>,
-    /// A grab started from a frame, until the pointer operation has it.
-    grab: Option<WindowId>,
     keyboard_on: Option<Owner>,
     mods: u32,
 }
@@ -101,7 +97,6 @@ impl Input {
             held: Vec::new(),
             press: None,
             move_armed: None,
-            grab: None,
             keyboard_on: None,
             mods: 0,
         }
@@ -146,8 +141,7 @@ impl Input {
         !self.held.is_empty() && self.pointer_on == Some(Owner::Frame(id))
     }
 
-    pub fn grab_started(&mut self, id: WindowId) {
-        self.grab = Some(id);
+    pub fn grab_started(&mut self) {
         self.move_armed = None;
     }
 
@@ -165,9 +159,6 @@ impl Input {
         }
         if self.move_armed == Some(id) {
             self.move_armed = None;
-        }
-        if self.grab == Some(id) {
-            self.grab = None;
         }
     }
 
@@ -228,12 +219,6 @@ impl Wm {
 
     fn pointer_moved(&mut self) {
         let at = self.chrome.input.at;
-        if self.chrome.input.grab.is_some() {
-            if let Some(seat) = self.model_seat() {
-                self.frame_grab_motion(seat);
-            }
-            return;
-        }
         match self.chrome.input.pointer_on {
             Some(Owner::Frame(id)) => {
                 if self.chrome.input.move_armed == Some(id)
@@ -295,55 +280,7 @@ impl Wm {
 
     fn pointer_released(&mut self) {
         self.chrome.input.move_armed = None;
-        let Some(id) = self.chrome.input.grab.take() else {
-            self.chrome.input.press = None;
-            return;
-        };
-        let Some(seat) = self.model_seat() else {
-            return;
-        };
-        // Not started yet: it never starts.
-        let queued = self
-            .pending
-            .iter()
-            .position(|p| matches!(p, Pending::Input(ModelInput::FrameGrab { id: w, .. }) if *w == id));
-        match queued {
-            Some(i) => {
-                self.pending.remove(i);
-            }
-            None => {
-                self.frame_grab_motion(seat);
-                self.pending.push(Pending::Input(ModelInput::PointerOpReleased {
-                    seat,
-                    velocity: PointF::default(),
-                }));
-                self.manager.update_dirty();
-            }
-        }
         self.chrome.input.press = None;
-    }
-
-    /// The pointer's total motion since the press on the frame, for the
-    /// grab the frame drives (only the latest total is kept in the queue).
-    fn frame_grab_motion(&mut self, seat: SeatId) {
-        let Some((_, x, y)) = self.chrome.input.press else {
-            return;
-        };
-        let at = self.chrome.input.at;
-        let delta = PointF::new(at.0 - x, at.1 - y);
-        let last = self
-            .pending
-            .iter_mut()
-            .rev()
-            .find_map(|p| match p {
-                Pending::Input(ModelInput::PointerOpMotion { seat: s, delta }) if *s == seat => Some(delta),
-                _ => None,
-            });
-        match last {
-            Some(d) => *d = delta,
-            None => self.pending.push(Pending::Input(ModelInput::PointerOpMotion { seat, delta })),
-        }
-        self.manager.update_dirty();
     }
 
     fn key_pressed(&mut self, key: Key) {
@@ -403,12 +340,8 @@ impl Dispatch<WlPointer, ()> for Wm {
             }
             wl_pointer::Event::Leave { .. } => {
                 let owner = wm.chrome.input.pointer_on.take();
-                // Left with a button down (the frame's grab normally keeps
-                // the pointer): whatever the frame drove ends here, and the
-                // scene hears the buttons go up.
-                if wm.chrome.input.grab.is_some() {
-                    wm.pointer_released();
-                }
+                // Left with a button down (a pointer operation took the
+                // pointer): the scene hears the buttons go up.
                 wm.chrome.input.move_armed = None;
                 for button in std::mem::take(&mut wm.chrome.input.held) {
                     wm.to_stage(owner, Pointer::Button(button, false));

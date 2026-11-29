@@ -63,8 +63,9 @@ pub enum Request {
     Version,
     Subscribe,
     Action(victi_config::Action),
-    /// One of metator's own actions (the switcher, the overview).
-    Chrome(crate::chrome::settings::ChromeAction),
+    /// An action on a named output (`focus-workspace N OUTPUT`,
+    /// `focus-output NAME`).
+    OnOutput(crate::inbox::OutputRequest),
 }
 
 /// Splits a line into words: spaces separate, double quotes group (with
@@ -130,12 +131,22 @@ pub fn parse(line: &str) -> Result<Request, String> {
                     actions::names().join(", ")
                 ));
             };
-            if let Some(action) = crate::chrome::settings::ChromeAction::parse(name) {
-                return if args.is_empty() {
-                    Ok(Request::Chrome(action))
-                } else {
-                    Err(format!("action \"{name}\" takes no arguments"))
-                };
+            use crate::inbox::OutputRequest;
+            match (name.as_str(), args) {
+                ("focus-workspace", [n, output]) => {
+                    return match n.parse::<usize>() {
+                        Ok(workspace) if workspace >= 1 => Ok(Request::OnOutput(OutputRequest::FocusWorkspace {
+                            workspace,
+                            output: output.clone(),
+                        })),
+                        _ => Err(format!("focus-workspace wants a number from 1, got \"{n}\"")),
+                    };
+                }
+                ("focus-output", [output]) => return Ok(Request::OnOutput(OutputRequest::Focus(output.clone()))),
+                ("focus-output", _) => {
+                    return Err("action \"focus-output\" needs an output name: focus-output NAME".into());
+                }
+                _ => {}
             }
             actions::parse(name, args).map(Request::Action)
         }
@@ -298,11 +309,8 @@ fn serve(stream: UnixStream, shared: &Shared) {
                 subscribe(out, shared);
                 return;
             }
-            Ok(Request::Chrome(action)) => {
-                if shared
-                    .inbox
-                    .send(Inbound::Chrome(crate::chrome::ChromeMessage::Action(action)))
-                {
+            Ok(Request::OnOutput(request)) => {
+                if shared.inbox.send(Inbound::OnOutput(request)) {
                     json!({ "ok": true })
                 } else {
                     json!({ "ok": false, "error": "metator is shutting down" })
@@ -384,6 +392,23 @@ mod tests {
         );
         assert!(parse("action spawn").is_err());
         assert!(parse("action close-window now").is_err());
+        assert_eq!(
+            parse("action switcher-next"),
+            Ok(Request::Action(victi_config::Action::SwitcherNext))
+        );
+        assert_eq!(
+            parse("action focus-workspace 2 DP-1"),
+            Ok(Request::OnOutput(crate::inbox::OutputRequest::FocusWorkspace {
+                workspace: 2,
+                output: "DP-1".into(),
+            }))
+        );
+        assert!(parse("action focus-workspace 0 DP-1").is_err());
+        assert_eq!(
+            parse("action focus-output HDMI-A-1"),
+            Ok(Request::OnOutput(crate::inbox::OutputRequest::Focus("HDMI-A-1".into())))
+        );
+        assert!(parse("action focus-output").is_err());
         assert!(parse("action").is_err());
         assert!(parse("").is_err());
     }

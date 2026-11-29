@@ -200,10 +200,12 @@ impl Wm {
                     // Compiling the regular expressions of the rules is
                     // what victi-config leaves to us; a configuration they
                     // refuse is not applied, like any other invalid file.
-                    match Policy::from_config(&config) {
-                        Ok(policy) => {
+                    let chrome = crate::chrome::settings::ChromeSettings::from_config(&config.frames);
+                    match Policy::from_config(&config).and_then(|p| chrome.map(|c| (p, c))) {
+                        Ok((policy, chrome)) => {
                             tracing::info!("configuration changed");
                             self.wire.pending_policy = Some(policy);
+                            self.chrome_settings_changed(chrome);
                             self.pending_config = Some(config);
                             self.manager.update_dirty();
                         }
@@ -230,7 +232,7 @@ impl Wm {
         for input in self.mirror.output_inputs() {
             self.model.apply(input);
         }
-        self.feed(qh);
+        self.feed();
         for pending in std::mem::take(&mut self.pending) {
             match pending {
                 Pending::Input(input) => {
@@ -240,6 +242,7 @@ impl Wm {
                 Pending::Action(action) => match actions::dispatch(&action) {
                     actions::Dispatch::Model(command) => self.model.apply(Input::Command(command)),
                     actions::Dispatch::Spawn(command) => (self.spawn)(&command),
+                    actions::Dispatch::Chrome(action) => self.chrome_action(action, None),
                 },
             }
         }

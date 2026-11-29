@@ -19,6 +19,8 @@ pub enum Dispatch {
     Model(Command),
     /// Start a program.
     Spawn(Vec<String>),
+    /// One of what metator draws: the switcher, the overview.
+    Chrome(crate::chrome::settings::ChromeAction),
 }
 
 pub fn dispatch(action: &Action) -> Dispatch {
@@ -49,6 +51,11 @@ pub fn dispatch(action: &Action) -> Dispatch {
         Action::MoveWindowToOutputRight => Command::MoveWindowToOutput(Horizontal::Right),
         Action::FocusWorkspace { workspace } => Command::FocusWorkspace(*workspace as usize),
         Action::Spawn { command } => return Dispatch::Spawn(command.clone()),
+        Action::SwitcherNext => return Dispatch::Chrome(crate::chrome::settings::ChromeAction::SwitcherNext),
+        Action::SwitcherPrevious => {
+            return Dispatch::Chrome(crate::chrome::settings::ChromeAction::SwitcherPrevious);
+        }
+        Action::ToggleOverview => return Dispatch::Chrome(crate::chrome::settings::ChromeAction::ToggleOverview),
     };
     Dispatch::Model(command)
 }
@@ -79,6 +86,9 @@ const SIMPLE_ACTIONS: &[(&str, Action)] = &[
     ("toggle-fullscreen", Action::ToggleFullscreen),
     ("move-window-to-output-left", Action::MoveWindowToOutputLeft),
     ("move-window-to-output-right", Action::MoveWindowToOutputRight),
+    ("switcher-next", Action::SwitcherNext),
+    ("switcher-previous", Action::SwitcherPrevious),
+    ("toggle-overview", Action::ToggleOverview),
 ];
 
 /// Every action name the IPC accepts: all the actions victi-config can bind.

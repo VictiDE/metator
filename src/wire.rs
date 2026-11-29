@@ -167,6 +167,10 @@ pub fn seat_input(seat: crate::mirror::SeatId, event: &limen_seat_v1::Event) -> 
             seat,
             at: PointF::new(x, y),
         },
+        Event::PointerOpStarted { x, y } => Input::PointerOpStarted {
+            seat,
+            at: PointF::new(x, y),
+        },
         Event::PointerOpMotion { dx, dy } => Input::PointerOpMotion {
             seat,
             delta: PointF::new(dx, dy),
@@ -186,8 +190,8 @@ pub fn window_request(mirror: &Mirror, event: &limen_window_v1::Event) -> Option
         mirror.seat_id(&seat.id()).map(|s| SeatId(s.0))
     };
     Some(match event {
-        Event::MoveRequested { seat: s } => Request::Move { seat: seat(s)? },
-        Event::ResizeRequested { seat: s, edges } => {
+        Event::MoveRequested { seat: s, .. } => Request::Move { seat: seat(s)? },
+        Event::ResizeRequested { seat: s, edges, .. } => {
             let bits = match edges {
                 WEnum::Value(e) => e.bits(),
                 WEnum::Unknown(bits) => *bits,
@@ -211,10 +215,10 @@ pub fn window_request(mirror: &Mirror, event: &limen_window_v1::Event) -> Option
 impl Wm {
     /// At the start of an update, before the queue: a new policy, output
     /// geometry and identity, changed window properties.
-    pub(crate) fn feed(&mut self, qh: &QueueHandle<Wm>) {
+    pub(crate) fn feed(&mut self) {
         // Frames, the switcher and the overview first: what they ask for
         // goes into the model like everything else (`chrome/`).
-        self.chrome_feed(qh);
+        self.chrome_feed();
         if let Some(policy) = self.wire.pending_policy.take() {
             if policy.rules != self.wire.policy.rules {
                 self.model.apply(Input::Rules(policy.rules.clone()));
@@ -405,9 +409,33 @@ impl Wm {
         let mut dirty = false;
         for message in self.wire.inbox.drain() {
             match message {
-                Inbound::Action(action) => {
-                    self.pending.push(Pending::Action(action));
-                    dirty = true;
+                // From the shell's socket: no modifier keeps the switcher open.
+                Inbound::Action(action) => match crate::chrome::settings::ChromeAction::of(&action) {
+                    Some(action) => self.chrome_action(action, None),
+                    None => {
+                        self.pending.push(Pending::Action(action));
+                        dirty = true;
+                    }
+                },
+                Inbound::OnOutput(request) => {
+                    use crate::inbox::OutputRequest;
+                    let id = |name: &str| self.model.outputs().iter().find(|o| o.key == name).map(|o| o.id);
+                    let command = match &request {
+                        OutputRequest::FocusWorkspace { workspace, output } => id(output).map(|output| {
+                            crate::model::Command::FocusWorkspaceOn {
+                                output,
+                                workspace: *workspace,
+                            }
+                        }),
+                        OutputRequest::Focus(output) => id(output).map(crate::model::Command::FocusOutputId),
+                    };
+                    match command {
+                        Some(command) => {
+                            self.pending.push(Pending::Input(Input::Command(command)));
+                            dirty = true;
+                        }
+                        None => tracing::info!("ipc: {request:?}: no such output"),
+                    }
                 }
                 Inbound::Chrome(message) => self.chrome_message(message),
             }

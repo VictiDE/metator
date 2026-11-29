@@ -8,12 +8,13 @@
 //!
 //! - [`geometry`]: insets, inner and outer boxes, where a decoration goes,
 //!   the content's clip, buttons and hit zones.
-//! - [`settings`]: the settings seam (`metator-extra.toml`) and the theme.
+//! - [`settings`]: `[frames]` of `metator.toml` as the chrome takes it, and
+//!   the theme.
 //! - [`switcher`], [`overview`], [`menu`]: their state and layout as plain
 //!   data.
 //! - [`stage`], [`scaena`]: the scene runtime.
 //! - `input.rs`: the seat on metator's connection (pointer and keyboard on
-//!   its surfaces), `bindings.rs`: the key bindings of the seam.
+//!   its surfaces), `bindings.rs`: the modifiers of the switcher's binding.
 //!
 //! How it fits into an update (`conn.rs`, `wire.rs`):
 //!
@@ -69,7 +70,7 @@ use crate::model::{Command, Input, Mode, Request, SeatId, Targets, Vertical, Win
 use crate::motion;
 
 use geometry::{ButtonLayout, Clip, Insets, Look, LookState, Metrics};
-use settings::{ChromeAction, ChromeConfig, ChromeSettings, Hint};
+use settings::{ChromeAction, ChromeSettings, Hint};
 use stage::{Committed, Kind, SceneId, Stage, StageEvent, Ticket, Value, View};
 
 /// Makes the scene runtime once the connection is up.
@@ -87,7 +88,6 @@ pub struct ChromeOptions {
     /// the switcher and the overview are not there.
     pub stage: Option<StageFactory>,
     pub settings: ChromeSettings,
-    pub settings_events: Option<Receiver<ConfigEvent<ChromeConfig>>>,
     pub appearance: Appearance,
     pub appearance_events: Option<Receiver<ConfigEvent<SharedConfig>>>,
 }
@@ -97,7 +97,6 @@ impl Default for ChromeOptions {
         ChromeOptions {
             stage: None,
             settings: ChromeSettings::default(),
-            settings_events: None,
             appearance: Appearance::default(),
             appearance_events: None,
         }
@@ -107,9 +106,7 @@ impl Default for ChromeOptions {
 /// A message for the chrome from another thread (through the inbox).
 #[derive(Debug, Clone)]
 pub enum ChromeMessage {
-    Settings(ConfigEvent<ChromeConfig>),
     Appearance(ConfigEvent<SharedConfig>),
-    Action(ChromeAction),
 }
 
 /// What [`Wm::chrome_prepare`] decided for a window.
@@ -202,10 +199,7 @@ pub struct Chrome {
     pub(crate) input: input::Input,
     bindings: bindings::ChromeBindings,
     /// Kept to be forwarded through the inbox (see [`Wm::chrome_start_watchers`]).
-    watchers: Option<(
-        Option<Receiver<ConfigEvent<ChromeConfig>>>,
-        Option<Receiver<ConfigEvent<SharedConfig>>>,
-    )>,
+    watchers: Option<Option<Receiver<ConfigEvent<SharedConfig>>>>,
     lost_said: bool,
 }
 
@@ -252,7 +246,7 @@ impl Chrome {
         Chrome {
             stage,
             compositor,
-            bindings: bindings::ChromeBindings::new(options.settings.bindings.clone()),
+            bindings: bindings::ChromeBindings::default(),
             settings: options.settings,
             metrics,
             appearance: options.appearance,
@@ -280,7 +274,7 @@ impl Chrome {
             tickets: Vec::new(),
             catching_up: Vec::new(),
             input,
-            watchers: Some((options.settings_events, options.appearance_events)),
+            watchers: Some(options.appearance_events),
             lost_said: false,
         }
     }
@@ -407,7 +401,7 @@ impl Wm {
 
     /// Starts forwarding the settings and theme watchers to the inbox.
     pub(crate) fn chrome_start_watchers(&mut self) {
-        let Some((settings, appearance)) = self.chrome.watchers.take() else {
+        let Some(appearance) = self.chrome.watchers.take() else {
             return;
         };
         let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
@@ -415,20 +409,6 @@ impl Wm {
                 tracing::warn!("chrome: cannot start {name}: {e}");
             }
         };
-        if let Some(events) = settings
-            && let Ok(sender) = self.wire.inbox_sender()
-        {
-            spawn(
-                "metator-extra",
-                Box::new(move || {
-                    for e in events {
-                        if !sender.send(crate::inbox::Inbound::Chrome(ChromeMessage::Settings(e))) {
-                            return;
-                        }
-                    }
-                }),
-            );
-        }
         if let Some(events) = appearance
             && let Ok(sender) = self.wire.inbox_sender()
         {
@@ -448,18 +428,6 @@ impl Wm {
     /// A message from the inbox.
     pub(crate) fn chrome_message(&mut self, message: ChromeMessage) {
         match message {
-            ChromeMessage::Settings(ConfigEvent::Updated(config)) => match config.settings() {
-                Ok(settings) if settings != self.chrome.settings => {
-                    tracing::info!("metator-extra.toml changed");
-                    self.chrome.pending_settings = Some(settings);
-                    self.manager.update_dirty();
-                }
-                Ok(_) => {}
-                Err(e) => tracing::warn!("metator-extra.toml not applied: {e}"),
-            },
-            ChromeMessage::Settings(ConfigEvent::Failed(e)) => {
-                tracing::warn!("metator-extra.toml not applied, keeping the last good one: {e}")
-            }
             ChromeMessage::Appearance(ConfigEvent::Updated(shared)) => {
                 if shared.appearance != self.chrome.appearance {
                     tracing::info!("the theme changed");
@@ -470,13 +438,28 @@ impl Wm {
             ChromeMessage::Appearance(ConfigEvent::Failed(e)) => {
                 tracing::warn!("victi.toml not applied, keeping the last good one: {e}")
             }
-            // From the shell's socket: no modifier keeps the switcher open.
-            ChromeMessage::Action(action) => {
-                self.chrome.bindings.forget_mask(action);
-                self.chrome.actions.push(action);
-                self.manager.update_dirty();
-            }
         }
+    }
+
+    /// New `[frames]` settings from `metator.toml`, applied at the next
+    /// update.
+    pub(crate) fn chrome_settings_changed(&mut self, settings: ChromeSettings) {
+        if settings != self.chrome.settings {
+            self.chrome.pending_settings = Some(settings);
+            self.manager.update_dirty();
+        }
+    }
+
+    /// One of the chrome's actions, from a key binding with the modifiers
+    /// `mask` (held, they keep the switcher open), or from the shell's
+    /// socket (`None`: nothing held).
+    pub(crate) fn chrome_action(&mut self, action: ChromeAction, mask: Option<u32>) {
+        match mask {
+            Some(mask) => self.chrome.bindings.fired(action, mask),
+            None => self.chrome.bindings.forget_mask(action),
+        }
+        self.chrome.actions.push(action);
+        self.manager.update_dirty();
     }
 
     /// The scenes' events: the main loop saw the stage's descriptor.
@@ -558,16 +541,14 @@ impl Wm {
         }
     }
 
-    /// A move (no edges) or a resize from the frame. metator drives it
-    /// itself: the press gave the frame every motion until the release (an
-    /// implicit grab), so no pointer operation of limen's is needed, and
-    /// the scene sees the release as usual.
+    /// A move (no edges) or a resize from the frame: a pointer operation of
+    /// limen's, from the press (see `input.rs`).
     pub(crate) fn start_frame_grab(&mut self, id: WindowId, seat: SeatId, edges: Option<u32>) {
         let Some(from) = self.press_point(id) else {
             return;
         };
         let edges = edges.map(crate::stack::interact::Edges::from_bits);
-        self.chrome.input.grab_started(id);
+        self.chrome.input.grab_started();
         self.pending.push(Pending::Input(Input::FrameGrab { id, seat, from, edges }));
         self.manager.update_dirty();
     }
@@ -588,12 +569,8 @@ impl Wm {
 
     /// At the start of an update: new settings and theme, the actions of
     /// the switcher and the overview, frame requests.
-    pub(crate) fn chrome_feed(&mut self, qh: &QueueHandle<Wm>) {
+    pub(crate) fn chrome_feed(&mut self) {
         if let Some(settings) = self.chrome.pending_settings.take() {
-            if settings.bindings != self.chrome.settings.bindings {
-                // Made again on every seat below.
-                self.chrome.bindings.replace(settings.bindings.clone());
-            }
             self.chrome.metrics = Metrics::new(settings.title_height, self.chrome.appearance.font_size);
             self.chrome.settings = settings;
             // Every frame is drawn again with the new metrics.
@@ -613,11 +590,6 @@ impl Wm {
             // Nothing to show a switcher or an overview with: no bindings.
             self.chrome.actions.clear();
             return;
-        }
-        for (&id, seat) in &self.mirror.seats {
-            if !self.chrome.bindings.has_seat(id) {
-                self.chrome.bindings.register_seat(id, &seat.proxy, qh);
-            }
         }
         for action in std::mem::take(&mut self.chrome.actions) {
             match action {
@@ -1001,7 +973,6 @@ impl Wm {
         for id in ids {
             self.drop_frame(id);
         }
-        self.chrome.bindings.destroy_all();
         self.chrome.input.teardown();
     }
 

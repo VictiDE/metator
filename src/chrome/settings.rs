@@ -1,41 +1,21 @@
-//! The settings frames, the switcher and the overview take, and the theme.
+//! The settings frames take, and the theme.
 //!
-//! victi-config has no schema for these yet, so they live behind the same
-//! kind of seam the rules had before victi-config took them: a file of
-//! metator's own, `metator-extra.toml` in the configuration directory, read
-//! and watched through victi-config's generic loader ([`ChromeConfig`]
-//! implements `ConfigFile`). When victi-config takes these tables into
-//! `metator.toml`, only this file changes. The schema, as proposed:
-//!
-//! ```toml
-//! [frames]
-//! enabled = true                       # server-side frames at all
-//! tiled = "border"                     # tiled windows: "border" | "title" | "none"
-//! title-height = 32                    # logical pixels; grows with the font size
-//! buttons = ":minimize,maximize,close" # LEFT:RIGHT, each a list of close, maximize, minimize
-//!
-//! # Every matching rule applies, in order; later ones override.
-//! [[frames.rules]]
-//! app-id = "org.gnome.*"               # glob, or /regex/, as in [[rules]]
-//! title = "*"
-//! frame = false                        # true: a frame even if the window prefers its own
-//!                                      # (never for one that can only draw its own)
-//!
-//! # Replaces the defaults (Alt+Tab, Alt+Shift+Tab, Super+Tab).
-//! [[key-bindings]]
-//! chord = "Alt+Tab"
-//! action = "switcher-next"             # "switcher-next" | "switcher-previous" | "toggle-overview"
-//! ```
+//! `[frames]` and `[[frames.rules]]` of `metator.toml` are victi-config's
+//! ([`victi_config::FramesConfig`]; schema and validation are documented
+//! there); [`ChromeSettings::from_config`] takes them as the chrome uses
+//! them, compiling the regular expressions of the rules (which victi-config
+//! leaves to metator). The switcher's and the overview's actions
+//! (`switcher-next`, `switcher-previous`, `toggle-overview`) are key bindings
+//! of `metator.toml` like the others.
 //!
 //! The theme (scheme, accent, font, font size, reduced motion, high
 //! contrast) is victi-config's shared `victi.toml` (`[appearance]`), as the
 //! shell's scenes get it; [`theme_facts`] gives it to a scene under the names
 //! `lib/theme.scn` declares.
 
-use serde::Deserialize;
-use victi_config::{Appearance, Chord, Scheme};
+use victi_config::{Appearance, FrameButton, FramesConfig, Scheme, TiledFrame};
 
-use super::geometry::{ButtonLayout, TiledLook};
+use super::geometry::{Button, ButtonLayout, TiledLook};
 use crate::model::WindowInfo;
 use crate::rules::Pattern;
 
@@ -47,7 +27,6 @@ pub struct ChromeSettings {
     pub title_height: i32,
     pub buttons: ButtonLayout,
     pub rules: Vec<FrameRule>,
-    pub bindings: Vec<ChromeBinding>,
 }
 
 /// A rule that decides whether a window gets a frame.
@@ -58,8 +37,8 @@ pub struct FrameRule {
     pub frame: Option<bool>,
 }
 
-/// One of metator's own actions, bindable in `[[key-bindings]]` and named
-/// on the IPC.
+/// One of the actions of what metator draws (victi-config's
+/// `switcher-next`, `switcher-previous`, `toggle-overview`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ChromeAction {
     SwitcherNext,
@@ -68,36 +47,15 @@ pub enum ChromeAction {
 }
 
 impl ChromeAction {
-    pub const ALL: [(&'static str, ChromeAction); 3] = [
-        ("switcher-next", ChromeAction::SwitcherNext),
-        ("switcher-previous", ChromeAction::SwitcherPrevious),
-        ("toggle-overview", ChromeAction::ToggleOverview),
-    ];
-
-    pub fn parse(name: &str) -> Option<ChromeAction> {
-        Self::ALL.iter().find(|(n, _)| *n == name).map(|(_, a)| *a)
+    /// The action of a configured one, if it is one of these.
+    pub fn of(action: &victi_config::Action) -> Option<ChromeAction> {
+        match action {
+            victi_config::Action::SwitcherNext => Some(ChromeAction::SwitcherNext),
+            victi_config::Action::SwitcherPrevious => Some(ChromeAction::SwitcherPrevious),
+            victi_config::Action::ToggleOverview => Some(ChromeAction::ToggleOverview),
+            _ => None,
+        }
     }
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct ChromeBinding {
-    pub chord: Chord,
-    pub action: ChromeAction,
-}
-
-/// The default bindings: Alt+Tab, Alt+Shift+Tab, Super+Tab.
-pub fn default_bindings() -> Vec<ChromeBinding> {
-    [
-        ("Alt+Tab", ChromeAction::SwitcherNext),
-        ("Alt+Shift+Tab", ChromeAction::SwitcherPrevious),
-        ("Super+Tab", ChromeAction::ToggleOverview),
-    ]
-    .into_iter()
-    .map(|(chord, action)| ChromeBinding {
-        chord: chord.parse().expect("default chords parse"),
-        action,
-    })
-    .collect()
 }
 
 impl Default for ChromeSettings {
@@ -108,12 +66,53 @@ impl Default for ChromeSettings {
             title_height: super::geometry::TITLE_HEIGHT,
             buttons: ButtonLayout::default(),
             rules: Vec::new(),
-            bindings: default_bindings(),
         }
     }
 }
 
 impl ChromeSettings {
+    /// The settings `[frames]` of `metator.toml` describes. Fails when a
+    /// regular expression of a rule does not compile.
+    pub fn from_config(frames: &FramesConfig) -> Result<ChromeSettings, String> {
+        let button = |b: &FrameButton| match b {
+            FrameButton::Close => Button::Close,
+            FrameButton::Maximize => Button::Maximize,
+            FrameButton::Minimize => Button::Minimize,
+        };
+        let rules = frames
+            .rules
+            .iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let pattern = |p: &Option<victi_config::Pattern>| {
+                    p.as_ref()
+                        .map(Pattern::from_config)
+                        .transpose()
+                        .map_err(|e| format!("frames.rules[{i}]: {e}"))
+                };
+                Ok(FrameRule {
+                    app_id: pattern(&r.app_id)?,
+                    title: pattern(&r.title)?,
+                    frame: Some(r.frame),
+                })
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(ChromeSettings {
+            enabled: frames.enabled,
+            tiled: match frames.tiled {
+                TiledFrame::Border => TiledLook::Border,
+                TiledFrame::Title => TiledLook::Title,
+                TiledFrame::None => TiledLook::None,
+            },
+            title_height: frames.title_height as i32,
+            buttons: ButtonLayout {
+                left: frames.buttons.left.iter().map(button).collect(),
+                right: frames.buttons.right.iter().map(button).collect(),
+            },
+            rules,
+        })
+    }
+
     /// Whether a window gets a frame: the rules first, then what it says it
     /// supports and prefers. A window that can only draw its own decorations
     /// never gets one.
@@ -152,139 +151,6 @@ pub enum Hint {
     NoPreference,
 }
 
-// The file ---------------------------------------------------------------------
-
-/// `metator-extra.toml`, as written.
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct ChromeConfig {
-    pub version: Option<u32>,
-    pub frames: FramesEntry,
-    /// `None`: the defaults. A list replaces them.
-    pub key_bindings: Option<Vec<BindingEntry>>,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct FramesEntry {
-    pub enabled: bool,
-    pub tiled: TiledEntry,
-    pub title_height: i32,
-    pub buttons: String,
-    pub rules: Vec<FrameRuleEntry>,
-}
-
-impl Default for FramesEntry {
-    fn default() -> FramesEntry {
-        FramesEntry {
-            enabled: true,
-            tiled: TiledEntry::Border,
-            title_height: super::geometry::TITLE_HEIGHT,
-            buttons: ":minimize,maximize,close".into(),
-            rules: Vec::new(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum TiledEntry {
-    #[default]
-    Border,
-    Title,
-    None,
-}
-
-#[derive(Debug, Clone, PartialEq, Default, Deserialize)]
-#[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
-pub struct FrameRuleEntry {
-    pub app_id: Option<String>,
-    pub title: Option<String>,
-    pub frame: Option<bool>,
-}
-
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "kebab-case")]
-pub struct BindingEntry {
-    pub chord: Chord,
-    pub action: String,
-}
-
-impl ChromeConfig {
-    /// The settings the file describes.
-    pub fn settings(&self) -> Result<ChromeSettings, String> {
-        let f = &self.frames;
-        if !(16..=96).contains(&f.title_height) {
-            return Err(format!("frames.title-height must be between 16 and 96, found {}", f.title_height));
-        }
-        let buttons = ButtonLayout::parse(&f.buttons).map_err(|e| format!("frames.buttons: {e}"))?;
-        let rules = f
-            .rules
-            .iter()
-            .enumerate()
-            .map(|(i, r)| {
-                let pattern = |p: &Option<String>| {
-                    p.as_deref()
-                        .map(Pattern::parse)
-                        .transpose()
-                        .map_err(|e| format!("frames.rules[{i}]: {e}"))
-                };
-                Ok(FrameRule {
-                    app_id: pattern(&r.app_id)?,
-                    title: pattern(&r.title)?,
-                    frame: r.frame,
-                })
-            })
-            .collect::<Result<Vec<_>, String>>()?;
-        let bindings = match &self.key_bindings {
-            None => default_bindings(),
-            Some(list) => list
-                .iter()
-                .enumerate()
-                .map(|(i, b)| {
-                    let action = ChromeAction::parse(&b.action).ok_or_else(|| {
-                        format!(
-                            "key-bindings[{i}]: unknown action \"{}\" (switcher-next, switcher-previous, toggle-overview)",
-                            b.action
-                        )
-                    })?;
-                    Ok(ChromeBinding {
-                        chord: b.chord.clone(),
-                        action,
-                    })
-                })
-                .collect::<Result<Vec<_>, String>>()?,
-        };
-        Ok(ChromeSettings {
-            enabled: f.enabled,
-            tiled: match f.tiled {
-                TiledEntry::Border => TiledLook::Border,
-                TiledEntry::Title => TiledLook::Title,
-                TiledEntry::None => TiledLook::None,
-            },
-            title_height: f.title_height,
-            buttons,
-            rules,
-            bindings,
-        })
-    }
-}
-
-impl victi_config::ConfigFile for ChromeConfig {
-    const FILE_NAME: &'static str = "metator-extra.toml";
-    const DEFAULTS_TOML: &'static str =
-        "# metator settings metator.toml cannot hold yet (frames, switcher, overview); see metator's docs/architecture.md.\n";
-
-    fn validate(&self, _source: &str) -> Result<(), (String, usize)> {
-        if let Some(v) = self.version
-            && v != victi_config::CURRENT_VERSION
-        {
-            return Err((format!("expected version = {}", victi_config::CURRENT_VERSION), 0));
-        }
-        self.settings().map(|_| ()).map_err(|e| (e, 0))
-    }
-}
-
 // The theme ----------------------------------------------------------------------
 
 /// The theme facts of `lib/theme.scn`, as (name, value, is_text): the same
@@ -317,49 +183,43 @@ mod tests {
     use super::*;
 
     fn parse(source: &str) -> Result<ChromeSettings, String> {
-        let c: ChromeConfig = toml_from(source)?;
-        c.settings()
-    }
-
-    fn toml_from(source: &str) -> Result<ChromeConfig, String> {
-        victi_config::load_str(std::path::Path::new("metator-extra.toml"), source).map_err(|e| e.to_string())
+        let c: victi_config::MetatorConfig =
+            victi_config::load_str(std::path::Path::new("metator.toml"), source).map_err(|e| e.to_string())?;
+        ChromeSettings::from_config(&c.frames)
     }
 
     #[test]
     fn the_default_file_is_the_default_settings() {
-        assert_eq!(ChromeConfig::default().settings().unwrap(), ChromeSettings::default());
         assert_eq!(parse("").unwrap(), ChromeSettings::default());
     }
 
     #[test]
     fn every_setting_is_read() {
         let s = parse(
-            "[frames]\nenabled = false\ntiled = \"title\"\ntitle-height = 40\nbuttons = \"close:maximize\"\n\
-             [[frames.rules]]\napp-id = \"term*\"\nframe = false\n\
-             [[key-bindings]]\nchord = \"Super+O\"\naction = \"toggle-overview\"\n",
+            "[frames]\nenabled = false\ntiled = \"title\"\ntitle_height = 40\nbuttons = \"close:maximize\"\n\
+             [[frames.rules]]\napp_id = \"term*\"\nframe = false\n",
         )
         .unwrap();
         assert!(!s.enabled);
         assert_eq!(s.tiled, TiledLook::Title);
         assert_eq!(s.title_height, 40);
-        assert_eq!(s.buttons.left, [super::super::geometry::Button::Close]);
+        assert_eq!(s.buttons.left, [Button::Close]);
+        assert_eq!(s.buttons.right, [Button::Maximize]);
         assert_eq!(s.rules.len(), 1);
-        assert_eq!(s.bindings.len(), 1);
-        assert_eq!(s.bindings[0].action, ChromeAction::ToggleOverview);
     }
 
     #[test]
     fn bad_values_are_refused() {
-        assert!(parse("[frames]\ntitle-height = 4\n").is_err());
+        assert!(parse("[frames]\ntitle_height = 4\n").is_err());
         assert!(parse("[frames]\nbuttons = \"close,shade\"\n").is_err());
         assert!(parse("[frames]\nbuttons = \"close:close\"\n").is_err());
-        assert!(parse("[[key-bindings]]\nchord = \"Alt+Tab\"\naction = \"fly\"\n").is_err());
         assert!(parse("[frames]\nborder = 3\n").is_err());
+        assert!(parse("[[frames.rules]]\napp_id = \"/(/\"\nframe = false\n").is_err());
     }
 
     #[test]
     fn rules_and_hints_decide_the_frame() {
-        let s = parse("[[frames.rules]]\napp-id = \"term*\"\nframe = false\n[[frames.rules]]\napp-id = \"gnome*\"\nframe = true\n")
+        let s = parse("[[frames.rules]]\napp_id = \"term*\"\nframe = false\n[[frames.rules]]\napp_id = \"gnome*\"\nframe = true\n")
             .unwrap();
         let info = |app: &str| WindowInfo {
             app_id: Some(app.into()),

@@ -15,9 +15,20 @@ use victi_config::Action;
 pub enum Inbound {
     /// Run an action (from the IPC).
     Action(Action),
+    /// An IPC request that names an output (by its connector name).
+    OnOutput(OutputRequest),
     /// For what metator draws: its settings and theme changed, or one of
     /// its actions (switcher, overview) from the IPC.
     Chrome(crate::chrome::ChromeMessage),
+}
+
+/// What the IPC asks of a named output.
+#[derive(Debug, Clone, PartialEq)]
+pub enum OutputRequest {
+    /// `focus-workspace N OUTPUT`: show workspace N (from 1) there and focus it.
+    FocusWorkspace { workspace: usize, output: String },
+    /// `focus-output NAME`.
+    Focus(String),
 }
 
 /// The receiving end, owned by the main loop.

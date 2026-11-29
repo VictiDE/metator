@@ -250,7 +250,7 @@ fn a_window_asks_to_be_moved_and_resized() {
 
     // Its title bar: the same as Super + drag.
     h.pointer_at(700.0, 270.0);
-    h.window("w1").move_requested(&h.seat());
+    h.window("w1").move_requested(&h.seat(), 0.0, 0.0);
     let log = h.update();
     assert!(
         log.contains(&Req::StartPointerOp) && log.contains(&Req::BeginDirect(s("w1"))),
@@ -264,7 +264,7 @@ fn a_window_asks_to_be_moved_and_resized() {
 
     // Its left edge: the right edge stays where it is, also when the
     // client takes the size a little later.
-    h.window("w1").resize_requested(&h.seat(), Edges::Left);
+    h.window("w1").resize_requested(&h.seat(), Edges::Left, 0.0, 0.0);
     let log = h.update();
     assert!(log.contains(&Req::BeginDirect(s("w1"))));
     h.direct_started("w1", 500.0, 260.0);

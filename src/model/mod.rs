@@ -105,6 +105,9 @@ pub enum Input {
     PointerBinding { seat: SeatId, action: PointerAction },
     /// A pointer binding's button was released.
     PointerBindingReleased { seat: SeatId },
+    /// A pointer operation started; its motion is measured from `at` (the
+    /// press that began the drag).
+    PointerOpStarted { seat: SeatId, at: PointF },
     /// The pointer's total motion since the pointer operation started.
     PointerOpMotion { seat: SeatId, delta: PointF },
     /// Every button was released during a pointer operation.
@@ -112,9 +115,8 @@ pub enum Input {
     /// A window's node entered direct mode at this position.
     DirectStarted { id: WindowId, at: PointF },
     /// A move (no edges) or resize of a window from its frame, pressed at
-    /// `from` (global). metator drives it from the frame's own pointer
-    /// events (`PointerOpMotion`, `PointerOpReleased`); limen runs no
-    /// pointer operation for it.
+    /// `from` (global): a pointer operation of limen's, as for a window's
+    /// own request.
     FrameGrab { id: WindowId, seat: SeatId, from: PointF, edges: Option<Edges> },
     /// A window asked to be activated (xdg-activation).
     Activation { id: WindowId },
@@ -150,6 +152,10 @@ pub enum Command {
     /// Show a workspace of the focused output, counted from 1; past the
     /// last one, the empty one at the end.
     FocusWorkspace(usize),
+    /// Focuses an output and shows its workspace N (from 1).
+    FocusWorkspaceOn { output: OutputId, workspace: usize },
+    /// Focuses an output.
+    FocusOutputId(OutputId),
     ToggleMaximize,
     ToggleFullscreen,
     /// Focus this window: shows its workspace and brings it back if it is
@@ -364,6 +370,7 @@ impl Model {
             Input::PointerMoved { seat: _, at } => self.pointer_moved(at),
             Input::PointerBinding { seat, action } => self.pointer_binding(seat, action),
             Input::PointerBindingReleased { seat } => self.grab_release(seat, PointF::default()),
+            Input::PointerOpStarted { seat, at } => self.grab_started(seat, at),
             Input::PointerOpMotion { seat, delta } => self.grab_motion(seat, delta),
             Input::PointerOpReleased { seat, velocity } => self.grab_release(seat, velocity),
             Input::DirectStarted { id, at } => self.direct_started(id, at),
@@ -760,9 +767,7 @@ impl Model {
         if self.grab.as_ref().is_some_and(|g| g.window == id) {
             // The node is gone with the window: only the operation ends.
             let grab = self.grab.take().expect("checked");
-            if !grab.own_pointer {
-                self.effects.push(Effect::EndPointerOp(grab.seat));
-            }
+            self.effects.push(Effect::EndPointerOp(grab.seat));
         }
         let Some(window) = self.windows.remove(&id) else {
             return;
@@ -928,6 +933,14 @@ impl Model {
             Command::FocusOutput(side) => self.focus_output(side),
             Command::MoveWindowToOutput(side) => self.move_window_to_output(side),
             Command::FocusWorkspace(n) => self.focus_workspace(n),
+            Command::FocusWorkspaceOn { output, workspace } => {
+                if self.focus_output_id(output) {
+                    self.focus_workspace(workspace);
+                }
+            }
+            Command::FocusOutputId(output) => {
+                self.focus_output_id(output);
+            }
             Command::ToggleMaximize => {
                 if let Some(focus) = self.focus {
                     let on = !self.windows[&focus].maximized;
@@ -1198,6 +1211,18 @@ impl Model {
         };
         self.focused_output = Some(next);
         self.focus_workspace_of_output(Some(next));
+    }
+
+    /// Focuses an output; false if there is no such output.
+    fn focus_output_id(&mut self, id: OutputId) -> bool {
+        if !self.outputs.iter().any(|o| o.id == id) {
+            return false;
+        }
+        if self.focused_output != Some(id) {
+            self.focused_output = Some(id);
+            self.focus_workspace_of_output(Some(id));
+        }
+        true
     }
 
     fn move_window_to_output(&mut self, side: Horizontal) {
