@@ -83,7 +83,7 @@ use crate::motion;
 
 use geometry::{ButtonLayout, Clip, Insets, Look, LookState, Metrics};
 use settings::{ChromeAction, ChromeSettings, Hint};
-use stage::{Committed, Kind, SceneId, Stage, StageEvent, Ticket, Value, View};
+use stage::{Committed, Kind, Role, SceneId, Stage, StageEvent, Ticket, Value, View};
 
 /// Makes the scene runtime once the connection is up.
 pub type StageFactory = Box<dyn FnOnce(&Connection) -> Result<Box<dyn Stage>, String> + Send>;
@@ -177,6 +177,27 @@ struct Frame {
     fresh: bool,
     /// A picture at a real size was committed.
     shown: bool,
+    /// Its window's name for assistive technologies, as last said.
+    a11y_name: String,
+    /// Where its surface is on the screen, as last said to them.
+    a11y_at: Option<(i32, i32)>,
+}
+
+/// The names the window manager's other scenes have for assistive
+/// technologies (the backdrop of the overview and the drop hint are not
+/// told: they hold nothing to read or press).
+const MENU_NAME: &str = "Window menu";
+const SWITCHER_NAME: &str = "Switch windows";
+const OVERVIEW_NAME: &str = "Overview";
+
+/// A frame's window name for assistive technologies: "frame of" its
+/// window's title (its app id while it has none).
+fn frame_name(title: &str, app_id: &str) -> String {
+    let of = [title, app_id]
+        .into_iter()
+        .find(|s| !s.trim().is_empty())
+        .unwrap_or("a window");
+    format!("frame of {of}")
 }
 
 /// A shell surface's parts: the surface, its role and its node.
@@ -1478,6 +1499,11 @@ impl Wm {
             let Some(stage) = chrome.stage.as_mut() else {
                 continue;
             };
+            let name = frame_name(&title, &app_id);
+            if frame.a11y_name != name {
+                stage.set_accessible_name(frame.scene, &name);
+                frame.a11y_name = name;
+            }
             let Some(mut inner) = dims else {
                 // Not committed yet: nothing to draw around.
                 let values = changed(
@@ -1513,6 +1539,17 @@ impl Wm {
             if frame.offset != Some(p.offset) {
                 frame.decoration.set_offset(p.offset.x, p.offset.y);
                 frame.offset = Some(p.offset);
+            }
+            // Where the frame is on the screen: the content's corner (the
+            // target is the content's box by now, `chrome_prepare`) and the
+            // frame's offset from it.
+            let at = target
+                .rect
+                .filter(|_| target.visible)
+                .map(|content| (content.x + p.offset.x, content.y + p.offset.y));
+            if frame.a11y_at != at {
+                stage.set_screen_position(frame.scene, at);
+                frame.a11y_at = at;
             }
             let now = shape(look, inner, scale);
             let values = changed(&mut frame.values, values);
@@ -1616,6 +1653,10 @@ impl Wm {
         let decoration = window
             .proxy
             .get_decoration(&surface, DecorationPlacement::Below, qh, ());
+        let a11y_name = frame_name(
+            window.title.as_deref().unwrap_or_default(),
+            window.app_id.as_deref().unwrap_or_default(),
+        );
         let scale = self.window_scale(id);
         let theme = self.chrome.theme_values();
         let Some(stage) = self.chrome.stage.as_mut() else {
@@ -1638,6 +1679,10 @@ impl Wm {
         match started {
             Ok(scene) => {
                 tracing::debug!("frame for window {}", id.0);
+                // Its buttons (Close, Maximize, Minimize) and title bar
+                // read and pressed over AT-SPI; on the bus only while an
+                // assistive technology listens.
+                stage.expose(scene, &a11y_name, Role::Window);
                 let mut values = BTreeMap::new();
                 for v in theme {
                     values.insert(v.name().to_owned(), v);
@@ -1654,6 +1699,8 @@ impl Wm {
                         catch_up: false,
                         fresh,
                         shown: false,
+                        a11y_name,
+                        a11y_at: None,
                     },
                 );
             }
@@ -1743,13 +1790,16 @@ impl Wm {
 
     /// A new shell surface with a scene on it: `sheets` surfaces of one
     /// scene, the first returned as a [`Shell`], the others as plain
-    /// (surface, shell, node).
+    /// (surface, shell, node). With `a11y`, the scene is a window of
+    /// metator's on AT-SPI by that name and role (while an assistive
+    /// technology listens).
     fn make_shells(
         &mut self,
         kind: Kind,
         rects: &[IRect],
         scale: f64,
         values: &[Value],
+        a11y: Option<(&str, Role)>,
         qh: &QueueHandle<Wm>,
     ) -> Option<(Shell, Vec<ShellParts>)> {
         let compositor = self.chrome.compositor.as_ref()?;
@@ -1777,6 +1827,10 @@ impl Wm {
         let stage = self.chrome.stage.as_mut()?;
         match stage.start(kind, views, &all) {
             Ok(scene) => {
+                if let Some((name, role)) = a11y {
+                    stage.expose(scene, name, role);
+                    stage.set_screen_position(scene, Some((rects[0].x, rects[0].y)));
+                }
                 let mut rest = made.into_iter();
                 let (surface, shell, node) = rest.next()?;
                 let mut sent = BTreeMap::new();
@@ -1994,7 +2048,7 @@ impl Wm {
             if !self.may_start(Part::Menu) {
                 return;
             }
-            let made = self.make_shells(Kind::Menu, &[rect], scale, &values, qh);
+            let made = self.make_shells(Kind::Menu, &[rect], scale, &values, Some((MENU_NAME, Role::Dialog)), qh);
             let Some(m) = self.chrome.menu.as_mut() else {
                 return;
             };
@@ -2114,6 +2168,7 @@ impl Wm {
         };
         match stage.start(Kind::Menu, vec![view], &values) {
             Ok(scene) => {
+                stage.expose(scene, MENU_NAME, Role::Dialog);
                 let p = self
                     .chrome
                     .menu
@@ -2299,7 +2354,14 @@ impl Wm {
             if !self.may_start(Part::Switcher) {
                 return;
             }
-            match self.make_shells(Kind::Switcher, &[rect], scale, &values, qh) {
+            match self.make_shells(
+                Kind::Switcher,
+                &[rect],
+                scale,
+                &values,
+                Some((SWITCHER_NAME, Role::Dialog)),
+                qh,
+            ) {
                 Some((shell, _)) => self.chrome.switcher_shell = Some(shell),
                 None => {
                     self.chrome.switcher.cancel();
@@ -2700,8 +2762,15 @@ impl Wm {
         let mut over_values = vec![Value::fact("ov.layer", "overlay")];
         over_values.extend(values.iter().cloned());
         if self.chrome.overview_surfaces.is_none() {
-            let back = self.make_shells(Kind::Overview, &[geometry], scale, &back_values, qh);
-            let over = self.make_shells(Kind::Overview, &[geometry], scale, &over_values, qh);
+            let back = self.make_shells(Kind::Overview, &[geometry], scale, &back_values, None, qh);
+            let over = self.make_shells(
+                Kind::Overview,
+                &[geometry],
+                scale,
+                &over_values,
+                Some((OVERVIEW_NAME, Role::Window)),
+                qh,
+            );
             match (back, over) {
                 (Some((backdrop, _)), Some((overlay, _))) => {
                     self.chrome.overview_surfaces = Some(OverviewSurfaces {
@@ -2726,13 +2795,20 @@ impl Wm {
             .as_ref()
             .map_or((false, false), |s| (s.backdrop.is_none(), s.overlay.is_none()));
         if missing.0 && self.may_start(Part::Backdrop) {
-            let made = self.make_shells(Kind::Overview, &[geometry], scale, &back_values, qh);
+            let made = self.make_shells(Kind::Overview, &[geometry], scale, &back_values, None, qh);
             if let Some(s) = self.chrome.overview_surfaces.as_mut() {
                 s.backdrop = made.map(|(shell, _)| shell);
             }
         }
         if missing.1 && self.may_start(Part::Overlay) {
-            let made = self.make_shells(Kind::Overview, &[geometry], scale, &over_values, qh);
+            let made = self.make_shells(
+                Kind::Overview,
+                &[geometry],
+                scale,
+                &over_values,
+                Some((OVERVIEW_NAME, Role::Window)),
+                qh,
+            );
             if let Some(s) = self.chrome.overview_surfaces.as_mut() {
                 s.overlay = made.map(|(shell, _)| shell);
             }
@@ -2856,7 +2932,7 @@ impl Wm {
             if !self.may_start(Part::Hint) {
                 return;
             }
-            match self.make_shells(Kind::Hint, &[geometry], scale, &values, qh) {
+            match self.make_shells(Kind::Hint, &[geometry], scale, &values, None, qh) {
                 Some((shell, _)) => self.chrome.hint = Some(shell),
                 None => return,
             }
