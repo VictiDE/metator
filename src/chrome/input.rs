@@ -68,6 +68,9 @@ pub struct Input {
     move_armed: Option<WindowId>,
     keyboard_on: Option<Owner>,
     mods: u32,
+    /// The serial of the latest button press on metator's surfaces (a
+    /// popup's grab names it).
+    press_serial: u32,
 }
 
 impl Input {
@@ -99,7 +102,16 @@ impl Input {
             move_armed: None,
             keyboard_on: None,
             mods: 0,
+            press_serial: 0,
         }
+    }
+
+    pub fn wl_seat(&self) -> Option<WlSeat> {
+        self.seat.clone()
+    }
+
+    pub fn press_serial(&self) -> u32 {
+        self.press_serial
     }
 
     pub fn set_cursor(&mut self, name: &str, shape: u32) {
@@ -357,10 +369,13 @@ impl Dispatch<WlPointer, ()> for Wm {
                 wm.to_stage(owner, Pointer::Motion(surface_x, surface_y));
                 wm.pointer_moved();
             }
-            wl_pointer::Event::Button { button, state, .. } => {
+            wl_pointer::Event::Button {
+                serial, button, state, ..
+            } => {
                 let pressed = state == WEnum::Value(wl_pointer::ButtonState::Pressed);
                 let owner = wm.chrome.input.pointer_on;
                 if pressed {
+                    wm.chrome.input.press_serial = serial;
                     if !wm.chrome.input.held.contains(&button) {
                         wm.chrome.input.held.push(button);
                     }

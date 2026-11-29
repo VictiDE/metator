@@ -79,13 +79,13 @@ fn command(program: &Path, runtime: &Path) -> Command {
         .env_remove("METATOR_SOCKET")
         .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/no-bus", runtime.display()))
         .stdin(Stdio::null());
-    if std::env::var("VICTI_SCENARIO_GPU").as_deref() != Ok("hardware") {
+    if !gpu_hardware() {
         command.env("VK_ICD_FILENAMES", LAVAPIPE_ICD);
     }
     command
 }
 
-fn gpu_hardware() -> bool {
+pub fn gpu_hardware() -> bool {
     std::env::var("VICTI_SCENARIO_GPU").as_deref() == Ok("hardware")
 }
 
@@ -136,13 +136,10 @@ impl Session {
         let limen = command(&bin.limen, &runtime)
             .args(["--backend", "headless", "--socket", SOCKET, "--size", "1280x720"])
             .args(["--debug-socket", DEBUG_SOCKET])
-            .args(std::env::var("E2E_LIMEN_ARGS").unwrap_or_default().split_whitespace())
             // On a GPU, scaena's frames carry explicit-sync acquire points;
-            // limen applies such a commit when its fence signals, after the
-            // update that releases the window's matching buffer, so frame
-            // and window can be a frame apart. Without the global scaena
-            // waits for its rendering before it commits (limen's README).
-            .args(gpu_hardware().then_some("--no-explicit-sync"))
+            // limen keeps a window's new buffer held until its synced frame
+            // is ready, so explicit sync stays on.
+            .args(std::env::var("E2E_LIMEN_ARGS").unwrap_or_default().split_whitespace())
             .env("RUST_LOG", std::env::var("E2E_LIMEN_LOG").unwrap_or_else(|_| "info".into()))
             .stdout(stdout)
             .stderr(stderr)

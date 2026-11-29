@@ -62,8 +62,13 @@ use limen_protocols::window_management::client::limen_window_v1::{DecorationHint
 use victi_config::{Appearance, ConfigEvent, SharedConfig};
 use wayland_client::globals::GlobalList;
 use wayland_client::protocol::wl_compositor::WlCompositor;
+use wayland_client::protocol::wl_seat::WlSeat;
 use wayland_client::protocol::wl_surface::WlSurface;
-use wayland_client::{Connection, QueueHandle};
+use wayland_client::{Connection, Dispatch, QueueHandle};
+use wayland_protocols::xdg::shell::client::xdg_popup::{self, XdgPopup};
+use wayland_protocols::xdg::shell::client::xdg_positioner::{self, XdgPositioner};
+use wayland_protocols::xdg::shell::client::xdg_surface::{self, XdgSurface};
+use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
 use crate::conn::{Pending, Wm};
 use crate::geom::{IRect, Point, Size};
@@ -158,9 +163,32 @@ struct Menu {
     items: Vec<menu::Item>,
     selected: Option<usize>,
     card: menu::Card,
+    /// Without xdg-shell on this connection, a shell surface metator
+    /// places, focuses and dismisses itself.
     shell: Option<Shell>,
+    /// With it, an xdg_popup of the window's frame, with a grab.
+    popup: Option<PopupMenu>,
+    /// Where the pointer was on the frame (surface coordinates), and the
+    /// serial of the press that opened it.
+    anchor: (i32, i32),
+    serial: u32,
     rect: IRect,
     focused: bool,
+}
+
+/// The window menu as an `xdg_popup` whose parent is the window's frame
+/// (`limen_decoration_v1.get_popup`): limen keeps it on the output, gives
+/// it the keyboard with its grab and dismisses it (`popup_done`) on a press
+/// anywhere else, the bare desktop included.
+struct PopupMenu {
+    surface: WlSurface,
+    xdg_surface: XdgSurface,
+    popup: XdgPopup,
+    /// The size of its configure, once it came.
+    size: Option<(i32, i32)>,
+    /// Its scene, once the first configure was acked.
+    scene: Option<SceneId>,
+    values: BTreeMap<String, Value>,
 }
 
 /// The overview's surfaces: the backdrop below the windows and the overlay
@@ -175,6 +203,8 @@ struct OverviewSurfaces {
 pub struct Chrome {
     stage: Option<Box<dyn Stage>>,
     compositor: Option<WlCompositor>,
+    /// For the window menu as a popup of its frame.
+    wm_base: Option<XdgWmBase>,
     pub(crate) settings: ChromeSettings,
     appearance: Appearance,
     metrics: Metrics,
@@ -238,6 +268,7 @@ impl Chrome {
     /// in the log; metator works without any of it.
     pub fn new(globals: &GlobalList, qh: &QueueHandle<Wm>, conn: &Connection, options: ChromeOptions) -> Chrome {
         let compositor: Option<WlCompositor> = globals.bind(qh, 4..=6, ()).ok();
+        let wm_base: Option<XdgWmBase> = globals.bind(qh, 1..=6, ()).ok();
         let stage = match (options.stage, &compositor) {
             (None, _) => None,
             (Some(_), None) => {
@@ -257,6 +288,7 @@ impl Chrome {
         Chrome {
             stage,
             compositor,
+            wm_base,
             bindings: bindings::ChromeBindings::default(),
             settings: options.settings,
             metrics,
@@ -1113,6 +1145,8 @@ impl Wm {
             above,
             below,
         );
+        let anchor = self.chrome.input.pointer_on_frame(id).map(|(x, y)| (x.round() as i32, y.round() as i32));
+        let serial = self.chrome.input.press_serial();
         // Where the pointer is on the frame, in global coordinates.
         let at = self.chrome.input.pointer_on_frame(id).and_then(|(x, y)| {
             let pos = self.mirror.windows.get(&id)?.sent.position?;
@@ -1138,6 +1172,9 @@ impl Wm {
             selected: None,
             card,
             shell: None,
+            popup: None,
+            anchor: anchor.unwrap_or_default(),
+            serial,
             rect,
             focused: false,
         });
@@ -1148,6 +1185,16 @@ impl Wm {
         if let Some(mut m) = self.chrome.menu.take() {
             if let Some(shell) = m.shell.take() {
                 self.destroy_shell(shell);
+            }
+            if let Some(p) = m.popup.take() {
+                // The scene lets go of the surface first; destroying the
+                // popup ends its grab.
+                if let (Some(stage), Some(scene)) = (self.chrome.stage.as_mut(), p.scene) {
+                    stage.stop(scene);
+                }
+                p.popup.destroy();
+                p.xdg_surface.destroy();
+                p.surface.destroy();
             }
             if m.focused {
                 self.unfocus_shell();
@@ -1175,6 +1222,13 @@ impl Wm {
         let Some(m) = &self.chrome.menu else {
             return;
         };
+        let decoration = self.chrome.frames.get(&m.window).map(|f| f.decoration.clone());
+        if let (Some(wm_base), Some(decoration), Some(seat)) =
+            (self.chrome.wm_base.clone(), decoration, self.chrome.input.wl_seat())
+        {
+            self.sync_menu_popup(&wm_base, &decoration, &seat, qh);
+            return;
+        }
         let rect = m.rect;
         let values = Self::menu_values(m);
         let scale = self.window_scale(m.window);
@@ -1205,6 +1259,97 @@ impl Wm {
             m.focused = true;
             let s = shell.shell.clone();
             self.focus_shell(&s);
+        }
+    }
+
+    /// The window menu as a popup of the frame: made once, its scene
+    /// started once its first configure is acked
+    /// ([`Wm::menu_popup_configured`]), its values kept up to date.
+    fn sync_menu_popup(&mut self, wm_base: &XdgWmBase, decoration: &LimenDecorationV1, seat: &WlSeat, qh: &QueueHandle<Wm>) {
+        let Some(compositor) = self.chrome.compositor.clone() else {
+            return;
+        };
+        let values = Self::menu_values(self.chrome.menu.as_ref().expect("checked"));
+        let m = self.chrome.menu.as_mut().expect("checked");
+        if m.popup.is_none() {
+            let size = m.card.size(m.items.len());
+            let surface = compositor.create_surface(qh, ());
+            let xdg_surface = wm_base.get_xdg_surface(&surface, qh, ());
+            let positioner = wm_base.create_positioner(qh, ());
+            positioner.set_size(size.w, size.h);
+            positioner.set_anchor_rect(m.anchor.0, m.anchor.1, 1, 1);
+            positioner.set_anchor(xdg_positioner::Anchor::TopLeft);
+            positioner.set_gravity(xdg_positioner::Gravity::BottomRight);
+            positioner.set_constraint_adjustment(
+                xdg_positioner::ConstraintAdjustment::SlideX
+                    | xdg_positioner::ConstraintAdjustment::SlideY
+                    | xdg_positioner::ConstraintAdjustment::FlipY,
+            );
+            let popup = xdg_surface.get_popup(None, &positioner, qh, ());
+            positioner.destroy();
+            decoration.get_popup(&popup);
+            // The keyboard, and dismissal by a press elsewhere.
+            popup.grab(seat, m.serial);
+            surface.commit();
+            m.popup = Some(PopupMenu {
+                surface,
+                xdg_surface,
+                popup,
+                size: None,
+                scene: None,
+                values: BTreeMap::new(),
+            });
+            return;
+        }
+        let p = m.popup.as_mut().expect("checked");
+        if let Some(scene) = p.scene {
+            let values = changed(&mut p.values, values);
+            if let Some(stage) = self.chrome.stage.as_mut() {
+                stage.set(scene, &values);
+            }
+        }
+    }
+
+    /// The popup's configure was acked: its scene starts at that size.
+    fn menu_popup_configured(&mut self, xdg_surface: &XdgSurface) {
+        let Some(m) = self.chrome.menu.as_ref() else {
+            return;
+        };
+        let Some(p) = m.popup.as_ref().filter(|p| &p.xdg_surface == xdg_surface) else {
+            return;
+        };
+        if p.scene.is_some() {
+            return;
+        }
+        let (w, h) = p.size.unwrap_or_else(|| {
+            let s = m.card.size(m.items.len());
+            (s.w, s.h)
+        });
+        let surface = p.surface.clone();
+        let scale = self.window_scale(m.window);
+        let mut values = self.chrome.theme_values();
+        values.extend(Self::menu_values(m));
+        let Some(stage) = self.chrome.stage.as_mut() else {
+            return;
+        };
+        let view = View {
+            surface,
+            index: 0,
+            size: (w.max(1) as u32, h.max(1) as u32),
+            scale,
+        };
+        match stage.start(Kind::Menu, vec![view], &values) {
+            Ok(scene) => {
+                let p = self.chrome.menu.as_mut().and_then(|m| m.popup.as_mut()).expect("checked");
+                p.scene = Some(scene);
+                for v in values {
+                    p.values.insert(v.name().to_owned(), v);
+                }
+            }
+            Err(e) => {
+                tracing::warn!("chrome: cannot show the window menu: {e}");
+                self.close_menu();
+            }
         }
     }
 
@@ -1808,7 +1953,10 @@ impl Wm {
         if let Some((id, _)) = self.chrome.frames.iter().find(|(_, f)| &f.surface == surface) {
             return Some(input::Owner::Frame(*id));
         }
-        if self.chrome.menu.as_ref().and_then(|m| m.shell.as_ref()).is_some_and(|s| &s.surface == surface) {
+        if let Some(m) = &self.chrome.menu
+            && (m.shell.as_ref().is_some_and(|s| &s.surface == surface)
+                || m.popup.as_ref().is_some_and(|p| &p.surface == surface))
+        {
             return Some(input::Owner::Menu);
         }
         if self.chrome.switcher_shell.as_ref().is_some_and(|s| &s.surface == surface) {
@@ -1832,7 +1980,14 @@ impl Wm {
     pub(crate) fn scene_of(&self, owner: input::Owner) -> Option<(SceneId, usize)> {
         match owner {
             input::Owner::Frame(id) => self.chrome.frames.get(&id).map(|f| (f.scene, 0)),
-            input::Owner::Menu => self.chrome.menu.as_ref()?.shell.as_ref().map(|s| (s.scene, 0)),
+            input::Owner::Menu => {
+                let m = self.chrome.menu.as_ref()?;
+                m.shell
+                    .as_ref()
+                    .map(|s| s.scene)
+                    .or(m.popup.as_ref().and_then(|p| p.scene))
+                    .map(|s| (s, 0))
+            }
             input::Owner::Switcher => self.chrome.switcher_shell.as_ref().map(|s| (s.scene, 0)),
             input::Owner::Overview => self.chrome.overview_surfaces.as_ref().map(|s| (s.overlay.scene, 0)),
             input::Owner::Backdrop => self.chrome.overview_surfaces.as_ref().map(|s| (s.backdrop.scene, 0)),
@@ -1878,6 +2033,59 @@ impl Wm {
 }
 
 wayland_client::delegate_noop!(Wm: ignore LimenViewV1);
+wayland_client::delegate_noop!(Wm: ignore XdgPositioner);
+
+impl Dispatch<XdgWmBase, ()> for Wm {
+    fn event(_: &mut Self, base: &XdgWmBase, event: xdg_wm_base::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        if let xdg_wm_base::Event::Ping { serial } = event {
+            base.pong(serial);
+        }
+    }
+}
+
+impl Dispatch<XdgSurface, ()> for Wm {
+    fn event(
+        wm: &mut Self,
+        xdg_surface: &XdgSurface,
+        event: xdg_surface::Event,
+        _: &(),
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let xdg_surface::Event::Configure { serial } = event {
+            xdg_surface.ack_configure(serial);
+            wm.menu_popup_configured(xdg_surface);
+        }
+    }
+}
+
+impl Dispatch<XdgPopup, ()> for Wm {
+    fn event(wm: &mut Self, popup: &XdgPopup, event: xdg_popup::Event, _: &(), _: &Connection, _: &QueueHandle<Self>) {
+        let ours = |wm: &Wm| {
+            wm.chrome
+                .menu
+                .as_ref()
+                .and_then(|m| m.popup.as_ref())
+                .is_some_and(|p| &p.popup == popup)
+        };
+        match event {
+            xdg_popup::Event::Configure { width, height, .. } => {
+                if let Some(p) = wm.chrome.menu.as_mut().and_then(|m| m.popup.as_mut())
+                    && &p.popup == popup
+                {
+                    p.size = Some((width, height));
+                }
+            }
+            // A press elsewhere (limen's grab), or the grab was refused.
+            xdg_popup::Event::PopupDone => {
+                if ours(wm) {
+                    wm.close_menu();
+                }
+            }
+            _ => {}
+        }
+    }
+}
 
 impl std::fmt::Debug for Chrome {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

@@ -86,6 +86,22 @@ fn shells(state: &Value) -> usize {
     state["shells"].as_array().map_or(0, Vec::len)
 }
 
+/// The size of the window menu, a popup of a window's frame, if one is
+/// shown.
+fn menu_popup(state: &Value, app_id: &str) -> Option<[i64; 2]> {
+    let w = window(state, app_id)?;
+    let p = w["decorations"].as_array()?.first()?["popups"].as_array()?.first()?;
+    let size = [p["size"][0].as_i64()?, p["size"][1].as_i64()?];
+    (size[0] > 0 && size[1] > 0).then_some(size)
+}
+
+/// The views (live thumbnails) shown, by window id.
+fn views_shown(state: &Value) -> usize {
+    state["views"]
+        .as_array()
+        .map_or(0, |v| v.iter().filter(|v| v["visible"] == true).count())
+}
+
 /// Every shell surface has a frame on screen.
 fn shells_shown(state: &Value) -> bool {
     state["shells"].as_array().is_some_and(|s| s.iter().all(|s| s["visible"] == true))
@@ -250,9 +266,14 @@ fn frames_under_limen() {
     let st = s.settle();
     assert_eq!(rect(&st, "b"), [resized[0] - 120, resized[1] + 50, resized[2], resized[3]]);
 
-    // A drag on the frame's left edge resizes from there.
+    // The frame's left edge has the resize cursor (cursor shapes on the
+    // window manager's socket); the title bar the arrow.
     let [x, y, w, h] = rect(&st, "b");
     let edge = ((x - 4) as f64, (y + h / 2) as f64);
+    s.debug(&format!("pointer {} {}", edge.0, edge.1));
+    let cursor = s.wait_for("the resize cursor", |st| st["cursor"].as_str().is_some_and(|c| c.contains("resize")));
+    eprintln!("cursor on the left edge: {}", cursor["cursor"]);
+    // A drag on the frame's left edge resizes from there.
     s.drag(BTN_LEFT, edge, (edge.0 - 40.0, edge.1), 8);
     let st = s.settle();
     let after = rect(&st, "b");
@@ -268,21 +289,42 @@ fn frames_under_limen() {
     ipc.request("action toggle-maximize");
     s.wait_for("b restored", |st| rect(st, "b") == after);
 
-    // A right click on the title bar opens the window menu; Escape closes it.
+    // A right click on the title bar opens the window menu, a popup of the
+    // frame with a grab: it has the keyboard (Escape closes it), and a
+    // click anywhere else dismisses it.
     let st = s.settle();
     s.click(title(&st, "b"), BTN_RIGHT);
-    let st = s.wait_for("the window menu", |st| shells(st) == 1 && shells_shown(st));
-    assert_eq!(st["wm"]["focus"]["shell"].is_u64(), true, "the menu has the keyboard");
+    let st = s.wait_for("the window menu", |st| menu_popup(st, "b").is_some());
+    assert_eq!(shells(&st), 0, "the menu is a popup, not a shell surface");
     s.picture("menu");
     s.key(KEY_ESC, true);
     s.key(KEY_ESC, false);
-    s.wait_for("the menu to close", |st| shells(st) == 0 && focused(st, "b"));
+    s.wait_for("the menu to close", |st| menu_popup(st, "b").is_none() && focused(st, "b"));
+    let st = s.settle();
+    s.click(title(&st, "b"), BTN_RIGHT);
+    let st = s.wait_for("the window menu again", |st| menu_popup(st, "b").is_some());
+    // The desktop (the background layer), away from both windows and
+    // their frames.
+    let clear = |p: &(f64, f64)| {
+        ["a", "b"].iter().all(|w| {
+            let [x, y, w, h] = rect(&st, w);
+            let m = 60.0;
+            p.0 < x as f64 - m || p.0 > (x + w) as f64 + m || p.1 < y as f64 - m || p.1 > (y + h) as f64 + m
+        })
+    };
+    let desktop = [(1270.0, 710.0), (1270.0, 10.0), (10.0, 710.0), (640.0, 712.0), (10.0, 10.0)]
+        .into_iter()
+        .find(clear)
+        .expect("some of the desktop is bare");
+    s.click(desktop, BTN_LEFT);
+    s.wait_for("the menu dismissed", |st| menu_popup(st, "b").is_none() && focused(st, "b"));
 
     // Alt+Tab: the switcher lists the windows, releasing Alt focuses a.
     s.key(KEY_LEFTALT, true);
     s.key(KEY_TAB, true);
     s.key(KEY_TAB, false);
-    s.wait_for("the switcher", |st| shells(st) == 1 && shells_shown(st));
+    // Each row with a live thumbnail of its window.
+    s.wait_for("the switcher", |st| shells(st) == 1 && shells_shown(st) && views_shown(st) == 2);
     s.picture("switcher");
     s.key(KEY_LEFTALT, false);
     s.wait_for("a focused by the switcher", |st| shells(st) == 0 && focused(st, "a"));
