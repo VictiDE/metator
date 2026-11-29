@@ -191,9 +191,10 @@ impl Stage for TestStage {
         self.shared.log.lock().unwrap().emitted.push((id, event.to_owned()));
     }
 
-    fn stop(&mut self, id: SceneId) {
+    fn stop(&mut self, id: SceneId, then: Box<dyn FnOnce() + Send>) {
         self.surfaces.remove(&id);
         self.shared.log.lock().unwrap().stopped.push(id);
+        then();
     }
 
     fn presented(&self, id: SceneId, _: usize) -> Option<(u32, u32)> {

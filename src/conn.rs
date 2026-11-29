@@ -58,6 +58,7 @@ use crate::mirror::{Mirror, MirrorWindow, Sent};
 use crate::model::{Input, Model, Targets};
 use crate::motion;
 use crate::policy::Policy;
+use crate::watchdog::Watchdog;
 use crate::wire::{self, Wire, WireOptions};
 
 /// Starts a program for the `spawn` action: the program, then its arguments.
@@ -157,6 +158,9 @@ pub struct Wm {
     pub(crate) chrome: Chrome,
     /// The scripts' side of the connection (`script/glue.rs`).
     pub(crate) script: crate::script::glue::Glue,
+    /// Says, from a thread of its own, when the main loop (an update
+    /// above all) runs too long, and in which step (`watchdog.rs`).
+    pub(crate) watchdog: Watchdog,
     config: MetatorConfig,
     pending_config: Option<MetatorConfig>,
     spawn: Spawner,
@@ -220,6 +224,7 @@ impl Wm {
             wire,
             chrome,
             script: crate::script::glue::Glue::default(),
+            watchdog: Watchdog::new(),
             config,
             pending_config: None,
             spawn,
@@ -265,13 +270,16 @@ impl Wm {
     /// One update: everything between `update_start` and `update_finish`.
     fn update(&mut self, qh: &QueueHandle<Wm>) {
         self.in_update = true;
+        self.watchdog.begin("update", "the configuration");
 
         if let Some(config) = self.pending_config.take() {
             self.apply_config(config, qh);
         }
         // A reload, script requests, timers; what the hooks compare with.
+        self.watchdog.step("the scripts' start of the update");
         let before = self.scripts_begin();
 
+        self.watchdog.step("the model's inputs");
         for input in self.mirror.output_inputs() {
             self.model.apply(input);
         }
@@ -290,7 +298,9 @@ impl Wm {
             }
         }
         // The scripts' hooks for what this update changed; their bindings.
+        self.watchdog.step("the scripts' hooks");
         self.scripts_end(before, qh);
+        self.watchdog.step("the targets");
 
         for (&id, seat) in &mut self.mirror.seats {
             if !seat.bindings_registered {
@@ -301,11 +311,14 @@ impl Wm {
 
         // Outer boxes (frames included) become what the clients are told.
         let targets = self.model.targets();
+        self.watchdog.step("the frames' boxes");
         let targets = self.chrome_prepare(targets);
+        self.watchdog.step("windows, stacking and focus");
         self.sync_windows(&targets, qh);
         self.sync_stack(&targets);
         self.sync_focus(&targets);
         self.sync_more(&targets, qh);
+        self.watchdog.step("the model's effects");
         for effect in self.model.take_effects() {
             self.effect(effect);
         }
@@ -313,8 +326,12 @@ impl Wm {
         self.manager.update_finish();
         self.in_update = false;
         self.updates += 1;
+        self.watchdog.end();
+        self.watchdog.begin("main loop", "the state for the shell");
         self.publish_state();
+        self.watchdog.step("the scripts after the update");
         self.scripts_after();
+        self.watchdog.step("the state file");
         self.save_state_file();
     }
 
@@ -665,7 +682,10 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
     let mut feed = options.config_events.map(feed).transpose().map_err(Error::Io)?;
 
     loop {
-        if let Err(e) = queue.dispatch_pending(&mut wm) {
+        wm.watchdog.begin("main loop", "the compositor's events");
+        let dispatched = queue.dispatch_pending(&mut wm);
+        wm.watchdog.end();
+        if let Err(e) = dispatched {
             return dispatch_error(e);
         }
         if let Some(exit) = wm.exit {
@@ -697,6 +717,10 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
                 fds.push(PollFd::from_borrowed_fd(fd, PollFlags::IN));
                 fds.len() - 1
             });
+            let chrome_wake_at = wm.chrome.wake_fd().map(|fd| {
+                fds.push(PollFd::from_borrowed_fd(fd, PollFlags::IN));
+                fds.len() - 1
+            });
             let feed_at = feed.as_ref().map(|feed| {
                 fds.push(PollFd::from_borrowed_fd(feed.wake.as_fd(), PollFlags::IN));
                 fds.len() - 1
@@ -709,7 +733,10 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
             let wayland = fds[0].revents();
             let inbox = !fds[1].revents().is_empty();
             let wake = feed_at.is_some_and(|i| !fds[i].revents().is_empty());
-            let chrome = chrome_at.is_some_and(|i| !fds[i].revents().is_empty());
+            let chrome = chrome_at
+                .into_iter()
+                .chain(chrome_wake_at)
+                .any(|i| !fds[i].revents().is_empty());
             (
                 wayland.intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP),
                 wake,
@@ -729,10 +756,14 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
         }
 
         if inbox_ready {
+            wm.watchdog.begin("main loop", "the shell's socket and timers");
             wm.wake();
+            wm.watchdog.end();
         }
         if chrome_ready {
+            wm.watchdog.begin("main loop", "the scenes' events");
             wm.chrome_wake();
+            wm.watchdog.end();
         }
 
         if wake_ready && let Some(current) = &feed {

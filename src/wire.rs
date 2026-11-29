@@ -420,6 +420,7 @@ impl Wm {
         let layers = &self.mirror.layers;
         self.wire.hidden_layers.retain(|id| layers.contains_key(id));
 
+        self.watchdog.step("the frames, the menu, the switcher, the overview");
         self.chrome_sync(targets, qh);
     }
 

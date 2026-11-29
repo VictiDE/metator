@@ -104,6 +104,10 @@ pub struct ChromeOptions {
     pub settings: ChromeSettings,
     pub appearance: Appearance,
     pub appearance_events: Option<Receiver<ConfigEvent<SharedConfig>>>,
+    /// Icons are looked up on the main thread (tests that read every
+    /// update's requests: a background answer asks for an update at any
+    /// time). Off by default: the lookup reads files, see `icons::Finder`.
+    pub icons_on_this_thread: bool,
 }
 
 /// A message for the chrome from another thread (through the inbox).
@@ -291,6 +295,7 @@ pub struct Chrome {
     /// What the scenes can show beyond what every version of them has.
     can: Can,
     finder: icons::Finder,
+    icons_on_this_thread: bool,
     /// The PNG written for each window's own icon, and which of its icons.
     icon_files: BTreeMap<WindowId, (u64, PathBuf)>,
     /// The clip last sent for each window's node.
@@ -449,6 +454,7 @@ impl Chrome {
             catching_up: Vec::new(),
             input,
             watchers: Some(options.appearance_events),
+            icons_on_this_thread: options.icons_on_this_thread,
             sizes,
             can,
             finder: icons::Finder::new(),
@@ -469,6 +475,11 @@ impl Chrome {
     /// The file descriptor the main loop polls for the scenes' events.
     pub fn fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
         self.stage.as_ref().and_then(|s| s.fd())
+    }
+
+    /// The stage's other descriptor ([`Stage::wake_fd`]).
+    pub fn wake_fd(&self) -> Option<std::os::fd::BorrowedFd<'_>> {
+        self.stage.as_ref().and_then(|s| s.wake_fd())
     }
 
     /// The insets a window has (those last sent, or what it would get now).
@@ -593,6 +604,15 @@ impl Wm {
 
     /// Starts forwarding the settings and theme watchers to the inbox.
     pub(crate) fn chrome_start_watchers(&mut self) {
+        // Icons are looked up off the main loop; an answer asks for an
+        // update, in which the switcher and the overview ask again.
+        if !self.chrome.icons_on_this_thread
+            && let Ok(sender) = self.wire.inbox_sender()
+        {
+            self.chrome.finder = icons::Finder::in_background(move || {
+                sender.send(crate::inbox::Inbound::Chrome(ChromeMessage::Wake));
+            });
+        }
         let Some(appearance) = self.chrome.watchers.take() else {
             return;
         };
@@ -841,8 +861,10 @@ impl Wm {
                 ms => format!("in {ms} ms"),
             }
         );
+        // Its render has stopped: nothing draws on its surfaces any more,
+        // which may go at once (below).
         if let Some(stage) = self.chrome.stage.as_mut() {
-            stage.stop(scene);
+            stage.stop(scene, Box::new(|| {}));
         }
         match part {
             Part::Frame(id) => {
@@ -1224,10 +1246,15 @@ impl Wm {
             }
         }
         if self.chrome.active() {
+            self.watchdog.step("the frames");
             self.sync_frames(targets, qh);
+            self.watchdog.step("the overview");
             self.sync_overview(targets, qh);
+            self.watchdog.step("the window menu");
             self.sync_menu(qh);
+            self.watchdog.step("the switcher");
             self.sync_switcher(qh);
+            self.watchdog.step("the drop hint");
             self.sync_hint(qh);
             self.chrome.theme_changed = false;
         }
@@ -1258,6 +1285,8 @@ impl Wm {
         let deadline = Instant::now() + frame_wait();
         for (id, mut ticket) in std::mem::take(&mut self.chrome.tickets) {
             let left = deadline.saturating_duration_since(Instant::now());
+            self.watchdog
+                .step(format!("waiting for the frame of window {} at its new size", id.0));
             let outcome = ticket.wait(left);
             tracing::trace!(
                 "frame of window {}: {outcome:?} after {:.1} ms",
@@ -1549,6 +1578,8 @@ impl Wm {
         let Some(stage) = self.chrome.stage.as_mut() else {
             return;
         };
+        self.watchdog
+            .step(format!("starting the frame scene of window {}", id.0));
         // A frame of 1 × 1 until the window has a size: its first real
         // size is then a change, committed with the update that reports it.
         let started = stage.start(
@@ -1594,18 +1625,22 @@ impl Wm {
         }
     }
 
-    /// Lets go of a window's frame: the scene first, then the role and the
-    /// surface.
+    /// Lets go of a window's frame: the role at once (the frame disappears
+    /// with limen's next frame), the surface once the scene has let go of
+    /// it (on the scene's own time: nothing here waits for it).
     fn drop_frame(&mut self, id: WindowId) {
         // A window held for its frame's first picture has none to wait for
         // now (it went fullscreen, or draws its own decorations).
         self.chrome.held.remove(&id);
         if let Some(frame) = self.chrome.frames.remove(&id) {
-            if let Some(stage) = self.chrome.stage.as_mut() {
-                stage.stop(frame.scene);
-            }
+            self.watchdog
+                .step(format!("stopping the frame scene of window {}", id.0));
             frame.decoration.destroy();
-            frame.surface.destroy();
+            let surface = frame.surface;
+            match self.chrome.stage.as_mut() {
+                Some(stage) => stage.stop(frame.scene, Box::new(move || surface.destroy())),
+                None => surface.destroy(),
+            }
             self.chrome.input.forget_frame(id);
         }
     }
@@ -1695,6 +1730,7 @@ impl Wm {
             .collect();
         let mut all = self.chrome.theme_values();
         all.extend_from_slice(values);
+        self.watchdog.step(format!("starting the {} scene", kind.name()));
         let stage = self.chrome.stage.as_mut()?;
         match stage.start(kind, views, &all) {
             Ok(scene) => {
@@ -1729,13 +1765,17 @@ impl Wm {
         }
     }
 
+    /// Lets go of a shell surface: its node and role at once (it disappears
+    /// with limen's next frame), the surface once the scene has let go of it.
     fn destroy_shell(&mut self, shell: Shell) {
-        if let Some(stage) = self.chrome.stage.as_mut() {
-            stage.stop(shell.scene);
-        }
+        self.watchdog.step("stopping the scene of a shell surface");
         shell.node.destroy();
         shell.shell.destroy();
-        shell.surface.destroy();
+        let surface = shell.surface;
+        match self.chrome.stage.as_mut() {
+            Some(stage) => stage.stop(shell.scene, Box::new(move || surface.destroy())),
+            None => surface.destroy(),
+        }
     }
 
     /// Gives the keyboard to one of metator's shell surfaces.
@@ -1844,14 +1884,20 @@ impl Wm {
                 self.destroy_shell(shell);
             }
             if let Some(p) = m.popup.take() {
-                // The scene lets go of the surface first; destroying the
+                // The scene lets go of the surface first (an xdg_surface
+                // keeps its role object while buffers come); destroying the
                 // popup ends its grab.
-                if let (Some(stage), Some(scene)) = (self.chrome.stage.as_mut(), p.scene) {
-                    stage.stop(scene);
+                let scene = p.scene;
+                let (popup, xdg_surface, surface) = (p.popup, p.xdg_surface, p.surface);
+                let gone = move || {
+                    popup.destroy();
+                    xdg_surface.destroy();
+                    surface.destroy();
+                };
+                match (self.chrome.stage.as_mut(), scene) {
+                    (Some(stage), Some(scene)) => stage.stop(scene, Box::new(gone)),
+                    _ => gone(),
                 }
-                p.popup.destroy();
-                p.xdg_surface.destroy();
-                p.surface.destroy();
             }
             if m.focused {
                 self.unfocus_shell();

@@ -28,6 +28,7 @@ mod frames;
 mod outputs;
 mod polish;
 mod script;
+mod stall;
 mod wm2;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
@@ -191,7 +192,11 @@ impl Session {
         };
 
         let (stdout, stderr) = log(&session.out, "metator.log");
-        let mut metator = command(Path::new(env!("CARGO_BIN_EXE_metator")), &session.runtime);
+        // `E2E_METATOR` runs another build (an installed one) in the same test.
+        let program = std::env::var_os("E2E_METATOR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_metator")));
+        let mut metator = command(&program, &session.runtime);
         match setup.scenes {
             Some(dir) => metator.arg("--scenes").arg(dir),
             None => metator.arg("--no-scenes"),
@@ -277,6 +282,20 @@ impl Session {
             .stderr(stderr)
             .spawn()
             .expect("starting stub-client");
+        self.stubs.push((name.into(), child));
+    }
+
+    /// Starts any Wayland program as a client (a terminal), killed with
+    /// the session.
+    fn spawn_client(&mut self, name: &str, program: &str, args: &[&str]) {
+        let (stdout, stderr) = log(&self.out, &format!("client-{name}.log"));
+        let child = command(Path::new(program), &self.runtime)
+            .env("WAYLAND_DISPLAY", SOCKET)
+            .args(args)
+            .stdout(stdout)
+            .stderr(stderr)
+            .spawn()
+            .unwrap_or_else(|e| panic!("starting {program}: {e}"));
         self.stubs.push((name.into(), child));
     }
 

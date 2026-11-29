@@ -10,11 +10,30 @@
 //! inside an update (`update_start` is dispatched after calloop-style
 //! `prepare_read` / `read` released the read guard), never while holding a
 //! prepared read; sheets are dropped before their surfaces are destroyed.
+//!
+//! **Nothing here waits on a scene's threads on metator's own thread.**
+//! Starting an instance (`Scene::start`, the first one makes the graphics
+//! instance) and attaching it to its surfaces (`Instance::attach`: a Vulkan
+//! surface, the first one asks the driver which cards there are) take from
+//! a few to several hundred milliseconds, more under load; detaching a sheet
+//! waits up to 2 s for the render to let go of it, and dropping an instance
+//! joins its render thread with no bound at all. All of that runs on threads
+//! of its own (`metator-scene`, one per start or stop): [`ScaenaStage::start`]
+//! returns at once, and what is asked of a scene that has not started yet
+//! (values, input, a new size) waits in its slot and is handed over, in
+//! order, as soon as it has. A redraw asked for before then is a ticket
+//! that waits for the scene for the time the update gives it, and is taken
+//! back (drawn later, out of step) if the scene is not there by then.
+//! [`ScaenaStage::stop`] hands the scene to a thread that detaches and drops
+//! it, then runs what the caller gave it (destroying the `wl_surface`s).
 
 use std::collections::HashMap;
+use std::io::{Read, Write};
 use std::os::fd::{AsFd, BorrowedFd};
+use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use pleamar::embed::{self, Event, Events, Host, Instance, InstanceId, Options, Scene, Sheet};
 use wayland_client::Connection;
@@ -26,42 +45,113 @@ struct Running {
     sheets: Vec<Sheet>,
 }
 
+/// Something asked of a scene before it had started, handed over once it
+/// has.
+enum Op {
+    Set(Vec<Value>),
+    Resize {
+        sheet: usize,
+        size: (u32, u32),
+        scale: f64,
+        values: Vec<Value>,
+        before_commit: Option<BeforeCommit>,
+        ticket: Arc<Pending>,
+    },
+    Pointer(usize, Pointer),
+    Key(u32, Mods, u32, bool),
+    Focus(usize, bool),
+    Emit(String, Option<f32>),
+}
+
+/// One scene: running, or still starting with what waits for it.
+#[derive(Default)]
+struct Slot {
+    running: Option<Running>,
+    queued: Vec<Op>,
+}
+
+/// What the main thread and the scenes' threads share.
+#[derive(Default)]
+struct Shared {
+    slots: HashMap<SceneId, Slot>,
+    by_instance: HashMap<InstanceId, SceneId>,
+    /// Scenes that could not start, said at the next `drain`.
+    failed: Vec<(SceneId, String)>,
+}
+
 /// scaena on metator's connection.
 pub struct ScaenaStage {
-    host: Host,
-    events: Events,
+    host: Arc<Host>,
+    events: Arc<Events>,
     root: PathBuf,
     scenes: HashMap<Kind, Scene>,
-    running: HashMap<SceneId, Running>,
-    by_instance: HashMap<InstanceId, SceneId>,
+    shared: Arc<Mutex<Shared>>,
+    /// Written by a scene's thread when a start failed: the main loop polls
+    /// the other end ([`Stage::wake_fd`]).
+    wake: (UnixStream, Arc<UnixStream>),
     next: u64,
     /// Kinds whose next instance is broken on purpose (`METATOR_TEST_BREAK`).
     to_break: Vec<Kind>,
+    /// Kinds whose next instance hangs on purpose (`KIND:hang`), and the
+    /// scenes that do.
+    to_hang: Vec<Kind>,
+    hanging: Vec<SceneId>,
 }
 
-/// `METATOR_TEST_BREAK=overview,frame,...`: for tests of `chrome/revive.rs`
-/// only. The first instance of each kind named is broken right after it
-/// starts: it is asked for a size no card draws (40000 × 1), its render
-/// fails as it would by itself (scaena reports `Event::Failed`), and
-/// metator has to start that part again. Each kind is broken once. Only
-/// for what draws through a swapchain: a scene that paints into dmabufs of
-/// its own (a frame on a GPU limen imports from) would hand limen a buffer
-/// it cannot import, a protocol error that ends the connection.
+/// `METATOR_TEST_BREAK=overview,frame,switcher:hang,...`: for tests only.
+///
+/// - `KIND`: the first instance of that kind is broken right after it
+///   starts: it is asked for a size no card draws (40000 × 1), its render
+///   fails as it would by itself (scaena reports `Event::Failed`), and
+///   metator has to start that part again (`chrome/revive.rs`). Only for
+///   what draws through a swapchain: a scene that paints into dmabufs of
+///   its own (a frame on a GPU limen imports from) would hand limen a
+///   buffer it cannot import, a protocol error that ends the connection.
+/// - `KIND:hang`: the first instance of that kind hangs as a render that
+///   does not answer would: starting it, and later stopping it, each take
+///   [`HANG`] (30 s, three times limen's limit for an update).
+///
+/// Each kind is broken once.
 pub const TEST_BREAK_VAR: &str = "METATOR_TEST_BREAK";
 
-fn kinds_to_break() -> Vec<Kind> {
+/// How long a scene broken with `KIND:hang` takes to start and to stop.
+pub const HANG: Duration = Duration::from_secs(30);
+
+/// What `METATOR_TEST_BREAK` asks: kinds to break, kinds to hang.
+fn kinds_to_break() -> (Vec<Kind>, Vec<Kind>) {
     let Ok(list) = std::env::var(TEST_BREAK_VAR) else {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     };
     let all = [Kind::Frame, Kind::Menu, Kind::Switcher, Kind::Overview, Kind::Hint];
-    let kinds: Vec<Kind> = list
-        .split(',')
-        .filter_map(|n| all.iter().copied().find(|k| k.name() == n.trim()))
-        .collect();
-    if !kinds.is_empty() {
+    let (mut broken, mut hung) = (Vec::new(), Vec::new());
+    for item in list.split(',') {
+        let (name, hang) = match item.trim().split_once(':') {
+            Some((name, "hang")) => (name, true),
+            _ => (item.trim(), false),
+        };
+        if let Some(kind) = all.iter().copied().find(|k| k.name() == name) {
+            if hang { hung.push(kind) } else { broken.push(kind) }
+        }
+    }
+    if !broken.is_empty() || !hung.is_empty() {
         tracing::warn!("{TEST_BREAK_VAR}: the first scene of each of {list} is broken on purpose");
     }
-    kinds
+    (broken, hung)
+}
+
+/// Says a call into scaena that took long (on a scene's own thread: what
+/// metator's thread no longer waits for).
+fn slow(since: Instant, kind: &str, what: &str) {
+    let took = since.elapsed();
+    if took >= Duration::from_millis(100) {
+        tracing::debug!("scaena: {what} of a {kind} scene took {} ms", took.as_millis());
+    }
+}
+
+fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
+    if let Err(e) = std::thread::Builder::new().name(name.into()).spawn(f) {
+        tracing::error!("scaena: no thread for a scene ({e})");
+    }
 }
 
 impl ScaenaStage {
@@ -70,20 +160,26 @@ impl ScaenaStage {
     pub fn new(conn: &Connection, root: PathBuf) -> Result<ScaenaStage, String> {
         let host = Host::new(conn).map_err(|e| format!("scaena: {e}"))?;
         let events = Events::new().map_err(|e| format!("scaena: {e}"))?;
+        let (to_break, to_hang) = kinds_to_break();
+        let (wake, waker) = UnixStream::pair().map_err(|e| format!("scaena: {e}"))?;
+        wake.set_nonblocking(true).map_err(|e| format!("scaena: {e}"))?;
+        waker.set_nonblocking(true).map_err(|e| format!("scaena: {e}"))?;
         tracing::info!(
             "scaena: glass from limen {}, fractional scales {}",
             host.draws_glass(),
             host.fractional_scales()
         );
         Ok(ScaenaStage {
-            host,
-            events,
+            host: Arc::new(host),
+            events: Arc::new(events),
             root,
             scenes: HashMap::new(),
-            running: HashMap::new(),
-            by_instance: HashMap::new(),
+            shared: Arc::default(),
+            wake: (wake, Arc::new(waker)),
             next: 0,
-            to_break: kinds_to_break(),
+            to_break,
+            to_hang,
+            hanging: Vec::new(),
         })
     }
 
@@ -92,15 +188,27 @@ impl ScaenaStage {
             return Ok(scene.clone());
         }
         let path = self.root.join(kind.path());
-        let t0 = std::time::Instant::now();
+        let t0 = Instant::now();
         let scene = Scene::load(&path, Options::default()).map_err(|e| format!("{}: {e}", path.display()))?;
         tracing::info!("scaena: read {} in {} ms", path.display(), t0.elapsed().as_millis());
         self.scenes.insert(kind, scene.clone());
         Ok(scene)
     }
+
+    /// Runs `op` on the scene if it runs, else keeps it for when it does.
+    fn send(&mut self, id: SceneId, op: Op) {
+        let mut shared = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(slot) = shared.slots.get_mut(&id) else {
+            return;
+        };
+        match &slot.running {
+            Some(r) if slot.queued.is_empty() => apply(r, op),
+            _ => slot.queued.push(op),
+        }
+    }
 }
 
-fn apply<'a>(mut change: embed::Change<'a>, values: &[Value]) -> embed::Change<'a> {
+fn values<'a>(mut change: embed::Change<'a>, values: &[Value]) -> embed::Change<'a> {
     for v in values {
         change = match v {
             Value::Fact(n, x) => change.fact(n, x),
@@ -110,7 +218,112 @@ fn apply<'a>(mut change: embed::Change<'a>, values: &[Value]) -> embed::Change<'
     change
 }
 
-struct ScaenaTicket(embed::Commit);
+/// Hands one thing over to a running scene: nothing here waits.
+fn apply(r: &Running, op: Op) {
+    match op {
+        Op::Set(v) => {
+            if !v.is_empty() {
+                let _ = values(r.instance.change(), &v).send();
+            }
+        }
+        Op::Resize {
+            sheet,
+            size,
+            scale,
+            values: v,
+            before_commit,
+            ticket,
+        } => {
+            let Some(s) = r.sheets.get(sheet) else {
+                ticket.give(None);
+                return;
+            };
+            // Decided with the ticket held: either the update still waits
+            // and the closure goes with the commit, or it gave up and the
+            // redraw goes without it (a `sync_next_commit` after its update
+            // would wait for a commit in the next one).
+            let mut state = ticket.state.lock().unwrap_or_else(|p| p.into_inner());
+            let mut change = values(r.instance.change(), &v).size(s, (size.0.max(1), size.1.max(1)), scale as f32);
+            if !state.gave_up
+                && let Some(f) = before_commit
+            {
+                change = change.before_commit(f);
+            }
+            state.commit = Some(change.send());
+            drop(state);
+            ticket.ready.notify_all();
+        }
+        Op::Pointer(sheet, event) => {
+            let Some(s) = r.sheets.get(sheet) else {
+                return;
+            };
+            match event {
+                Pointer::Enter(x, y) => r.instance.pointer_enter(s, x, y),
+                Pointer::Motion(x, y) => r.instance.pointer_motion(s, x, y),
+                Pointer::Leave => r.instance.pointer_leave(s),
+                Pointer::Button(code, pressed) => r.instance.button(s, code, pressed),
+                Pointer::Wheel(n) => r.instance.wheel(s, n),
+            }
+        }
+        Op::Key(keysym, mods, code, pressed) => {
+            let mods = embed::Mods {
+                ctrl: mods.ctrl,
+                alt: mods.alt,
+                shift: mods.shift,
+                logo: mods.logo,
+            };
+            r.instance.keysym(keysym, None, mods, code, pressed);
+        }
+        Op::Focus(sheet, focused) => {
+            if let Some(s) = r.sheets.get(sheet) {
+                r.instance.keyboard_focus(s, focused);
+            }
+        }
+        Op::Emit(event, value) => r.instance.emit(&event, value),
+    }
+}
+
+/// Lets go of a scene, on the calling thread: its sheets (each returns once
+/// the render let go of its surface, 2 s at most), then the instance (its
+/// render thread joined).
+fn let_go(r: Running, kind: &str) {
+    let t0 = Instant::now();
+    for sheet in r.sheets {
+        r.instance.detach(sheet);
+    }
+    slow(t0, kind, "detaching");
+    let t0 = Instant::now();
+    drop(r.instance);
+    slow(t0, kind, "stopping");
+}
+
+/// A redraw: scaena's commit once the scene has it.
+#[derive(Default)]
+struct Pending {
+    state: Mutex<PendingState>,
+    ready: Condvar,
+}
+
+#[derive(Default)]
+struct PendingState {
+    commit: Option<embed::Commit>,
+    /// The scene had no sheet for it, or stopped first.
+    gone: bool,
+    /// The update stopped waiting before the scene had it.
+    gave_up: bool,
+}
+
+impl Pending {
+    fn give(&self, commit: Option<embed::Commit>) {
+        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        match commit {
+            Some(c) => state.commit = Some(c),
+            None => state.gone = true,
+        }
+        drop(state);
+        self.ready.notify_all();
+    }
+}
 
 fn committed(r: Result<embed::Committed, embed::CommitError>) -> Committed {
     match r {
@@ -122,69 +335,121 @@ fn committed(r: Result<embed::Committed, embed::CommitError>) -> Committed {
     }
 }
 
+struct ScaenaTicket(Arc<Pending>);
+
 impl Ticket for ScaenaTicket {
     fn wait(&mut self, timeout: Duration) -> Committed {
-        committed(self.0.wait(timeout))
+        let until = Instant::now() + timeout;
+        let mut state = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
+        loop {
+            if state.gone {
+                return Committed::Dropped;
+            }
+            if state.commit.is_some() {
+                break;
+            }
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                // The scene has not started yet: the redraw goes later,
+                // without the closure.
+                state.gave_up = true;
+                return Committed::TimedOut;
+            }
+            state = self
+                .0
+                .ready
+                .wait_timeout(state, left)
+                .unwrap_or_else(|p| p.into_inner())
+                .0;
+        }
+        let commit = state.commit.as_ref().expect("checked");
+        committed(commit.wait(until.saturating_duration_since(Instant::now())))
     }
 
     fn poll(&mut self) -> Option<Committed> {
-        self.0.poll().map(committed)
-    }
-}
-
-struct Nothing;
-
-impl Ticket for Nothing {
-    fn wait(&mut self, _: Duration) -> Committed {
-        Committed::Dropped
-    }
-
-    fn poll(&mut self) -> Option<Committed> {
-        Some(Committed::Dropped)
+        let state = self.0.state.lock().unwrap_or_else(|p| p.into_inner());
+        if state.gone {
+            return Some(Committed::Dropped);
+        }
+        state.commit.as_ref()?.poll().map(committed)
     }
 }
 
 impl Stage for ScaenaStage {
     fn start(&mut self, kind: Kind, views: Vec<View>, values: &[Value]) -> Result<SceneId, String> {
         let scene = self.scene(kind)?;
-        let instance = scene.start(&self.events).map_err(|e| e.to_string())?;
-        // Every value before the first frame: one change, no size.
-        if !values.is_empty() {
-            let _ = apply(instance.change(), values).send();
-        }
-        let mut sheets = Vec::new();
-        for v in views {
-            let view = embed::View {
-                size: (v.size.0.max(1), v.size.1.max(1)),
-                scale: v.scale as f32,
-                surface: v.index,
-                ..embed::View::default()
-            };
-            sheets.push(
-                instance
-                    .attach(&self.host, &v.surface, view)
-                    .map_err(|e| e.to_string())?,
-            );
-        }
-        if let Some(i) = self.to_break.iter().position(|k| *k == kind)
-            && let Some(sheet) = sheets.first()
-        {
-            self.to_break.remove(i);
-            tracing::warn!("{TEST_BREAK_VAR}: breaking this {} scene", kind.name());
-            let _ = instance.change().size(sheet, (40000, 1), 1.0).send();
-        }
         self.next += 1;
         let id = SceneId(self.next);
-        self.by_instance.insert(instance.id(), id);
-        self.running.insert(id, Running { instance, sheets });
+        let hang = self
+            .to_hang
+            .iter()
+            .position(|k| *k == kind)
+            .map(|i| self.to_hang.remove(i));
+        if hang.is_some() {
+            self.hanging.push(id);
+        }
+        let to_break = self
+            .to_break
+            .iter()
+            .position(|k| *k == kind)
+            .map(|i| self.to_break.remove(i));
+        self.shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .slots
+            .insert(id, Slot::default());
+        let (shared, host, events, waker) = (
+            self.shared.clone(),
+            self.host.clone(),
+            self.events.clone(),
+            self.wake.1.clone(),
+        );
+        let values = values.to_vec();
+        spawn("metator-scene", move || {
+            if hang.is_some() {
+                tracing::warn!("{TEST_BREAK_VAR}: this {} scene hangs as it starts", kind.name());
+                std::thread::sleep(HANG);
+            }
+            let t0 = Instant::now();
+            let started = start_now(&scene, &events, &host, views, &values);
+            slow(t0, kind.name(), "starting");
+            let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+            let r = match started {
+                Ok(r) => r,
+                Err(e) => {
+                    if s.slots.remove(&id).is_some() {
+                        s.failed.push((id, e));
+                        drop(s);
+                        let _ = (&*waker).write(&[1]);
+                    }
+                    return;
+                }
+            };
+            if to_break.is_some()
+                && let Some(sheet) = r.sheets.first()
+            {
+                tracing::warn!("{TEST_BREAK_VAR}: breaking this {} scene", kind.name());
+                let _ = r.instance.change().size(sheet, (40000, 1), 1.0).send();
+            }
+            let Some(slot) = s.slots.get_mut(&id) else {
+                // Stopped while it started: let go of it now.
+                drop(s);
+                let_go(r, kind.name());
+                return;
+            };
+            for op in std::mem::take(&mut slot.queued) {
+                apply(&r, op);
+            }
+            let instance = r.instance.id();
+            slot.running = Some(r);
+            s.by_instance.insert(instance, id);
+        });
         Ok(id)
     }
 
     fn set(&mut self, id: SceneId, values: &[Value]) {
-        if let Some(r) = self.running.get(&id)
-            && !values.is_empty()
-        {
-            let _ = apply(r.instance.change(), values).send();
+        if !values.is_empty() {
+            self.send(id, Op::Set(values.to_vec()));
         }
     }
 
@@ -197,85 +462,103 @@ impl Stage for ScaenaStage {
         values: &[Value],
         before_commit: Option<BeforeCommit>,
     ) -> Box<dyn Ticket> {
-        let Some(r) = self.running.get(&id) else {
-            return Box::new(Nothing);
-        };
-        let Some(s) = r.sheets.get(sheet) else {
-            return Box::new(Nothing);
-        };
-        let mut change = apply(r.instance.change(), values).size(s, (size.0.max(1), size.1.max(1)), scale as f32);
-        if let Some(f) = before_commit {
-            change = change.before_commit(f);
+        let ticket = Arc::new(Pending::default());
+        let known = self
+            .shared
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .slots
+            .contains_key(&id);
+        if !known {
+            ticket.give(None);
+        } else {
+            self.send(
+                id,
+                Op::Resize {
+                    sheet,
+                    size,
+                    scale,
+                    values: values.to_vec(),
+                    before_commit,
+                    ticket: ticket.clone(),
+                },
+            );
         }
-        Box::new(ScaenaTicket(change.send()))
+        Box::new(ScaenaTicket(ticket))
     }
 
     fn pointer(&mut self, id: SceneId, sheet: usize, event: Pointer) {
-        let Some(r) = self.running.get(&id) else {
-            return;
-        };
-        let Some(s) = r.sheets.get(sheet) else {
-            return;
-        };
-        match event {
-            Pointer::Enter(x, y) => r.instance.pointer_enter(s, x, y),
-            Pointer::Motion(x, y) => r.instance.pointer_motion(s, x, y),
-            Pointer::Leave => r.instance.pointer_leave(s),
-            Pointer::Button(code, pressed) => r.instance.button(s, code, pressed),
-            Pointer::Wheel(n) => r.instance.wheel(s, n),
-        }
+        self.send(id, Op::Pointer(sheet, event));
     }
 
     fn key(&mut self, id: SceneId, keysym: u32, mods: Mods, code: u32, pressed: bool) {
-        if let Some(r) = self.running.get(&id) {
-            let mods = embed::Mods {
-                ctrl: mods.ctrl,
-                alt: mods.alt,
-                shift: mods.shift,
-                logo: mods.logo,
-            };
-            r.instance.keysym(keysym, None, mods, code, pressed);
-        }
+        self.send(id, Op::Key(keysym, mods, code, pressed));
     }
 
     fn keyboard_focus(&mut self, id: SceneId, sheet: usize, focused: bool) {
-        if let Some(r) = self.running.get(&id)
-            && let Some(s) = r.sheets.get(sheet)
-        {
-            r.instance.keyboard_focus(s, focused);
-        }
+        self.send(id, Op::Focus(sheet, focused));
     }
 
     fn emit(&mut self, id: SceneId, event: &str, value: Option<f32>) {
-        if let Some(r) = self.running.get(&id) {
-            r.instance.emit(event, value);
-        }
+        self.send(id, Op::Emit(event.to_owned(), value));
     }
 
-    fn stop(&mut self, id: SceneId) {
-        if let Some(r) = self.running.remove(&id) {
-            self.by_instance.remove(&r.instance.id());
-            // The sheets first: each returns once the render has let go of
-            // its surface.
-            for sheet in r.sheets {
-                r.instance.detach(sheet);
+    fn stop(&mut self, id: SceneId, then: Box<dyn FnOnce() + Send>) {
+        let slot = {
+            let mut s = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+            let slot = s.slots.remove(&id);
+            if let Some(r) = slot.as_ref().and_then(|s| s.running.as_ref()) {
+                let instance = r.instance.id();
+                s.by_instance.remove(&instance);
             }
-            drop(r.instance);
+            slot
+        };
+        let hang = self.hanging.contains(&id);
+        let running = slot.and_then(|mut slot| {
+            for op in slot.queued.drain(..) {
+                if let Op::Resize { ticket, .. } = op {
+                    ticket.give(None);
+                }
+            }
+            slot.running
+        });
+        match running {
+            // Still starting: its thread lets go of it once it has, and
+            // has not touched the surfaces yet.
+            None => then(),
+            Some(r) => spawn("metator-scene", move || {
+                if hang {
+                    tracing::warn!("{TEST_BREAK_VAR}: this scene hangs as it stops");
+                    std::thread::sleep(HANG);
+                }
+                let_go(r, "");
+                then();
+            }),
         }
     }
 
     fn presented(&self, id: SceneId, sheet: usize) -> Option<(u32, u32)> {
-        self.running
-            .get(&id)
-            .and_then(|r| r.sheets.get(sheet))
-            .and_then(|s| s.presented())
+        let s = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        s.slots
+            .get(&id)?
+            .running
+            .as_ref()?
+            .sheets
+            .get(sheet)?
+            .presented()
             .map(|(logical, _)| logical)
     }
 
     fn drain(&mut self) -> Vec<(SceneId, StageEvent)> {
-        let mut out = Vec::new();
+        let mut sink = [0u8; 64];
+        while matches!((&self.wake.0).read(&mut sink), Ok(n) if n > 0) {}
+        let mut s = self.shared.lock().unwrap_or_else(|p| p.into_inner());
+        let mut out: Vec<(SceneId, StageEvent)> = std::mem::take(&mut s.failed)
+            .into_iter()
+            .map(|(id, e)| (id, StageEvent::Lost(e)))
+            .collect();
         for (from, event) in self.events.drain() {
-            let Some(&id) = self.by_instance.get(&from) else {
+            let Some(&id) = s.by_instance.get(&from) else {
                 continue;
             };
             let e = match event {
@@ -301,6 +584,10 @@ impl Stage for ScaenaStage {
         Some(self.events.as_fd())
     }
 
+    fn wake_fd(&self) -> Option<BorrowedFd<'_>> {
+        Some(self.wake.0.as_fd())
+    }
+
     fn let_value(&mut self, kind: Kind, name: &str) -> Option<f64> {
         match self.scene(kind) {
             Ok(scene) => scene.let_value(name).map(f64::from),
@@ -314,4 +601,36 @@ impl Stage for ScaenaStage {
     fn declares(&mut self, kind: Kind, name: &str) -> bool {
         self.scene(kind).is_ok_and(|scene| scene.declares(name))
     }
+}
+
+/// Starts an instance and attaches it to its surfaces, on a scene's thread.
+fn start_now(
+    scene: &Scene,
+    events: &Events,
+    host: &Host,
+    views: Vec<View>,
+    values: &[Value],
+) -> Result<Running, String> {
+    let instance = scene.start(events).map_err(|e| e.to_string())?;
+    // Every value before the first frame: one change, no size.
+    if !values.is_empty() {
+        let _ = self::values(instance.change(), values).send();
+    }
+    let mut sheets = Vec::new();
+    for v in views {
+        let view = embed::View {
+            size: (v.size.0.max(1), v.size.1.max(1)),
+            scale: v.scale as f32,
+            surface: v.index,
+            ..embed::View::default()
+        };
+        match instance.attach(host, &v.surface, view) {
+            Ok(sheet) => sheets.push(sheet),
+            Err(e) => {
+                let_go(Running { instance, sheets }, "");
+                return Err(e.to_string());
+            }
+        }
+    }
+    Ok(Running { instance, sheets })
 }

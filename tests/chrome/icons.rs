@@ -100,5 +100,18 @@ fn an_app_ids_icon_comes_from_its_desktop_entry() {
     assert_eq!(finder.icon("metator-test-thing"), file("metator-test-thing"));
     assert_eq!(finder.icon("metator-test-longfoot"), None);
     assert_eq!(finder.icon(""), None);
+
+    // In the background (as metator runs it): a name asked for the first
+    // time is not waited for; the answer wakes the caller, who asks again.
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut finder = Finder::in_background(move || {
+        let _ = tx.send(());
+    });
+    assert_eq!(finder.for_app("org.example.MetatorFiles"), None, "not waited for");
+    rx.recv_timeout(std::time::Duration::from_secs(10)).expect("an answer");
+    assert_eq!(finder.for_app("org.example.MetatorFiles"), file("metator-test-files"));
+    assert_eq!(finder.icon("metator-test-longfoot"), None);
+    rx.recv_timeout(std::time::Duration::from_secs(10)).expect("an answer");
+    assert_eq!(finder.icon("metator-test-longfoot"), None, "not found: the letter");
     let _ = std::fs::remove_dir_all(&dir);
 }

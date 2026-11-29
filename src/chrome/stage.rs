@@ -188,9 +188,11 @@ pub trait Stage {
     /// Fires an event of the scene.
     fn emit(&mut self, id: SceneId, event: &str, value: Option<f32>);
 
-    /// Stops the scene and lets go of its surfaces (they may be destroyed
-    /// once this returns).
-    fn stop(&mut self, id: SceneId);
+    /// Stops the scene. It may hold on to its surfaces a while longer (a
+    /// render thread letting go of them on its own time): `then` runs once
+    /// it has, on any thread, and is where the caller destroys them. Never
+    /// waits for the scene: metator calls it inside updates.
+    fn stop(&mut self, id: SceneId, then: Box<dyn FnOnce() + Send>);
 
     /// The size (logical pixels) of the last picture of a sheet handed to
     /// the compositor, if one was.
@@ -201,6 +203,13 @@ pub trait Stage {
 
     /// Readable while [`Stage::drain`] has something.
     fn fd(&self) -> Option<BorrowedFd<'_>>;
+
+    /// Another descriptor that is readable while [`Stage::drain`] has
+    /// something (a stage whose own threads report besides the runtime's
+    /// queue).
+    fn wake_fd(&self) -> Option<BorrowedFd<'_>> {
+        None
+    }
 
     /// One of a scene's own `let`s that is a number, as the scene starts
     /// (its facts' first values): a size metator needs before it starts the

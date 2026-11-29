@@ -99,6 +99,9 @@ impl Harness {
             let mut options = Options::new(config);
             options.config_events = config_events;
             options.spawn = Box::new(move |command| spawned.lock().unwrap().push(command.to_vec()));
+            // Every update's requests are read: no update asked for by an
+            // icon found in the background at any moment.
+            options.chrome.icons_on_this_thread = true;
             setup(&mut options);
             metator::run(conn, options)
         }));
