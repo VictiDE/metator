@@ -95,7 +95,8 @@ Not generated: metator's own surfaces against the fake compositor, with a stage 
 - **Snapped and maximized free windows** are proposed their zone, whatever their hints say.
 - **Free windows the user left partly off an output** stay so; only output changes are checked to keep windows reachable (I-O3).
 - **Exact geometry after bringing back a minimized tiled window**: it opens next to the active window, not where it was (a design question below).
-- **Focus after a restart when nothing had focus**: limen tells a new metator the focused window, not the focused output, so the first output's window may take focus.
+- **Focus after a restart when nothing had focus**: limen tells a new metator the focused window, not the focused output, so the first output's window may take focus, and its strip may scroll to it (I-R3 then leaves tiled windows' places out).
+- **The mode after a restart with no window on an output**: it goes with the windows' tags; with none, the configuration's mode comes back.
 - **Restarts with rules**: rules apply again to every window a restarted metator takes over; a rule that puts windows on all workspaces gathers them on the shown one (a design question below).
 - **Named workspaces without an output, or away from their output, across a restart**: they are made again where the settings put them (the first output, their own one), so their names are compared only where they are.
 - **Windows on all workspaces after their output goes**: they stay with whichever output shows them (a design question below).
