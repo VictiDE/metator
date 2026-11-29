@@ -1172,6 +1172,15 @@ impl Model {
             return;
         };
         let Some(area) = self.area_of(window.workspace) else {
+            // No output to centre on yet: it takes its size, and is centred
+            // once it is somewhere.
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.centre_on_commit = true;
+                if let Some(free) = &mut window.free {
+                    free.w = size.w;
+                    free.h = size.h;
+                }
+            }
             return;
         };
         let over = window
@@ -1180,9 +1189,11 @@ impl Model {
             .filter(|&p| self.windows.get(&p).is_some_and(|pw| pw.workspace == window.workspace))
             .and_then(|p| self.drawn_rect(p))
             .unwrap_or(area);
-        let rect = over.centred(size).clamped_into(area);
+        // Kept inside the area as far as it fits, at the size it chose (as
+        // every later commit of a free window sets it).
+        let at = over.centred(size).clamped_into(area);
         if let Some(window) = self.windows.get_mut(&id) {
-            window.free = Some(rect);
+            window.free = Some(IRect::new(at.x, at.y, size.w, size.h));
         }
     }
 

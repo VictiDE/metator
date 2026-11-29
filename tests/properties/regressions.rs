@@ -502,3 +502,23 @@ fn a_dialog_is_centred_over_its_parent_as_drawn() {
         "{parent:?} {dialog:?}"
     );
 }
+
+/// every later commit.
+#[test]
+fn a_dialog_keeps_the_size_it_commits() {
+    let mut model = model(Mode::Tiling);
+    open(&mut model, 1);
+    open_with(
+        &mut model,
+        2,
+        WindowInfo {
+            parent: Some(w(1)),
+            ..WindowInfo::default()
+        },
+    );
+    commit(&mut model, 2, 100, 481);
+    let once = model.window(w(2)).unwrap().free;
+    commit(&mut model, 2, 100, 481);
+    assert_eq!(model.window(w(2)).unwrap().free, once);
+    assert_eq!(once.unwrap().size(), Size::new(100, 481));
+}
