@@ -67,6 +67,16 @@ pub trait Shape: fmt::Debug + Send {
 
     /// Adds what the shape knows to what the shell is told.
     fn info(&self, _info: &mut LayoutInfo) {}
+
+    /// Its own numbers as one word (a ratio changed by hand, how many
+    /// masters, which way it is turned), for a restarted window manager;
+    /// `None` for a shape without any.
+    fn saved(&self) -> Option<String> {
+        None
+    }
+
+    /// Takes back what [`Shape::saved`] wrote; anything else is ignored.
+    fn restore(&mut self, _saved: &str) {}
 }
 
 /// A [`Layout`] made of a [`Shape`] and a list of windows.
@@ -292,6 +302,14 @@ impl<S: Shape> Layout for Ordered<S> {
         .min(self.windows.len());
         self.windows.insert(index, window);
         self.active = index;
+    }
+
+    fn shape(&self) -> Option<String> {
+        self.shape.saved()
+    }
+
+    fn set_shape(&mut self, saved: &str) {
+        self.shape.restore(saved);
     }
 
     fn info(&self) -> LayoutInfo {

@@ -311,6 +311,44 @@ pub struct Tabs {
     pub active: usize,
 }
 
+/// A tiled window's place in its layout, as a restarted window manager
+/// gets it back (the window's tag, `wire::make_tag`): which column (or
+/// place in a list) and row, the column's own width and the window's share
+/// of its height when they were set by hand, tabs, and which window and
+/// row were active.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    /// The column, for list layouts the place in the order, from 0.
+    pub column: usize,
+    /// The row in the column, from the top.
+    pub row: usize,
+    /// The column's width, a fraction of the usable width, when it is its
+    /// own (`None`: it follows the default width).
+    pub width: Option<f64>,
+    /// The window's share of its column's height relative to the others'.
+    pub weight: f64,
+    /// Its column shows its windows as tabs.
+    pub tabbed: bool,
+    /// The active window of its column (the tab shown).
+    pub column_active: bool,
+    /// The active window of the layout.
+    pub active: bool,
+}
+
+impl Default for Placed {
+    fn default() -> Self {
+        Placed {
+            column: 0,
+            row: 0,
+            width: None,
+            weight: 1.0,
+            tabbed: false,
+            column_active: false,
+            active: false,
+        }
+    }
+}
+
 /// What a layout says about itself for the shell (`state` on the socket).
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct LayoutInfo {
@@ -416,6 +454,50 @@ pub trait Layout: fmt::Debug + Send {
     /// windows' facts, the scripts). Scripted layouts take it; the others
     /// need nothing.
     fn prepare(&mut self, _env: &Env<'_>) {}
+
+    /// Where a window is in the layout, for a window manager that starts
+    /// after this one. A list keeps only the order.
+    fn placed(&self, window: WindowId) -> Option<Placed> {
+        let windows = self.windows();
+        let column = windows.iter().position(|&w| w == window)?;
+        Some(Placed {
+            column,
+            active: self.active() == Some(window),
+            column_active: true,
+            ..Placed::default()
+        })
+    }
+
+    /// Puts windows of the layout back where [`Layout::placed`] said they
+    /// were, among each other; windows without a place keep theirs after
+    /// them. Windows not in the layout are left out.
+    fn restore(&mut self, placed: &[(WindowId, Placed)]) {
+        let mut placed: Vec<(WindowId, Placed)> = placed.iter().copied().filter(|(w, _)| self.contains(*w)).collect();
+        if placed.is_empty() {
+            return;
+        }
+        placed.sort_by_key(|(w, p)| (p.column, p.row, *w));
+        let before = self.active();
+        for (w, _) in &placed {
+            self.remove(*w);
+        }
+        for (i, (w, _)) in placed.iter().enumerate() {
+            self.insert_at(*w, Insertion::At(i));
+        }
+        let active = placed.iter().find(|(_, p)| p.active).map(|(w, _)| *w);
+        if let Some(active) = active.or(before) {
+            self.set_active(active);
+        }
+    }
+
+    /// The layout's own numbers as one word without spaces (a list
+    /// layout's ratio, masters, turn), for a restarted window manager.
+    fn shape(&self) -> Option<String> {
+        None
+    }
+
+    /// Takes back what [`Layout::shape`] wrote.
+    fn set_shape(&mut self, _saved: &str) {}
 
     /// What the layout says about itself for the shell.
     fn info(&self) -> LayoutInfo {

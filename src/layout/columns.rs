@@ -138,6 +138,15 @@ pub struct Columns {
     centre_once: Cell<bool>,
 }
 
+/// A height share read back from a tag: positive and finite.
+fn finite_weight(weight: f64) -> f64 {
+    if weight.is_finite() && weight > 0.0 {
+        weight
+    } else {
+        1.0
+    }
+}
+
 impl Default for Columns {
     fn default() -> Self {
         Columns::new()
@@ -646,6 +655,74 @@ impl Layout for Columns {
             windows: column.windows.clone(),
             active: column.active,
         })
+    }
+
+    fn placed(&self, window: WindowId) -> Option<super::Placed> {
+        let (c, r) = self.find(window)?;
+        let column = &self.columns[c];
+        Some(super::Placed {
+            column: c,
+            row: r,
+            width: match column.width {
+                Width::Default => None,
+                Width::Fraction(f) => Some(f),
+            },
+            weight: column.weights[r],
+            tabbed: column.tabbed,
+            column_active: column.active == r,
+            active: self.active() == Some(window),
+        })
+    }
+
+    /// The placed windows' columns are made again as they were, in their
+    /// order, before the columns of the windows without a place.
+    fn restore(&mut self, placed: &[(WindowId, super::Placed)]) {
+        let mut placed: Vec<(WindowId, super::Placed)> =
+            placed.iter().copied().filter(|(w, _)| self.contains(*w)).collect();
+        if placed.is_empty() {
+            return;
+        }
+        placed.sort_by_key(|(w, p)| (p.column, p.row, *w));
+        let before = self.active();
+        for (w, _) in &placed {
+            self.remove(*w);
+        }
+        let mut made: Vec<Column> = Vec::new();
+        let mut last: Option<usize> = None;
+        for (w, p) in &placed {
+            if last != Some(p.column) {
+                let mut column = Column::new(*w);
+                column.weights[0] = finite_weight(p.weight);
+                made.push(column);
+                last = Some(p.column);
+            } else {
+                let column = made.last_mut().expect("made above");
+                column.windows.push(*w);
+                column.weights.push(finite_weight(p.weight));
+            }
+            let column = made.last_mut().expect("made above");
+            if let Some(f) = p.width.filter(|f| f.is_finite()) {
+                column.width = Width::Fraction(f.clamp(MIN_WIDTH, MAX_WIDTH));
+            }
+            column.tabbed |= p.tabbed;
+            if p.column_active {
+                column.active = column.windows.len() - 1;
+            }
+        }
+        let others = std::mem::take(&mut self.columns);
+        self.columns = made;
+        self.columns.extend(others);
+        self.active = 0;
+        let active = placed.iter().find(|(_, p)| p.active).map(|(w, _)| *w).or(before);
+        if let Some(active) = active {
+            // The column's own active row stays what it was (a tab shown).
+            if let Some((c, _)) = self.find(active) {
+                self.active = c;
+            }
+            if placed.iter().all(|(_, p)| !p.active) {
+                self.set_active(active);
+            }
+        }
     }
 
     fn info(&self) -> LayoutInfo {

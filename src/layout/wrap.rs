@@ -127,6 +127,22 @@ impl<L: Layout> Layout for Gaps<L> {
         self.inner.prepare(env);
     }
 
+    fn placed(&self, window: WindowId) -> Option<super::Placed> {
+        self.inner.placed(window)
+    }
+
+    fn restore(&mut self, placed: &[(WindowId, super::Placed)]) {
+        self.inner.restore(placed);
+    }
+
+    fn shape(&self) -> Option<String> {
+        self.inner.shape()
+    }
+
+    fn set_shape(&mut self, saved: &str) {
+        self.inner.set_shape(saved);
+    }
+
     fn info(&self) -> LayoutInfo {
         self.inner.info()
     }

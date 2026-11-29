@@ -143,4 +143,22 @@ impl Shape for MasterStack {
         info.masters = Some(self.masters);
         info.orientation = Some(self.orientation);
     }
+
+    fn saved(&self) -> Option<String> {
+        Some(format!("{},{},{}", self.ratio, self.masters, self.orientation.name()))
+    }
+
+    fn restore(&mut self, saved: &str) {
+        let mut parts = saved.split(',');
+        let (Some(r), Some(m), Some(o)) = (parts.next(), parts.next(), parts.next()) else {
+            return;
+        };
+        if let (Ok(r), Ok(m), Some(o)) = (r.parse::<f64>(), m.parse::<usize>(), Orientation::from_name(o))
+            && r.is_finite()
+        {
+            self.ratio = ratio(r);
+            self.masters = m.min(64);
+            self.orientation = o;
+        }
+    }
 }

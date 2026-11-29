@@ -145,4 +145,20 @@ impl Shape for Spiral {
     fn info(&self, info: &mut LayoutInfo) {
         info.ratio = Some(self.ratio);
     }
+
+    fn saved(&self) -> Option<String> {
+        Some(format!("{},{}", self.ratio, u8::from(self.across_first)))
+    }
+
+    fn restore(&mut self, saved: &str) {
+        let Some((r, across)) = saved.split_once(',') else {
+            return;
+        };
+        if let Ok(r) = r.parse::<f64>()
+            && r.is_finite()
+        {
+            self.ratio = ratio(r);
+            self.across_first = across != "0";
+        }
+    }
 }
