@@ -195,25 +195,195 @@ pub fn tag_name(tag: &str) -> Option<String> {
 
 /// What [`make_tag`] wrote; `None` for a tag that is not metator's.
 pub fn parse_tag(tag: &str) -> Option<(String, usize, bool)> {
-    let mut words = tag.split_whitespace();
+    let t = read_tag(tag)?;
+    Some((t.output, t.index, t.minimized))
+}
+
+/// The most a tag may hold (`limen_window_v1.set_tag`: more is a protocol
+/// error).
+pub const TAG_MAX: usize = 1024;
+
+/// The whole tag of a window: [`make_named_tag`]'s words, then (version 2)
+/// the rest of its state, before the name, which stays last:
+///
+/// `metator ws=DP-1:2 v=2 on mode=tiling lay=columns col=0,1 w=0.5 h=1 tab cact act sc=-12.5
+/// float free=10,20,800,600 snap=left:0,0,640,480 max full top all scratch seen=3 name=web`
+///
+/// An older metator reads the workspace and `min` of it and passes over
+/// the rest; [`read_tag`] reads an older tag as one without the rest. A
+/// name that would make the tag longer than [`TAG_MAX`] is cut.
+pub fn write_tag(tag: &crate::model::Tag) -> String {
+    use std::fmt::Write;
+    let mut out = make_tag(&tag.output, tag.index, tag.minimized);
+    if let Some(s) = &tag.saved {
+        out.push_str(" v=2");
+        let mut flag = |on: bool, word: &str| {
+            if on {
+                out.push(' ');
+                out.push_str(word);
+            }
+        };
+        flag(s.active, "on");
+        let mode = match s.mode {
+            crate::model::Mode::Tiling => "tiling",
+            crate::model::Mode::Stacking => "stacking",
+        };
+        let _ = write!(out, " mode={mode}");
+        if let Some(layout) = s.layout.as_deref().filter(|l| word_safe(l)) {
+            let _ = write!(out, " lay={layout}");
+        }
+        if let Some(shape) = s.shape.as_deref().filter(|l| word_safe(l)) {
+            let _ = write!(out, " shape={shape}");
+        }
+        if let Some(p) = s.tile {
+            let _ = write!(out, " col={},{} h={}", p.column, p.row, p.weight);
+            if let Some(w) = p.width {
+                let _ = write!(out, " w={w}");
+            }
+            if p.tabbed {
+                out.push_str(" tab");
+            }
+            if p.column_active {
+                out.push_str(" cact");
+            }
+            if p.active {
+                out.push_str(" act");
+            }
+        }
+        if let Some(scroll) = s.scroll {
+            let _ = write!(out, " sc={scroll}");
+        }
+        let rect = |r: IRect| format!("{},{},{},{}", r.x, r.y, r.w, r.h);
+        if s.floating {
+            out.push_str(" float");
+        }
+        if let Some(free) = s.free {
+            let _ = write!(out, " free={}", rect(free));
+        }
+        if s.centre {
+            out.push_str(" centre");
+        }
+        if let Some((zone, restore)) = s.snapped {
+            let _ = write!(out, " snap={}:{}", zone.name(), rect(restore));
+        }
+        for (on, word) in [
+            (s.maximized, "max"),
+            (s.fullscreen, "full"),
+            (s.on_top, "top"),
+            (s.sticky, "all"),
+            (s.scratch, "scratch"),
+        ] {
+            if on {
+                out.push(' ');
+                out.push_str(word);
+            }
+        }
+        if let Some(seen) = s.seen {
+            let _ = write!(out, " seen={seen}");
+        }
+    }
+    if let Some(name) = &tag.name {
+        let room = TAG_MAX.saturating_sub(out.len() + " name=".len());
+        if room > 0 {
+            let mut cut = name.len().min(room);
+            while !name.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            let _ = write!(out, " name={}", &name[..cut]);
+        }
+    }
+    out
+}
+
+/// A word a tag can hold as it is.
+fn word_safe(word: &str) -> bool {
+    !word.is_empty() && !word.chars().any(char::is_whitespace)
+}
+
+/// What [`write_tag`] (or an older metator's [`make_named_tag`]) wrote;
+/// `None` for a tag that is not metator's. Words it does not know are
+/// passed over.
+pub fn read_tag(tag: &str) -> Option<crate::model::Tag> {
+    let (head, name) = match tag.split_once(" name=") {
+        Some((head, name)) => (head, Some(name.to_owned())),
+        None => (tag, None),
+    };
+    let mut words = head.split_whitespace();
     if words.next()? != "metator" {
         return None;
     }
     let (mut place, mut minimized) = (None, false);
-    for word in words {
-        if word.starts_with("name=") {
-            // The rest is the name.
-            break;
+    let mut saved = crate::model::Saved::default();
+    let mut version = 1;
+    let mut tile: Option<crate::layout::Placed> = None;
+    let rect = |v: &str| -> Option<IRect> {
+        let n: Vec<i32> = v.split(',').map(|n| n.parse().ok()).collect::<Option<_>>()?;
+        match n[..] {
+            [x, y, w, h] if w >= 0 && h >= 0 => Some(IRect::new(x, y, w, h)),
+            _ => None,
         }
-        if let Some(ws) = word.strip_prefix("ws=") {
-            let (output, index) = ws.rsplit_once(':')?;
-            place = Some((output.to_owned(), index.parse().ok()?));
-        } else if word == "min" {
-            minimized = true;
+    };
+    let number = |v: &str| v.parse::<f64>().ok().filter(|f| f.is_finite());
+    for word in words {
+        let (key, value) = word.split_once('=').unwrap_or((word, ""));
+        match key {
+            "ws" => {
+                let (output, index) = value.rsplit_once(':')?;
+                place = Some((output.to_owned(), index.parse().ok()?));
+            }
+            "min" => minimized = true,
+            "v" => version = value.parse().unwrap_or(1),
+            "on" => saved.active = true,
+            "mode" => {
+                saved.mode = match value {
+                    "stacking" => crate::model::Mode::Stacking,
+                    _ => crate::model::Mode::Tiling,
+                }
+            }
+            "lay" => saved.layout = Some(value.to_owned()),
+            "shape" => saved.shape = Some(value.to_owned()),
+            "centre" => saved.centre = true,
+            "col" => {
+                let (c, r) = value.split_once(',')?;
+                let t = tile.get_or_insert_with(Default::default);
+                t.column = c.parse().ok()?;
+                t.row = r.parse().ok()?;
+            }
+            "w" => tile.get_or_insert_with(Default::default).width = number(value),
+            "h" => {
+                if let Some(h) = number(value) {
+                    tile.get_or_insert_with(Default::default).weight = h;
+                }
+            }
+            "tab" => tile.get_or_insert_with(Default::default).tabbed = true,
+            "cact" => tile.get_or_insert_with(Default::default).column_active = true,
+            "act" => tile.get_or_insert_with(Default::default).active = true,
+            "sc" => saved.scroll = number(value),
+            "float" => saved.floating = true,
+            "free" => saved.free = rect(value),
+            "snap" => {
+                saved.snapped = value
+                    .split_once(':')
+                    .and_then(|(zone, r)| Some((crate::stack::snap::Zone::from_name(zone)?, rect(r)?)))
+            }
+            "max" => saved.maximized = true,
+            "full" => saved.fullscreen = true,
+            "top" => saved.on_top = true,
+            "all" => saved.sticky = true,
+            "scratch" => saved.scratch = true,
+            "seen" => saved.seen = value.parse().ok(),
+            _ => {}
         }
     }
     let (output, index) = place?;
-    Some((output, index, minimized))
+    saved.tile = tile;
+    Some(crate::model::Tag {
+        output,
+        index,
+        minimized,
+        name,
+        saved: (version >= 2).then_some(saved),
+    })
 }
 
 /// The states to tell a window.
@@ -362,13 +532,12 @@ impl Wm {
                     let info = framed_info(&self.chrome, id, window);
                     self.wire.fed_info.insert(id, info.clone());
                     // There before metator: back where the previous one had it.
-                    let place = window.tag.as_deref().and_then(parse_tag);
-                    let name = window.tag.as_deref().and_then(tag_name);
+                    let tag = window.tag.as_deref().and_then(read_tag);
                     let shown = window.current.is_none_or(|c| c.shown);
-                    if window.current.is_some() || place.is_some() {
-                        let (place, minimized) = match place {
-                            Some((key, index, minimized)) => (Some((key, index)), minimized),
-                            None => (None, false),
+                    if window.current.is_some() || tag.is_some() {
+                        let (place, name, minimized, saved) = match tag {
+                            Some(t) => (Some((t.output, t.index)), t.name, t.minimized, t.saved.map(Box::new)),
+                            None => (None, None, false, None),
                         };
                         self.wire.after.push(Input::Restore {
                             id,
@@ -376,6 +545,7 @@ impl Wm {
                             name,
                             shown,
                             minimized,
+                            saved,
                         });
                     }
                     Input::WindowOpened { id, info }
@@ -463,18 +633,16 @@ impl Wm {
     /// Keeps with each window where it is (`set_tag`), for a metator that
     /// starts after this one.
     fn sync_tags(&mut self) {
+        // Not while the pointer moves or resizes a window: its free geometry
+        // changes with every update then; the tag follows when it ends.
+        if self.model.grab().is_some() {
+            return;
+        }
         for (&id, window) in &mut self.mirror.windows {
-            let Some(w) = self.model.window(id) else {
+            let Some(tag) = self.model.tag_of(id) else {
                 continue;
             };
-            let Some(output) = self.model.output_of(w.workspace) else {
-                continue;
-            };
-            let Some(index) = output.workspaces.iter().position(|ws| ws.id == w.workspace) else {
-                continue;
-            };
-            let name = output.workspaces[index].name.as_deref();
-            let tag = make_named_tag(&output.key, index, w.minimized, name);
+            let tag = write_tag(&tag);
             if window.sent_tag.as_ref() != Some(&tag) {
                 window.proxy.set_tag(tag.clone());
                 window.sent_tag = Some(tag);

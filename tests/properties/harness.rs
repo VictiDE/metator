@@ -12,6 +12,7 @@ use metator::model::{
 };
 use metator::rules::Rule;
 use metator::stack::snap::SnapSettings;
+use metator::wire::{read_tag, write_tag};
 
 use super::arb::{
     self, APPS, At, Att, Cancel, Cfg, DragEnd, DragSpec, GeomSpec, IDENTITIES, InfoSpec, KEYS, Out, Ptr, Req, Step,
@@ -691,8 +692,8 @@ impl World {
     pub fn restart(&mut self) {
         self.restarts += 1;
         let targets = self.targets();
-        let mut config = self.config.clone();
-        config.mode = self.model.mode();
+        // The configuration as it is: the mode comes back from the tags.
+        let config = self.config.clone();
         let mut model = config.model();
         // Outputs in the order the old model has them.
         for output in self.model.outputs() {
@@ -717,28 +718,30 @@ impl World {
             });
         }
         for &id in &targets.stack {
-            let window = self.model.window(id).expect("stacked window");
-            // What the tag says (`wire::make_named_tag`).
-            let place = self.model.output_of(window.workspace).map(|o| {
-                let index = o
-                    .workspaces
-                    .iter()
-                    .position(|w| w.id == window.workspace)
-                    .expect("on its output");
-                (o.key.clone(), index)
-            });
-            let name = self
+            // What the tag says, written and read as the connection does
+            // (`wire::write_tag`, `wire::read_tag`).
+            let tag = self
                 .model
-                .output_of(window.workspace)
-                .and_then(|_| self.model.workspace(window.workspace)?.name.clone());
+                .tag_of(id)
+                .map(|t| read_tag(&write_tag(&t)).expect("a tag metator reads"));
             let info = self.info[&id].clone();
             model.apply(Input::WindowOpened { id, info });
+            let (place, name, minimized, saved) = match tag {
+                Some(t) => (Some((t.output, t.index)), t.name, t.minimized, t.saved.map(Box::new)),
+                None => (
+                    None,
+                    None,
+                    self.model.window(id).expect("stacked window").minimized,
+                    None,
+                ),
+            };
             model.apply(Input::Restore {
                 id,
                 place,
                 name,
                 shown: targets.windows[&id].visible,
-                minimized: window.minimized,
+                minimized,
+                saved,
             });
             if let Some(&size) = self.sizes.get(&id) {
                 model.apply(Input::WindowResized { id, size });

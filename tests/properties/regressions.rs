@@ -153,6 +153,7 @@ fn restore(model: &mut Model, n: u64, index: usize, shown: bool, minimized: bool
         name: name.map(String::from),
         shown,
         minimized,
+        saved: None,
     });
 }
 
@@ -230,6 +231,7 @@ fn a_restored_window_leaves_the_view_on_the_focused_one() {
         name: None,
         shown: true,
         minimized: false,
+        saved: None,
     });
     model.targets();
     let focus = model.focus().unwrap();
@@ -575,4 +577,69 @@ fn switching_back_finds_the_layout_just_left() {
     model.targets();
     command(&mut model, Command::SetLayout(Kind::Spiral));
     assert_eq!(model.targets().windows, before.windows);
+}
+
+// A restart that keeps everything (I-R3) ------------------------------------
+
+/// A new model in `mode` that takes over `old`'s windows as the connection
+/// does: the outputs, then each window in stacking order with its tag
+/// written and read back, then the focus.
+fn restarted(old: &mut Model, mode: Mode) -> Model {
+    use metator::wire::{read_tag, write_tag};
+    let targets = old.targets();
+    let mut model = Model::new(mode, LayoutParams::default());
+    for o in old.outputs() {
+        model.apply(Input::OutputAdded {
+            id: o.id,
+            key: o.key.clone(),
+            area: o.area,
+        });
+    }
+    for &id in &targets.stack {
+        let window = old.window(id).unwrap();
+        let tag = old.tag_of(id).map(|t| read_tag(&write_tag(&t)).unwrap());
+        model.apply(Input::WindowOpened {
+            id,
+            info: window.info.clone(),
+        });
+        let (place, name, minimized, saved) = match tag {
+            Some(t) => (Some((t.output, t.index)), t.name, t.minimized, t.saved.map(Box::new)),
+            None => (None, None, window.minimized, None),
+        };
+        model.apply(Input::Restore {
+            id,
+            place,
+            name,
+            shown: targets.windows[&id].visible,
+            minimized,
+            saved,
+        });
+        if let Some(size) = window.size {
+            model.apply(Input::WindowResized { id, size });
+        }
+    }
+    if let Some(focus) = old.focus() {
+        model.apply(Input::WindowClicked { id: focus });
+    }
+    model
+}
+
+#[test]
+fn a_restart_keeps_a_dialog_that_has_not_drawn_over_its_parent() {
+    let mut model = model(Mode::Tiling);
+    open(&mut model, 1);
+    commit(&mut model, 1, 308, 464);
+    model.targets();
+    open_with(
+        &mut model,
+        2,
+        WindowInfo {
+            parent: Some(w(1)),
+            ..WindowInfo::default()
+        },
+    );
+    let before = model.targets();
+    let mut after = restarted(&mut model, Mode::Tiling);
+    let after = after.targets();
+    assert_eq!(after.windows[&w(2)].rect, before.windows[&w(2)].rect);
 }

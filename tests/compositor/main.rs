@@ -654,21 +654,22 @@ fn windows_carry_where_they_are_to_the_next_metator() {
     desktop(&mut h);
     h.add_window("w1");
     let log = h.update();
-    assert!(
-        log.contains(&Req::Tag(s("w1"), s("metator ws=wl_output-30:0"))),
-        "{log:#?}"
-    );
-    // Only a change is sent again.
+    let tag_of = |log: &[Req], name: &str| {
+        log.iter().rev().find_map(|r| match r {
+            Req::Tag(w, t) if w == name => metator::wire::read_tag(t),
+            _ => None,
+        })
+    };
+    let t = tag_of(&log, "w1").expect("w1 has a tag");
+    assert_eq!((t.output.as_str(), t.index, t.minimized), ("wl_output-30", 0, false));
+    assert!(t.saved.as_ref().is_some_and(|s| s.active), "{t:?}");
     h.add_window("w2");
     let log = h.update();
-    assert!(
-        log.contains(&Req::Tag(s("w2"), s("metator ws=wl_output-30:0"))),
-        "{log:#?}"
-    );
-    assert!(
-        !log.iter().any(|r| matches!(r, Req::Tag(w, _) if w == "w1")),
-        "{log:#?}"
-    );
+    let t = tag_of(&log, "w2").expect("w2 has a tag");
+    assert_eq!((t.output.as_str(), t.index), ("wl_output-30", 0));
+    // Only a change is sent again.
+    let log = h.update();
+    assert!(!log.iter().any(|r| matches!(r, Req::Tag(..))), "{log:#?}");
     assert_eq!(h.finish(), Exit::Finished);
 
     // The next metator: w1 was on the second workspace, w2 on the shown
@@ -686,10 +687,9 @@ fn windows_carry_where_they_are_to_the_next_metator() {
         "w1 is on a workspace not shown: {log:#?}"
     );
     assert!(!log.contains(&Req::Hide(s("w2"))), "{log:#?}");
-    assert!(
-        !log.iter().any(|r| matches!(r, Req::Tag(..))),
-        "the tags say where they are: {log:#?}"
-    );
+    // The older tags are written again in full, saying the same places.
+    assert_eq!(tag_of(&log, "w1").map(|t| t.index), Some(1), "{log:#?}");
+    assert_eq!(tag_of(&log, "w2").map(|t| t.index), Some(0), "{log:#?}");
     assert_eq!(h.finish(), Exit::Finished);
 }
 

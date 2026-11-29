@@ -151,7 +151,8 @@ fn scripts_bind_keys_answer_the_socket_and_place_windows() {
     m.app_id(Some("mail".into()));
     let log = h.update();
     assert!(
-        log.contains(&Req::Tag(s("m1"), "metator ws=wl_output-30:1".into())),
+        log.iter().any(|r| matches!(r, Req::Tag(w, t)
+            if w == "m1" && metator::wire::parse_tag(t) == Some(("wl_output-30".into(), 1, false)))),
         "{log:#?}"
     );
     let _ = std::fs::remove_file(&path);

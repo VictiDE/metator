@@ -310,6 +310,7 @@ fn a_restart_puts_windows_back_on_their_workspaces() {
             name: None,
             shown,
             minimized,
+            saved: None,
         });
     };
     // Announced bottom to top: a window of workspace 3, two of the shown

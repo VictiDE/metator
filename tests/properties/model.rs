@@ -32,6 +32,17 @@ pub fn run(mode: Mode, steps: &[Step]) -> Result<World, String> {
 pub fn play(world: &mut World, step: &Step) -> Result<(), String> {
     let mut before = placement(world);
     let free_before = free_places(&world.model);
+    let view_before = matches!(step, Step::Restart).then(|| {
+        let targets = world.model.targets();
+        // The mode goes with the windows' tags: with no window on an
+        // output there is nothing to carry it, and the configuration's
+        // comes back.
+        let tagged = world
+            .model
+            .windows()
+            .any(|w| world.model.output_of(w.workspace).is_some());
+        (view(&world.model, &targets), tagged)
+    });
     let note = world.step(step);
     let targets = world.targets();
     let mut errors = std::mem::take(&mut world.violations);
@@ -116,6 +127,13 @@ pub fn play(world: &mut World, step: &Step) -> Result<(), String> {
                 "I-R1: a restart changed where windows are:\nbefore {before:?}\nafter  {after:?}"
             ));
         }
+        // I-R3: and it is invisible: every window where it was, as it was.
+        if let Some((view_before, tagged)) = view_before {
+            let view_after = view(&world.model, &targets);
+            if let Some(diff) = view_before.differs(&view_after, before.focus.is_none(), tagged) {
+                errors.push(format!("I-R3: a restart changed the layout: {diff}"));
+            }
+        }
     }
     if note.outputs_changed {
         reachable(world, &free_before, &mut errors);
@@ -174,6 +192,119 @@ pub fn placement(world: &World) -> Placement {
             .windows()
             .map(|w| w.id)
             .filter(|&w| is_visible(model, w))
+            .collect(),
+        focus: model.focus(),
+    }
+}
+
+/// What a restart must leave as it was: the mode; per output the shown
+/// workspace's windows and each workspace's layout; every window's target
+/// (where, shown, tiled, maximized, fullscreen), floating and minimized;
+/// the focus.
+#[derive(Debug)]
+pub struct View {
+    /// The workspaces as they are, for the message.
+    detail: String,
+    mode: Mode,
+    outputs: BTreeMap<String, OutputView>,
+    windows: BTreeMap<WindowId, WindowView>,
+    focus: Option<WindowId>,
+}
+
+/// An output's shown windows, and each workspace's windows and layout.
+type OutputView = (BTreeSet<WindowId>, Vec<(BTreeSet<WindowId>, &'static str)>);
+
+type WindowView = (Option<IRect>, bool, bool, bool, bool, bool, bool);
+
+impl View {
+    /// What differs, if anything (the focus not when there was none:
+    /// limen tells a new metator the focused window only).
+    fn differs(&self, after: &View, no_focus: bool, tagged: bool) -> Option<String> {
+        let mut diff = Vec::new();
+        if self.mode != after.mode && tagged {
+            diff.push(format!("mode {:?} -> {:?}", self.mode, after.mode));
+        }
+        if self.outputs != after.outputs {
+            diff.push(format!("outputs {:?} -> {:?}", self.outputs, after.outputs));
+        }
+        for (id, w) in &self.windows {
+            let a = after.windows.get(id);
+            // A minimized window's slot is the one it had: it comes back
+            // next to the active window, wherever that is then.
+            let same = |a: &WindowView| {
+                let mut a = *a;
+                let mut b = *w;
+                if b.6 {
+                    a.0 = None;
+                    b.0 = None;
+                }
+                a == b
+            };
+            if !a.is_some_and(same) {
+                diff.push(format!(
+                    "window {} (rect, visible, tiled, maximized, fullscreen, floating, minimized) {w:?} -> {a:?}",
+                    id.0
+                ));
+            }
+        }
+        if !no_focus && self.focus != after.focus {
+            diff.push(format!("focus {:?} -> {:?}", self.focus, after.focus));
+        }
+        if !diff.is_empty() {
+            diff.push(format!("before: {}\nafter: {}", self.detail, after.detail));
+        }
+        (!diff.is_empty()).then(|| diff.join("\n"))
+    }
+}
+
+pub fn view(model: &Model, targets: &Targets) -> View {
+    View {
+        detail: format!(
+            "{:?}",
+            model
+                .outputs()
+                .iter()
+                .map(|o| (
+                    o.active,
+                    o.workspaces.iter().map(|w| (w.scroll, w.layout())).collect::<Vec<_>>()
+                ))
+                .collect::<Vec<_>>()
+        ),
+        mode: model.mode(),
+        outputs: model
+            .outputs()
+            .iter()
+            .map(|o| {
+                let shown = o
+                    .active_workspace()
+                    .map(|w| w.windows.iter().copied().collect())
+                    .unwrap_or_default();
+                let layouts = o
+                    .workspaces
+                    .iter()
+                    .filter(|w| !w.is_empty())
+                    .map(|w| (w.windows.iter().copied().collect(), w.layout().name()))
+                    .collect();
+                (o.key.clone(), (shown, layouts))
+            })
+            .collect(),
+        windows: model
+            .windows()
+            .map(|w| {
+                let t = targets.windows.get(&w.id);
+                (
+                    w.id,
+                    (
+                        t.and_then(|t| t.rect),
+                        t.is_some_and(|t| t.visible),
+                        t.is_some_and(|t| t.tiled),
+                        t.is_some_and(|t| t.maximized),
+                        t.is_some_and(|t| t.fullscreen),
+                        w.floating,
+                        w.minimized,
+                    ),
+                )
+            })
             .collect(),
         focus: model.focus(),
     }

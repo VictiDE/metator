@@ -1,3 +1,4 @@
+            // slot.
 //! metator's own state: plain data and functions, no Wayland types.
 //!
 //! The connection turns compositor events into [`Input`]s and feeds them to
@@ -13,6 +14,7 @@ pub mod focus;
 pub mod grab;
 pub mod mode;
 mod open;
+pub mod saved;
 mod script;
 mod stacking;
 pub mod window;
@@ -30,6 +32,7 @@ use crate::transition;
 pub use focus::{Activation, FocusPolicy};
 pub use grab::{DropHint, Grab, GrabKind, PointerAction};
 pub use mode::Mode;
+pub use saved::{Saved, Tag};
 pub use script::{ScriptCommand, Target};
 pub use stacking::Remembered;
 pub use window::{Window, WindowInfo};
@@ -212,13 +215,17 @@ pub enum Input {
     /// window opened. Without a place (no tag), only `minimized` counts.
     /// A window that was on a named workspace goes back to the workspace of
     /// that name on the output (the index may have changed with the
-    /// settings or the order outputs came in).
+    /// settings or the order outputs came in). `saved`, from a tag a newer
+    /// metator wrote, is the rest of the window's state ([`Saved`]): its
+    /// `active` then says whether its workspace was shown, instead of
+    /// `shown`.
     Restore {
         id: WindowId,
         place: Option<(String, usize)>,
         name: Option<String>,
         shown: bool,
         minimized: bool,
+        saved: Option<Box<Saved>>,
     },
     /// A window asked to be activated (xdg-activation).
     Activation {
@@ -464,6 +471,17 @@ pub struct Model {
     restored: BTreeMap<(String, usize), WorkspaceId>,
     /// Of those, the ones a shown window was restored to.
     restored_shown: BTreeSet<WorkspaceId>,
+    /// The mode was taken from a tag.
+    restored_mode: bool,
+    /// Restored windows' places in their layouts and focus histories, from
+    /// their tags, and the windows whose tags said all of it.
+    restored_tiles: BTreeMap<WindowId, layout::Placed>,
+    restored_seen: BTreeMap<WindowId, usize>,
+    restored_full: BTreeSet<WindowId>,
+    /// Of those, the ones whose first size after the restart is still to
+    /// come: it says what the window draws, not where it goes (its free
+    /// geometry came with the tag).
+    restored_unsized: BTreeSet<WindowId>,
     /// Outputs' identities ([`Input::OutputIdentity`]).
     identities: BTreeMap<OutputId, String>,
     /// The layout new workspaces get.
@@ -505,6 +523,11 @@ impl Model {
             saved_free: BTreeMap::new(),
             restored: BTreeMap::new(),
             restored_shown: BTreeSet::new(),
+            restored_mode: false,
+            restored_tiles: BTreeMap::new(),
+            restored_seen: BTreeMap::new(),
+            restored_full: BTreeSet::new(),
+            restored_unsized: BTreeSet::new(),
             identities: BTreeMap::new(),
             default_layout: Kind::Columns,
             layout_cycle: Kind::ALL.to_vec(),
@@ -720,7 +743,8 @@ impl Model {
                 name,
                 shown,
                 minimized,
-            } => self.restore(id, place, name.as_deref(), shown, minimized),
+                saved,
+            } => self.restore(id, place, name.as_deref(), shown, minimized, saved.as_deref()),
             Input::Activation { id } => self.activation(id),
             Input::Urgent { id, urgent } => {
                 let focused = self.focus == Some(id);
@@ -1280,11 +1304,15 @@ impl Model {
 
     fn window_resized(&mut self, id: WindowId, size: Size) {
         let free = self.windows.get(&id).is_some_and(|w| self.uses_free(w));
+        let restored = self.restored_unsized.remove(&id);
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
         window.size = Some(size);
-        if window.centre_on_commit {
+        if restored && !window.centre_on_commit {
+            // The size a restarted metator learns with a window it takes
+            // over: its free geometry is the one its tag kept.
+        } else if window.centre_on_commit {
             window.centre_on_commit = false;
             self.centre(id, size);
         } else if free
@@ -1337,6 +1365,10 @@ impl Model {
     }
 
     fn remove_window(&mut self, id: WindowId) {
+        self.restored_tiles.remove(&id);
+        self.restored_seen.remove(&id);
+        self.restored_full.remove(&id);
+        self.restored_unsized.remove(&id);
         if self.grab.as_ref().is_some_and(|g| g.window == id) {
             // The node is gone with the window: only the operation ends.
             let grab = self.grab.take().expect("checked");
@@ -2240,10 +2272,19 @@ impl Model {
         name: Option<&str>,
         shown: bool,
         minimized: bool,
+        saved: Option<&Saved>,
     ) {
         if !self.windows.contains_key(&id) {
             return;
         }
+        // Whether its workspace was the shown one (`shows`) or was not
+        // (`hides`): a newer tag says; the node's visibility only guesses
+        // it (a window monocle hides, or a minimized one, is not shown on
+        // the shown workspace), and says nothing for a minimized window.
+        let (shows, hides) = match saved {
+            Some(s) => (s.active, !s.active),
+            None => (shown && !minimized, !shown && !minimized),
+        };
         let placed = place.is_some();
         if let Some((key, index)) = place
             && let Some(o) = self.outputs.iter().position(|o| o.key == key)
@@ -2266,7 +2307,7 @@ impl Model {
                     let active_named = output.workspaces[output.active].name.is_some();
                     let ws = if let Some(named) = named {
                         named
-                    } else if shown && !minimized && !taken(active) && !active_named {
+                    } else if shows && !taken(active) && !active_named {
                         active
                     } else {
                         // Before the first workspace made again for a
@@ -2299,8 +2340,7 @@ impl Model {
             // A shown window's workspace is the shown one, also when a
             // hidden window (minimized, or behind it in its layout) came
             // first and made it again.
-            if shown
-                && !minimized
+            if shows
                 && let Some(Place::Output(o, w)) = self.locate(to)
                 && self.outputs[o].active != w
                 && self.outputs[o]
@@ -2314,11 +2354,10 @@ impl Model {
             // anywhere) was not on the shown workspace: a fresh output that
             // shows the one it belongs to (a named one, first) shows the
             // empty one at the end until a shown window says which.
-            if shown && !minimized {
+            if shows {
                 self.restored_shown.insert(to);
             }
-            if !shown
-                && !minimized
+            if hides
                 && !self.restored_shown.contains(&to)
                 && let Some(Place::Output(o, w)) = self.locate(to)
                 && self.outputs[o].active == w
@@ -2343,6 +2382,11 @@ impl Model {
         // one: nothing says where it belongs.
         if minimized || (!placed && !shown) {
             self.minimize(id);
+        }
+        if let Some(saved) = saved
+            && placed
+        {
+            self.apply_saved(id, saved);
         }
         // Windows took focus as they opened on the shown workspace, which
         // may not be shown now: what is shown has it (until limen says
