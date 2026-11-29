@@ -14,6 +14,13 @@ pub struct MirrorOutput {
     pub proxy: LimenOutputV1,
     /// The name of the matching wl_output global.
     pub wl_output: Option<u32>,
+    /// The connector name (`DP-1`; `HEADLESS-1` on limen's headless
+    /// backend). It survives unplugging, unlike the wl_output name.
+    pub name: Option<String>,
+    /// Make, model and serial number from the EDID, each if it says it.
+    pub make: Option<String>,
+    pub model: Option<String>,
+    pub serial_number: Option<String>,
     pub geometry: Option<IRect>,
     pub scale: f64,
     pub usable_area: Option<IRect>,
@@ -49,6 +56,10 @@ impl Mirror {
             MirrorOutput {
                 proxy,
                 wl_output: None,
+                name: None,
+                make: None,
+                model: None,
+                serial_number: None,
                 geometry: None,
                 scale: 1.0,
                 usable_area: None,
@@ -115,6 +126,16 @@ impl Dispatch<LimenOutputV1, ()> for Wm {
         let output = wm.mirror.outputs.get_mut(&id).expect("mirrored output exists");
         match event {
             Event::WlOutput { name } => output.wl_output = Some(name),
+            Event::Name { name } => output.name = Some(name),
+            Event::Identity {
+                make,
+                model,
+                serial_number,
+            } => {
+                output.make = make;
+                output.model = model;
+                output.serial_number = serial_number;
+            }
             Event::Geometry { x, y, width, height } => {
                 output.geometry = Some(IRect::new(x, y, width, height));
                 output.changed = true;

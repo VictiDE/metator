@@ -121,6 +121,8 @@ impl Harness {
             .unwrap();
         self.manager().output(&output);
         output.wl_output(name);
+        output.name(format!("DP-{name}"));
+        output.identity(Some("Dell Inc.".into()), Some("DELL U2723QE".into()), None);
         output.geometry(geometry.0, geometry.1, geometry.2, geometry.3);
         output.scale(1.0);
         output.usable_area(usable.0, usable.1, usable.2, usable.3);
