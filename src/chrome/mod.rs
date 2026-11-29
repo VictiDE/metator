@@ -39,6 +39,7 @@
 
 pub mod geometry;
 pub mod keys;
+pub mod lookup;
 pub mod menu;
 pub mod overview;
 pub mod scaena;

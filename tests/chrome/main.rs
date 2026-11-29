@@ -4,5 +4,6 @@
 //! card. No compositor needed.
 
 mod geometry;
+mod lookup;
 mod overview;
 mod switcher;

@@ -20,9 +20,11 @@ const USAGE: &str = "usage: metator [--config-dir DIR] [--scenes DIR | --no-scen
   --config-dir DIR   read metator.toml and victi.toml
                      from DIR (default: $XDG_CONFIG_HOME/victi or ~/.config/victi)
   --scenes DIR       draw frames, the switcher and the overview with the
-                     scenes of the victi-shell at DIR (its wm/ folder); default
-                     METATOR_SCENES, else $XDG_DATA_HOME/victi-shell or
-                     /usr/share/victi-shell if they have wm/frame/frame.scn
+                     shell's scenes at DIR (its wm/ folder); default
+                     METATOR_SCENES, else the first of VICTI_SCENES,
+                     PREFIX/share/victi/scenes (for PREFIX/bin/metator),
+                     $XDG_DATA_HOME/victi/scenes and victi/scenes in each
+                     of $XDG_DATA_DIRS that has wm/frame/frame.scn
   --no-scenes        draw nothing: windows keep their own decorations
   --client-display NAME
                      the compositor's socket for ordinary clients, which the
@@ -91,23 +93,35 @@ fn parse_args() -> Result<Args, String> {
     })
 }
 
-/// Where the scenes are: the argument, `METATOR_SCENES`, or an installed
-/// victi-shell.
+/// Where the scenes are (`chrome::lookup`), said in the log either way.
 fn scene_root(args: &Args) -> Option<PathBuf> {
+    use metator::chrome::lookup::{self, Found, MARKER};
     if args.no_scenes {
+        tracing::info!("scenes: off (--no-scenes); no frames, switcher or overview, windows keep their own decorations");
         return None;
     }
-    if let Some(dir) = args.scenes.clone().or_else(|| std::env::var_os("METATOR_SCENES").map(PathBuf::from)) {
-        return Some(dir);
+    match lookup::find(&lookup::Sources::from_env(args.scenes.clone())) {
+        Found::At(c) => {
+            tracing::info!("scenes: {} (from {})", c.dir.display(), c.from);
+            Some(c.dir)
+        }
+        Found::Incomplete(c) => {
+            tracing::warn!(
+                "scenes: {} (from {}) has no {MARKER}: frames are off, windows keep their own decorations",
+                c.dir.display(),
+                c.from
+            );
+            Some(c.dir)
+        }
+        Found::Nowhere(all) => {
+            let list: Vec<String> = all.iter().map(|d| d.display().to_string()).collect();
+            tracing::warn!(
+                "scenes: none found (looked in {}): no frames, switcher or overview, windows keep their own decorations",
+                list.join(", ")
+            );
+            None
+        }
     }
-    let data_home = std::env::var_os("XDG_DATA_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
-    data_home
-        .map(|d| d.join("victi-shell"))
-        .into_iter()
-        .chain([PathBuf::from("/usr/share/victi-shell")])
-        .find(|d| d.join("wm/frame/frame.scn").is_file())
 }
 
 fn main() -> ExitCode {
@@ -168,12 +182,8 @@ fn main() -> ExitCode {
     };
 
     // What metator draws: the scenes, the seam's settings and the theme.
-    match scene_root(&args) {
-        Some(root) => {
-            tracing::info!("scenes from {}", root.display());
-            options.chrome.stage = Some(metator::chrome::scaena(root));
-        }
-        None => tracing::info!("no scenes: windows keep their own decorations"),
+    if let Some(root) = scene_root(&args) {
+        options.chrome.stage = Some(metator::chrome::scaena(root));
     }
     match metator::chrome::settings::ChromeSettings::from_config(&options.config.frames) {
         Ok(settings) => options.chrome.settings = settings,
