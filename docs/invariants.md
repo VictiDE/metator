@@ -74,6 +74,14 @@ Not generated: metator's own surfaces against the fake compositor, with a stage 
 - **I-K2** One that was given the keyboard and has not had it enter within `KeyHold::ENTER` (1 s) closes; one that loses it (to a lock screen, an exclusive layer) closes. Neither stays open without the keyboard where metator has a keyboard to see it with.
 - **I-K3** Closing never waits for a key release: a switcher whose modifiers were let go before it had the keyboard reads them from the modifiers that come with the keyboard's `enter`, and switches.
 
+## The window menu (`tests/compositor/menu.rs`)
+
+Not generated with the model's alphabet: random sequences of right clicks on frames, keys and clicks on the menu, presses elsewhere, the switcher, the overview, a layer surface taking the keyboard exclusively, windows opening and unmapping, outputs, mode switches, fullscreen, a menu scene dying, and stopped scenes letting go of their surfaces late, against the fake compositor's xdg-shell, which posts the errors limen posts.
+
+- **I-U1** No protocol error: never a popup grab beside an open grabbing popup (`not_the_topmost_popup`), never a grab on a mapped popup, never an `xdg_surface` destroyed before its popup, never a configure acked after the role is gone.
+- **I-U2** At most one grabbing popup is open (not destroyed, not dismissed) at any time.
+- **I-U3** No popup outlives the decoration it is a popup of.
+
 ## Layouts on their own (`layout.rs`)
 
 - **I-L2** For any operations: one tile per window in layout order, finite and non-negative; hidden and raised windows are the layout's; the active one is not hidden; tiles inside the area minus the outer gap (a tile thinner than the gap collapses inside its cell); list layouts without maximized windows tile the area exactly; shown tiles do not overlap; arranging again from the returned scroll gives the same.

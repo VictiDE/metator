@@ -264,7 +264,27 @@ pub struct Fake {
     pub surfaces: HashMap<u32, WlSurface>,
     /// The keyboards metator got from a `wl_seat` (when the test offers one).
     pub keyboards: Vec<WlKeyboard>,
-    serial: u32,
+    pub serial: u32,
+    /// The seat offers a pointer too (set before metator binds it).
+    pub seat_pointer: bool,
+    pub pointers: Vec<wayland_server::protocol::wl_pointer::WlPointer>,
+    /// The surface the pointer is on (protocol id).
+    pub pointer_on: Option<u32>,
+    /// Serials of the presses (buttons, keys) sent to metator: what a popup
+    /// grab may name (`popups.rs`).
+    pub press_serials: Vec<u32>,
+    /// xdg-shell (`popups.rs`): the bases bound, every popup made, the
+    /// seat's grab (indices in `popups`, bottom to top), what happened.
+    pub xdg_bases: Vec<wayland_protocols::xdg::shell::server::xdg_wm_base::XdgWmBase>,
+    pub popups: Vec<super::popups::PopupState>,
+    pub grab_stack: Vec<usize>,
+    pub popup_log: super::popups::PopupLog,
+    pub popup_violations: Vec<String>,
+    /// A layer surface holds the keyboard exclusively: popup grabs are
+    /// refused with `popup_done`, as limen refuses them.
+    pub refuse_grabs: bool,
+    /// The popup the keyboard is on (a grab gave it the keyboard).
+    pub keyboard_on_popup: Option<usize>,
 }
 
 impl Fake {
@@ -977,7 +997,15 @@ impl Dispatch<limen_decoration_v1::LimenDecorationV1, DecorationData> for Fake {
         use limen_decoration_v1::Request;
         let name = data.window.clone();
         match request {
-            Request::Destroy => state.record(Req::DecorationDestroyed(name)),
+            Request::Destroy => {
+                state.decoration_gone(&name);
+                state.record(Req::DecorationDestroyed(name));
+            }
+            // "May be made at any time and takes effect at once."
+            Request::GetPopup { popup } => {
+                state.decoration_get_popup(&name, &popup);
+                state.record(Req::Other(format!("decoration {name} get_popup")));
+            }
             request => {
                 if !state.update_state("decoration request") {
                     return;
@@ -1077,6 +1105,7 @@ impl Dispatch<WlSurface, ()> for Fake {
             wl_surface::Request::Commit => {
                 state.syncs.remove(&id);
                 state.record(Req::SurfaceCommit(id));
+                state.popup_committed(id);
             }
             wl_surface::Request::Destroy => {
                 if state.syncs.contains(&id) {
@@ -1093,9 +1122,20 @@ impl Dispatch<WlSurface, ()> for Fake {
 
 /// A `wl_seat` with a keyboard, for the keyboard on metator's own surfaces.
 impl GlobalDispatch<WlSeat, ()> for Fake {
-    fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, resource: New<WlSeat>, _: &(), init: &mut DataInit<'_, Self>) {
+    fn bind(
+        state: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<WlSeat>,
+        _: &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
         let seat = init.init(resource, ());
-        seat.capabilities(wl_seat::Capability::Keyboard);
+        let mut capabilities = wl_seat::Capability::Keyboard;
+        if state.seat_pointer {
+            capabilities |= wl_seat::Capability::Pointer;
+        }
+        seat.capabilities(capabilities);
     }
 }
 
@@ -1109,9 +1149,16 @@ impl Dispatch<WlSeat, ()> for Fake {
         _: &DisplayHandle,
         init: &mut DataInit<'_, Self>,
     ) {
-        if let wl_seat::Request::GetKeyboard { id } = request {
-            let keyboard = init.init(id, ());
-            state.keyboards.push(keyboard);
+        match request {
+            wl_seat::Request::GetKeyboard { id } => {
+                let keyboard = init.init(id, ());
+                state.keyboards.push(keyboard);
+            }
+            wl_seat::Request::GetPointer { id } => {
+                let pointer = init.init(id, ());
+                state.pointers.push(pointer);
+            }
+            _ => {}
         }
     }
 }

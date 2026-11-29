@@ -38,6 +38,8 @@ pub struct StageLog {
     pub values: Vec<(SceneId, Value)>,
     /// Events metator fired in a scene.
     pub emitted: Vec<(SceneId, String)>,
+    /// Buttons metator handed a scene: scene, button, pressed.
+    pub buttons: Vec<(SceneId, u32, bool)>,
 }
 
 /// A redraw that missed its update: scene, surface, size.
@@ -58,7 +60,14 @@ pub struct Shared {
     /// Scenes started from now on never present a picture (a scene that
     /// cannot configure its surface).
     blank: Arc<Mutex<bool>>,
+    /// Stops are deferred, as scaena's are (a scene lets go of its surfaces
+    /// on a thread of its own, later): what `stop` was asked to do then,
+    /// done when the test says ([`Shared::let_go`]).
+    defer_stops: Arc<Mutex<bool>>,
+    deferred: Arc<Mutex<Vec<StopThen>>>,
 }
+
+type StopThen = Box<dyn FnOnce() + Send>;
 
 impl Shared {
     /// A scene asks for something, as scaena's events would.
@@ -80,6 +89,44 @@ impl Shared {
 
     pub fn kinds(&self) -> Vec<Kind> {
         self.log.lock().unwrap().started.iter().map(|(k, _, _)| *k).collect()
+    }
+
+    /// From now on a scene stopped lets go of its surfaces only when
+    /// [`Shared::let_go`] says.
+    pub fn defer_stops(&self) {
+        *self.defer_stops.lock().unwrap() = true;
+    }
+
+    /// The scenes stopped so far and still holding their surfaces.
+    pub fn holding(&self) -> usize {
+        self.deferred.lock().unwrap().len()
+    }
+
+    /// The oldest `n` scenes stopped let go of their surfaces (what metator
+    /// asked to be done then is done, from this thread, as from scaena's),
+    /// and the main loop is woken to send it.
+    pub fn let_go(&self, n: usize) {
+        let now: Vec<StopThen> = {
+            let mut d = self.deferred.lock().unwrap();
+            let n = n.min(d.len());
+            d.drain(..n).collect()
+        };
+        for then in now {
+            then();
+        }
+        if let Some(w) = self.waker.lock().unwrap().as_mut() {
+            let _ = w.write_all(&[1]);
+        }
+    }
+
+    /// The scene last started on this surface (protocol ids are reused).
+    pub fn last_scene_on(&self, surface: u32) -> Option<SceneId> {
+        let log = self.log.lock().unwrap();
+        log.started
+            .iter()
+            .rev()
+            .find(|(_, _, s)| *s == surface)
+            .map(|(_, id, _)| *id)
     }
 
     /// Scenes started from now on draw nothing.
@@ -205,7 +252,11 @@ impl Stage for TestStage {
         Box::new(Done)
     }
 
-    fn pointer(&mut self, _: SceneId, _: usize, _: Pointer) {}
+    fn pointer(&mut self, id: SceneId, _: usize, event: Pointer) {
+        if let Pointer::Button(button, pressed) = event {
+            self.shared.log.lock().unwrap().buttons.push((id, button, pressed));
+        }
+    }
     fn key(&mut self, _: Option<(SceneId, usize)>, _: u32, _: bool) -> Typed {
         Typed::default()
     }
@@ -217,7 +268,11 @@ impl Stage for TestStage {
     fn stop(&mut self, id: SceneId, then: Box<dyn FnOnce() + Send>) {
         self.surfaces.remove(&id);
         self.shared.log.lock().unwrap().stopped.push(id);
-        then();
+        if *self.shared.defer_stops.lock().unwrap() {
+            self.shared.deferred.lock().unwrap().push(then);
+        } else {
+            then();
+        }
     }
 
     fn presented(&self, id: SceneId, _: usize) -> Option<(u32, u32)> {
@@ -279,7 +334,7 @@ impl Harness {
     }
 
     /// Connects metator with the test stage sharing `shared`.
-    fn connect_stage(&mut self, shared: Shared, setup: impl FnOnce(&mut metator::Options) + Send + 'static) {
+    pub(crate) fn connect_stage(&mut self, shared: Shared, setup: impl FnOnce(&mut metator::Options) + Send + 'static) {
         let stage_shared = shared;
         self.connect_with(MetatorConfig::default(), None, move |options| {
             setup(options);
@@ -298,7 +353,7 @@ impl Harness {
     }
 
     /// Lets metator read what the stage sent and ask for an update.
-    fn settle_stage(&mut self) {
+    pub(crate) fn settle_stage(&mut self) {
         let dirty = self.fake.dirty_requests;
         self.pump_until("metator to ask for an update", |f| f.dirty_requests > dirty);
     }

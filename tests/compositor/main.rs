@@ -8,6 +8,8 @@ mod fake;
 mod features;
 mod frames;
 mod gestures;
+mod menu;
+mod popups;
 mod script;
 mod takeover;
 mod wm2;
