@@ -209,7 +209,8 @@ impl Session {
             .env("LIMEN_WM_DISPLAY", format!("{SOCKET}-wm"))
             .env(
                 "METATOR_LOG",
-                std::env::var("E2E_METATOR_LOG").unwrap_or_else(|_| "debug".into()),
+                std::env::var("E2E_METATOR_LOG")
+                    .unwrap_or_else(|_| "debug,naga=warn,wgpu_core=warn,wgpu_hal=warn".into()),
             )
             .env("PLEAMAR_NO_PORTAL", "1")
             .envs(setup.env.iter().copied())

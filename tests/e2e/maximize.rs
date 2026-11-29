@@ -59,9 +59,15 @@ fn start(name: &str, config: &str) -> Option<Session> {
     Some(s)
 }
 
+/// Two clicks in quick succession (no waiting between them: under load a
+/// settle between the clicks could outlast the scene's double click).
 fn double_click(s: &mut Session, at: (f64, f64)) {
-    s.click(at, BTN_LEFT);
-    s.click(at, BTN_LEFT);
+    s.debug(&format!("pointer {} {}", at.0, at.1));
+    s.settle();
+    for _ in 0..2 {
+        s.debug(&format!("button {BTN_LEFT} press"));
+        s.debug(&format!("button {BTN_LEFT} release"));
+    }
 }
 
 /// The title bar is wholly on screen below the bar: its top edge is the
