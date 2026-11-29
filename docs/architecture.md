@@ -140,42 +140,44 @@ The model asks for `start_pointer_op` on the seat and, where the window follows 
 
 A grab ends early, leaving the window at its target, when the mode switches, the window goes floating or fullscreen, moves to another workspace or output, or its output goes away; when the window closes, only the operation ends.
 
-## Window rules and settings without a schema yet
+## Window rules, pointer bindings and focus options
 
-`rules.rs` holds the rules as plain data; `policy.rs` is the seam that supplies them, together with the focus policy and the pointer bindings. victi-config's `MetatorConfig` has none of these (and rejects unknown keys), and this repository does not change victi-config, so for now they come from a second file, `metator-extra.toml`, in the same configuration directory, loaded and watched through victi-config's generic loader (`ConfigFile` is implemented for `policy::ExtraConfig`). Changes apply live, like `metator.toml`. When victi-config takes these tables into `metator.toml`, only `config.rs` changes: it builds the `Policy` from `MetatorConfig`. The schema, as proposed for `metator.toml`:
+`rules.rs` holds the rules as plain data; `policy.rs` builds them, together with the focus policy and the pointer bindings, from victi-config's `MetatorConfig` (`Policy::from_config`). They are tables of `metator.toml` like the rest: `[focus]`, `[[pointer_bindings]]` and `[[rules]]`. The schema and its validation (ranges, chord grammar, duplicate pointer chords, a rule needs `app_id` or `title`, the delimiters of `/regex/`) are victi-config's, documented in its `docs/architecture.md`; `victi-config defaults metator` prints the commented file. Keys are snake_case like the rest of the file (`follows_mouse`, `app_id`, `column_width`), values kebab-case. They apply live: a changed file is read by the watcher like any other change, and the update that applies it replaces the rules, the focus policy and the pointer bindings (the pointer bindings are destroyed and created again on every seat, like key bindings).
 
 ```toml
 [focus]
-follows-mouse = false            # focus the window under the pointer (no raise)
-on-activation = "smart"          # "focus" | "smart" | "urgent"
+follows_mouse = false            # focus the window under the pointer (no raise)
+on_activation = "smart"          # "focus" | "smart" | "urgent"
 
 # Replaces the default list.
-[[pointer-bindings]]
+[[pointer_bindings]]
 chord = "Super+MouseLeft"        # Super/Ctrl/Alt/Shift + MouseLeft|MouseRight|MouseMiddle|MouseBack|MouseForward
 action = "move-window"           # "move-window" | "resize-window"
 
-[[pointer-bindings]]
+[[pointer_bindings]]
 chord = "Super+MouseRight"
 action = "resize-window"
 
 [[rules]]                        # every matching rule applies, in order; later ones override
-app-id = "org.gnome.*"           # glob (* and ?, whole value), or /regex/ (anywhere unless anchored)
-title = "/Preferences$/"         # all given matchers must match; none: every window
+app_id = "org.gnome.*"           # glob (* and ?, whole value), or /regex/ (anywhere unless anchored)
+title = "/Preferences$/"         # all given matchers must match; at least one is required
 floating = true
 size = [800, 600]                # free geometry size, logical pixels
 position = "centre"              # or [x, y] from the usable area's top-left corner
 workspace = 2                    # from 1, on the output; past the last: the empty one at the end
 output = "DP-1"                  # by connector name
-column-width = 0.33              # 0.1 to 1
+column_width = 0.33              # 0.1 to 1
 fullscreen = false
 maximized = false
 focus = true                     # take focus when it opens
 opacity = 0.95                   # 0 to 1
 ```
 
+Regular expressions are compiled here, not in victi-config, which has no regex dependency and only checks their delimiters. So a configuration that victi-config accepts can still be refused by metator when an expression does not compile (`rules[N]: invalid regular expression ...`). It is then treated like any invalid file: at start metator uses the default configuration, on a reload it keeps the last good one, and the error is logged. A rule that matches every window is written `app_id = "*"` (victi-config requires a matcher).
+
 Rules apply once, when a window opens, with the app id and title it has then (limen sends both before the update that announces the window). Matching by glob covers almost every real rule and is what people write without thinking; regular expressions (between slashes) are there for the rest.
 
-The actions victi-config would need for the new commands, so they can be bound to keys: `toggle-maximize`, `toggle-fullscreen`, `move-window-to-output-left`, `move-window-to-output-right`, `focus-workspace` (with a number, like `spawn`'s `command`). Until then they run from the shell's socket.
+`toggle-maximize`, `toggle-fullscreen`, `move-window-to-output-left`, `move-window-to-output-right` and `focus-workspace` are bindable actions of `metator.toml` like the others (`focus-workspace` takes `workspace = N`, from 1, as `spawn` takes `command`), and run from the shell's socket too. Default chords: `Super+M` maximize, `Super+Shift+F` fullscreen, `Super+Ctrl+Shift+Left|Right` move the window to the output on that side (beside `Super+Ctrl+Left|Right`, which focus it), `Super+1` to `Super+9` show workspace 1 to 9.
 
 ## Focus
 
@@ -191,7 +193,7 @@ When an output goes away, its workspaces move to the focused output (before its 
 
 ## The update sequence
 
-Between updates, event handlers only record: the mirror keeps what the compositor says, and model inputs and pressed bindings are queued in arrival order. On `update_start`, a pending configuration is applied, outputs that appeared or changed are given to the model, then what `wire.rs` adds (a pending `metator-extra.toml`, output geometry and connector names, changed window properties), then the queue (new windows completed with what the mirror knows about them). Bindings are registered on new seats. The model computes targets, and only what differs from what was last sent goes out: new nodes (with the spring), positions, proposed sizes, states (tiled, maximized, fullscreen, resizing), show / hide, stacking (everything from the first node out of place upwards is put on top; in the first update every node, because windows that were there before metator keep the stacking they had and the protocol does not report it), focus, pointer bindings on new seats, opacity, hiding the bar under a fullscreen window, then the model's effects (close requests, pointer operations, direct mode), then `update_finish`, then the new state for the shell. No update-state request is ever made outside an update. Configuration changes from the watchers and actions from the shell's socket are kept and an update is asked for with `update_dirty`. The main loop polls the Wayland socket, the `metator.toml` watcher's wake socket and the inbox (`inbox.rs`: the shell's socket and the `metator-extra.toml` watcher).
+Between updates, event handlers only record: the mirror keeps what the compositor says, and model inputs and pressed bindings are queued in arrival order. On `update_start`, a pending configuration is applied, outputs that appeared or changed are given to the model, then what `wire.rs` adds (a pending policy from a new configuration, output geometry and connector names, changed window properties), then the queue (new windows completed with what the mirror knows about them). Bindings are registered on new seats. The model computes targets, and only what differs from what was last sent goes out: new nodes (with the spring), positions, proposed sizes, states (tiled, maximized, fullscreen, resizing), show / hide, stacking (everything from the first node out of place upwards is put on top; in the first update every node, because windows that were there before metator keep the stacking they had and the protocol does not report it), focus, pointer bindings on new seats, opacity, hiding the bar under a fullscreen window, then the model's effects (close requests, pointer operations, direct mode), then `update_finish`, then the new state for the shell. No update-state request is ever made outside an update. Configuration changes from the watchers and actions from the shell's socket are kept and an update is asked for with `update_dirty`. The main loop polls the Wayland socket, the `metator.toml` watcher's wake socket and the inbox (`inbox.rs`: the shell's socket).
 
 Window boxes follow the content (`set_size` is never sent): metator proposes sizes, and limen animates the box to the size the window commits.
 
