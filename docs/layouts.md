@@ -62,12 +62,19 @@ A layout that keeps more structure than a list (columns with windows in them, a 
 
 ## Registering it
 
-Add a variant to `layout::Kind` with its name, put it in `Kind::ALL` (the order `next-layout` goes through by default) and in `layout::make`. Nothing else in metator names layouts: `set-layout`, the cycle, the shell's state and the rules take it from there.
+Add a variant to `layout::Kind` with its name, put it in `Kind::ALL` (the order `next-layout` goes through by default) and in `layout::make`. Nothing else in metator names layouts: `set-layout`, the cycle, the shell's state and the rules take it from there. (victi-config names the built-in layouts too, `LayoutKind`, with `From` both ways in `config.rs`: a new built-in layout needs a variant there as well. Scripted layouts are `Kind::Script` and need none.)
 
 ## Tests
 
 Layouts are tested as pure code in `tests/layout/` (`layouts.rs` for the list layouts): insert windows, `arrange` on a 1920 × 1080 area through `layout::make` (gaps 8), compare the rounded rectangles. Through the model (`tests/model/layouts.rs`) for what the model does with them: hidden and raised windows, floating windows above, focus, dragging.
 
-## Later: scripted layouts
+## In Luau: scripted layouts
 
-The Luau scripting of the design (`victi-session/docs/architecture.md`, settings) will add a layout whose `Shape` calls a script: `rects(n, active, area)` in, a list of rectangles out, plus messages. `Shape` is meant to be exactly that boundary: everything a script would get wrong in subtle ways (order, focus, dragging, maximize, hiding) stays in `Ordered`.
+A layout can also be a script: `metator.layout(name, { arrange = function(ctx) ... end })` in a `.luau` file of `~/.config/victi/metator/` (`docs/scripting.md`). It is `Kind::Script(name)` and a `script::layout::Scripted` per workspace, a `Layout` like the others: it keeps the order, the active and maximized windows, a state table of the layout's and one per window; the script's `arrange` gets them with the area and the gaps as read-only data and returns a rectangle per window (and optionally hidden, raised and tab groups), which metator checks and clamps (`script::validate`). Focus, swaps, resizes, messages, inserts and drops have hooks with defaults from the rectangles, as `Ordered` gives a `Shape`. A result is kept until its input changes. A script that is missing, failing or disabled leaves the workspace to the layout's fallback (`grid` unless it names another). `scripts/examples/grid.luau` is `grid.rs` in Luau, checked to give the same rectangles.
+
+**Rust or Luau?**
+
+- **Luau** for a layout of your own: a different split, a rule of thumb about which app goes where in it, an experiment. It loads without building metator, reloads when saved, cannot take metator down (a sandbox, a memory cap, a budget per call, the fallback when it fails), and sees what a layout needs (app id, title, size hints, its own state). It costs a call into a VM when its input changes (`docs/scripting.md`, "Cost").
+- **Rust** for a layout metator ships: one everybody gets by default, one that keeps structure a list does not have (columns with windows in them, a strip that scrolls, `Arrangement::scroll`), one that the pointer drives in detail (`hint` with thin bars between columns, `Insertion::InColumn`), or one whose every update must cost nothing. A scripted layout is a list with rectangles: it has no scroll offset and no insertion inside a group.
+
+A layout that proved itself as a script can be moved to Rust as a `Shape` without changing what it does: the grid's two versions are tested against each other.

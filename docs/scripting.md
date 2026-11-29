@@ -207,7 +207,16 @@ max_failures = 3        # failed calls in a row before a script is disabled
 
 ## Cost
 
-Measured on the test machine (`tests/script/bench.rs`, a dev build: metator unoptimized, Luau and mlua optimized as every dependency is), arranging 20 windows with a new area each time: see the numbers in the commit that added this file's last section, and `cargo test --test script -- --ignored --nocapture cost` to measure again. With an unchanged input nothing is called.
+Measured on the test machine (shared, load 15; `tests/script/bench.rs`, `cargo test --test script -- --ignored --nocapture cost`), arranging 20 windows with a new area each time, so every call reaches the script:
+
+| | metator optimized (`CARGO_PROFILE_DEV_OPT_LEVEL=3`) | dev build (as the tests run) |
+|---|---|---|
+| `grid` (Rust) | 0.3 µs | 4 µs |
+| `script-grid` (Luau, `scripts/examples/grid.luau`) | 150 to 210 µs | 310 to 450 µs |
+| `centred-master` (Luau) | 140 µs | 450 µs |
+| a scripted layout whose input did not change | 0.5 µs | 4 µs |
+
+Of a scripted arrangement, about 13 µs is the call itself (the budget, the VM's entry and exit) and about 15 µs per window is building `ctx`: mlua makes every table write a protected call while a VM has a memory limit, and the cap is not given up for speed. The script's own work is small (Luau runs a million loop turns, interrupt checks included, in 28 ms). Since a result is kept until its input changes, a scripted layout costs this only when its workspace changes (a window opens, closes, is focused, a ratio changes), well within an update.
 
 ## Examples
 
