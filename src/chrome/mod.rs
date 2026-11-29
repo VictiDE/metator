@@ -1792,6 +1792,18 @@ impl Wm {
         }
     }
 
+    /// One of metator's shell surfaces has the keyboard (the switcher, the
+    /// overview, the window menu as a shell surface): until it gives it
+    /// back ([`Wm::unfocus_shell`]), a change of the focused window is not
+    /// sent (`sync_focus`). It would take the keyboard from it: the
+    /// switcher would never see its modifiers released, Escape and the
+    /// overview's filter would go to an application.
+    pub(crate) fn chrome_has_keyboard(&self) -> bool {
+        self.chrome.switcher_focused
+            || self.chrome.overview_surfaces.as_ref().is_some_and(|s| s.focused)
+            || self.chrome.menu.as_ref().is_some_and(|m| m.focused)
+    }
+
     /// Gives the keyboard to one of metator's shell surfaces.
     fn focus_shell(&mut self, shell: &LimenShellSurfaceV1) {
         for seat in self.mirror.seats.values_mut() {
@@ -2910,6 +2922,16 @@ impl Wm {
 
     /// A window was clicked (`window_interaction`): menus close, the switcher
     /// gives up.
+    /// The switcher's surface lost the keyboard (something else took it):
+    /// the switcher closes without choosing.
+    pub(crate) fn chrome_switcher_lost_keyboard(&mut self) {
+        if self.chrome.switcher.is_open() {
+            tracing::debug!("the switcher lost the keyboard: closed");
+            let o = self.chrome.switcher.cancel();
+            self.switcher_outcome(o);
+        }
+    }
+
     pub(crate) fn chrome_window_clicked(&mut self) {
         if self.chrome.menu.is_some() {
             self.close_menu();

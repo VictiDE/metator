@@ -608,6 +608,11 @@ impl Wm {
     }
 
     fn sync_focus(&mut self, targets: &Targets) {
+        // The switcher, the overview or the menu has the keyboard: the
+        // focused window gets it when they give it back.
+        if self.chrome_has_keyboard() {
+            return;
+        }
         let focus = targets.focus.filter(|id| self.mirror.windows.contains_key(id));
         for seat in self.mirror.seats.values_mut() {
             if seat.sent_focus == Some(focus) {

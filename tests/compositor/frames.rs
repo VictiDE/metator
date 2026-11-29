@@ -527,6 +527,42 @@ fn the_overview_scales_the_windows_and_comes_back() {
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 
+/// While the overview has the keyboard a window that opens takes the
+/// model's focus but not the keyboard: the overview's filter
+/// and Escape keep working. Once it closes, the focused window gets it.
+#[test]
+fn a_window_opening_under_the_overview_does_not_take_the_keyboard() {
+    let (mut h, _) = Harness::with_stage();
+    h.add_window("w1");
+    h.update();
+    h.resize("w1", 944, 1020);
+    h.update();
+    h.press(0xff09, 64); // Super+Tab
+    let log = h.update();
+    assert!(log.iter().any(|r| matches!(r, Req::FocusShell(_))), "{log:?}");
+    h.add_window("w2");
+    let log = h.update();
+    assert!(
+        !log.iter().any(|r| matches!(r, Req::Focus(_) | Req::ClearFocus)),
+        "the keyboard stays with the overview: {log:?}"
+    );
+    h.resize("w2", 600, 600);
+    let log = h.update();
+    assert!(
+        !log.iter().any(|r| matches!(r, Req::Focus(_) | Req::ClearFocus)),
+        "{log:?}"
+    );
+    // Closed: the focused window gets the keyboard.
+    h.press(0xff09, 64);
+    let log = h.update();
+    let log2 = h.update();
+    assert!(
+        log.iter().chain(&log2).any(|r| matches!(r, Req::Focus(_))),
+        "{log:?} {log2:?}"
+    );
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
 #[test]
 fn with_reduced_motion_the_overview_cuts() {
     let (mut h, _) = Harness::with_stage_and(|o| o.chrome.appearance.reduced_motion = true);

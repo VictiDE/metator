@@ -441,10 +441,16 @@ impl Dispatch<WlKeyboard, ()> for Wm {
                 }
             }
             wl_keyboard::Event::Leave { .. } => {
-                if let Some((scene, sheet)) = wm.chrome.input.keyboard_on.take().and_then(|o| wm.scene_of(o))
+                let owner = wm.chrome.input.keyboard_on.take();
+                if let Some((scene, sheet)) = owner.and_then(|o| wm.scene_of(o))
                     && let Some(stage) = wm.stage_mut()
                 {
                     stage.keyboard_focus(scene, sheet, false);
+                }
+                // Without the keyboard the switcher would never see its
+                // modifiers released: it closes, choosing nothing.
+                if owner == Some(Owner::Switcher) {
+                    wm.chrome_switcher_lost_keyboard();
                 }
             }
             wl_keyboard::Event::Keymap { format, fd, size } => {
