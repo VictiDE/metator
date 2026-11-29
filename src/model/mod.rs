@@ -284,6 +284,11 @@ pub enum Command {
         window: WindowId,
         workspace: usize,
     },
+    /// Put the focused window in the scratchpad (hidden, free).
+    MoveToScratchpad,
+    /// Show the scratchpad's last window on the focused output, or hide it
+    /// again if it is shown there.
+    ToggleScratchpad,
     /// Keep the focused window above the others, or not.
     ToggleOnTop,
     /// Show the focused window on every workspace of its output, or not.
@@ -406,6 +411,8 @@ pub struct Model {
     layout_cycle: Vec<Kind>,
     /// Snapping and magnetic edges of free windows.
     snap: crate::stack::snap::SnapSettings,
+    /// The scratchpad's windows, the one shown last at the end.
+    scratchpad: Vec<WindowId>,
     /// Workspaces named in the settings, made when their output appears.
     named: Vec<NamedWorkspace>,
     /// Sizes and places are kept per app id and used.
@@ -438,6 +445,7 @@ impl Model {
             layout_cycle: Kind::ALL.to_vec(),
             snap: crate::stack::snap::SnapSettings::default(),
             named: Vec::new(),
+            scratchpad: Vec::new(),
             remember: true,
             remembered: BTreeMap::new(),
             remembered_version: 0,
@@ -1111,6 +1119,7 @@ impl Model {
             self.effects.push(Effect::EndPointerOp(grab.seat));
         }
         self.remember_window(id);
+        self.scratchpad.retain(|&w| w != id);
         let Some(window) = self.windows.remove(&id) else {
             return;
         };
@@ -1299,6 +1308,8 @@ impl Model {
             Command::SetLayout(kind) => self.set_layout(kind),
             Command::Snap(direction) => self.snap_focused(direction),
             Command::MoveWorkspaceToOutput(side) => self.move_workspace_to_output(side),
+            Command::MoveToScratchpad => self.move_to_scratchpad(),
+            Command::ToggleScratchpad => self.toggle_scratchpad(),
             Command::FocusWorkspacePrevious => {
                 let Some(o) = self.focused_output_index() else {
                     return;
@@ -1752,9 +1763,12 @@ impl Model {
         window.floating = !window.floating;
         let floating = window.floating;
         if !floating {
-            // Tiled: on its workspace only, never snapped.
+            // Tiled: on its workspace only, never snapped, not in the
+            // scratchpad.
             window.sticky = false;
             window.snapped = None;
+            window.scratch = false;
+            self.scratchpad.retain(|&w| w != focus);
         }
         if floating {
             if window.free.is_none()

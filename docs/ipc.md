@@ -66,6 +66,8 @@ metator's own actions, which victi-config cannot bind yet (they have built-in ch
 | `focus-workspace NAME` | a word that is not a number: the workspace with that name (named in the settings), wherever it is; nothing if there is none |
 | `focus-workspace-previous` | the workspace the focused output showed before (back and forth) |
 | `move-workspace-to-output-left`, `-right` | the focused output's shown workspace to the output on that side, shown there; focus stays on its window |
+| `move-to-scratchpad` | the focused window into the scratchpad: free and hidden |
+| `toggle-scratchpad` | shows the scratchpad's last window on the focused output (centred, focused), or hides it again |
 
 ## The state
 
@@ -107,7 +109,7 @@ metator's own actions, which victi-config cannot bind yet (they have built-in ch
     {"id": "limen-window-7", "app_id": "foot", "title": "~", "output": "DP-1", "workspace": 1, "workspace_id": 0,
      "rect": [8, 48, 948, 1024], "content": [10, 50, 944, 1020], "visible": true, "focused": true,
      "tiled": true, "floating": false, "maximized": false, "fullscreen": false, "minimized": false, "urgent": false,
-     "always_on_top": false, "all_workspaces": false, "snapped": null, "tabbed": false}
+     "always_on_top": false, "all_workspaces": false, "snapped": null, "tabbed": false, "scratchpad": false}
   ]
 }
 ```
@@ -118,7 +120,7 @@ metator's own actions, which victi-config cannot bind yet (they have built-in ch
 - `name` of a workspace: its name for a workspace named in the settings (which stays when empty), else `null`.
 - `layout_state` of a workspace, what its layout says about itself: `count` (tiled windows; for columns, columns), `index` (the active window's place from 1, for columns the active column's: monocle shows window `index` of `count`), `tabbed` (columns: the active column shows its windows as tabs), and for the layouts that have them `ratio` (master area, first split; two decimals), `masters`, `orientation` (`left`, `top`, `right`, `bottom`). Fields a layout has no notion of are left out.
 - `focus`: the focused window, or `null`. `window` is limen's window identifier (`limen_window_v1.identifier`), unique for the compositor's lifetime. `workspace` is the index on its output.
-- `windows`: every window, output by output, workspace by workspace (as `outputs` lists them), in each the layout's order and then the free ones. `id` is limen's identifier (as `focus.window`), `workspace` the index on its output (from 1) and `workspace_id` the workspace's `id`. `rect` is the box drawn on screen, frame included, `content` the window's own surface inside its frame (the same without a frame), both `[x, y, width, height]` in global logical pixels, or `null` while the window has no place yet (no output). A tiled window larger than its slot is drawn clipped to it, and so is `rect`. While the overview is open the windows are drawn scaled on its grid; `rect` stays where they are outside it. `visible`: on screen (its workspace shown, not minimized, not hidden by its layout: monocle's others, a tabbed column's other tabs). The flags: `tiled` (in the layout, tiling mode), `floating`, `maximized`, `fullscreen`, `minimized`, `urgent`, `always_on_top`, `all_workspaces`, `snapped` (the zone of a snapped free window: `left`, `right`, `top-left`, `top-right`, `bottom-left`, `bottom-right`, or `null`), `tabbed` (one of a tabbed column's tabs). What a screenshot tool needs for "this window" is `content` (or `rect` with the frame).
+- `windows`: every window, output by output, workspace by workspace (as `outputs` lists them), in each the layout's order and then the free ones. `id` is limen's identifier (as `focus.window`), `workspace` the index on its output (from 1) and `workspace_id` the workspace's `id`. `rect` is the box drawn on screen, frame included, `content` the window's own surface inside its frame (the same without a frame), both `[x, y, width, height]` in global logical pixels, or `null` while the window has no place yet (no output). A tiled window larger than its slot is drawn clipped to it, and so is `rect`. While the overview is open the windows are drawn scaled on its grid; `rect` stays where they are outside it. `visible`: on screen (its workspace shown, not minimized, not hidden by its layout: monocle's others, a tabbed column's other tabs). The flags: `tiled` (in the layout, tiling mode), `floating`, `maximized`, `fullscreen`, `minimized`, `urgent`, `always_on_top`, `all_workspaces`, `snapped` (the zone of a snapped free window: `left`, `right`, `top-left`, `top-right`, `bottom-left`, `bottom-right`, or `null`), `tabbed` (one of a tabbed column's tabs), `scratchpad` (in the scratchpad; hidden while `minimized`). What a screenshot tool needs for "this window" is `content` (or `rect` with the frame).
 - `window_ids` of a workspace: its windows' `id`s in the order of `windows`.
 - `attention`: the windows that ask for attention, until they get focus: urgent ones (limen's `urgent`, an activation the focus policy only marks) and ones that rang the bell while another had focus. Each as the `focus` names a window (no states). Their workspaces are also `urgent`.
 

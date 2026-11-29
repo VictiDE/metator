@@ -377,3 +377,39 @@ fn a_window_on_all_workspaces_follows_the_shown_one() {
     command(&mut model, Command::FocusWorkspace(2));
     assert!(!visible(&model.targets(), 2));
 }
+
+#[test]
+fn the_scratchpad_hides_a_window_and_brings_it_where_one_is() {
+    let mut model = model(Mode::Tiling);
+    add(&mut model, 1);
+    add(&mut model, 2);
+    resized(&mut model, 2, 600, 400);
+    command(&mut model, Command::MoveToScratchpad);
+    let t = model.targets();
+    assert!(!visible(&t, 2), "hidden");
+    assert_eq!(model.focus(), Some(w(1)), "focus goes back");
+    assert_eq!(rect(&t, 1), IRect::new(8, 8, 948, 1064), "out of the layout");
+    let entry = metator::state_out::snapshot(&model)
+        .windows
+        .into_iter()
+        .find(|e| e.minimized)
+        .unwrap();
+    assert!(entry.scratchpad);
+
+    // Shown on another workspace: there, centred, focused, above.
+    command(&mut model, Command::FocusWorkspace(2));
+    command(&mut model, Command::ToggleScratchpad);
+    let t = model.targets();
+    assert!(visible(&t, 2));
+    assert_eq!(rect(&t, 2), IRect::new(660, 340, 600, 400));
+    assert_eq!(model.focus(), Some(w(2)));
+    assert_eq!(model.outputs()[0].active, 1);
+    // Again: hidden again.
+    command(&mut model, Command::ToggleScratchpad);
+    assert!(!visible(&model.targets(), 2));
+    // Tiled again, it leaves the scratchpad.
+    command(&mut model, Command::ToggleScratchpad);
+    command(&mut model, Command::ToggleFloating);
+    command(&mut model, Command::ToggleScratchpad);
+    assert!(visible(&model.targets(), 2), "nothing in the scratchpad to hide");
+}

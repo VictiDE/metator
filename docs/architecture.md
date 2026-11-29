@@ -166,6 +166,8 @@ What stacking mode (and floating windows) do beyond a place and a size (`stack/s
 - **Keeping windows on screen.** When an output's usable area changes (a resolution, a bar), free windows no longer wholly on it are moved back onto it, and shrunk if larger; windows of an output that goes away were already carried over and kept inside (see Outputs).
 - **On top.** `toggle-always-on-top` (and the window menu's "Always on top"): the window is stacked above every other window, fullscreen ones excepted (and its dialogs above it).
 - **On all workspaces.** `toggle-on-all-workspaces` (the menu's "On all workspaces"): the window goes along to whichever workspace of its output is shown (`Model::carry_sticky`, at the start of every `targets`); such a window is free (it is taken out of the tiled layout in tiling mode). Tiling it again ends it.
+- **The scratchpad.** `move-to-scratchpad` takes the focused window out of the layout (free) and hides it (minimized, but not listed by the switcher and the overview); `toggle-scratchpad` brings the scratchpad's last window to the focused output's shown workspace, centred at its size, on top and focused, and hides it again when pressed with it shown there. Tiling it again takes it out of the scratchpad.
+- **Window swallowing** (a terminal hidden while the window it started is open) is not built: limen does not say which process a window belongs to. Needed: `limen_window_v1.pid` (the client's pid from its socket's credentials, sent before the window's first `update_start` like `app_id`), so metator can walk `/proc/PID/stat` up to a terminal's window.
 
 ## Opening a window
 
@@ -299,6 +301,7 @@ metator's own actions (`bindings::actions::Own`) have no name in victi-config's 
 | `toggle-on-all-workspaces` | Super+Shift+A |
 | `move-workspace-to-output-left`, `-right` | Super+Alt+Shift+Left, Super+Alt+Shift+Right |
 | `focus-workspace-previous` | Super+grave |
+| `move-to-scratchpad`, `toggle-scratchpad` | Super+Shift+minus, Super+S |
 | `focus-workspace NAME` | none (victi-config's `focus-workspace` takes a number; `workspace = "web"` would be the extension) |
 
 ## Starting programs

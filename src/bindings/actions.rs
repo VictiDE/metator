@@ -78,6 +78,10 @@ pub enum Own {
     FocusWorkspacePrevious,
     /// `focus-workspace NAME`: a named workspace, wherever it is.
     FocusWorkspaceNamed(String),
+    /// `move-to-scratchpad`.
+    MoveToScratchpad,
+    /// `toggle-scratchpad`.
+    ToggleScratchpad,
 }
 
 pub fn dispatch(action: &WmAction) -> Dispatch {
@@ -106,6 +110,8 @@ fn own_command(action: &Own) -> Command {
         Own::ToggleSticky => Command::ToggleSticky,
         Own::MoveWorkspaceToOutput(side) => Command::MoveWorkspaceToOutput(*side),
         Own::FocusWorkspacePrevious => Command::FocusWorkspacePrevious,
+        Own::MoveToScratchpad => Command::MoveToScratchpad,
+        Own::ToggleScratchpad => Command::ToggleScratchpad,
     }
 }
 
@@ -230,6 +236,8 @@ pub const OWN_ACTIONS: &[(&str, Own)] = &[
         Own::MoveWorkspaceToOutput(Horizontal::Right),
     ),
     ("focus-workspace-previous", Own::FocusWorkspacePrevious),
+    ("move-to-scratchpad", Own::MoveToScratchpad),
+    ("toggle-scratchpad", Own::ToggleScratchpad),
 ];
 
 /// Every action name the IPC accepts: all the actions victi-config can bind

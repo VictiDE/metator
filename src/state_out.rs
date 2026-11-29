@@ -69,6 +69,8 @@ pub struct WindowEntry {
     pub snapped: Option<&'static str>,
     /// One of a tabbed column's tabs.
     pub tabbed: bool,
+    /// In the scratchpad (hidden while `minimized`).
+    pub scratchpad: bool,
 }
 
 /// A window, as the shell names it.
@@ -280,6 +282,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
                     all_workspaces: window.sticky,
                     snapped: window.snapped.map(|s| s.zone.name()),
                     tabbed,
+                    scratchpad: window.scratch,
                 });
             }
         }

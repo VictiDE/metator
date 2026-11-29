@@ -14,6 +14,9 @@
 //!   fullscreen ones (and their own dialogs go above them).
 //! - **On all workspaces**: a sticky window goes to the shown workspace of
 //!   its output whenever another is shown.
+//! - **The scratchpad**: windows put there are free and hidden;
+//!   `toggle-scratchpad` brings the last one to the focused output's shown
+//!   workspace, centred and focused, and hides it again.
 
 use std::collections::BTreeMap;
 
@@ -274,5 +277,71 @@ impl Model {
                 *free = free.clamped_into(area);
             }
         }
+    }
+
+    /// `move-to-scratchpad`: the focused window leaves the layout and is
+    /// hidden until `toggle-scratchpad`.
+    pub(super) fn move_to_scratchpad(&mut self) {
+        let Some(id) = self.focus else {
+            return;
+        };
+        let Some(window) = self.windows.get_mut(&id) else {
+            return;
+        };
+        window.scratch = true;
+        window.sticky = false;
+        window.fullscreen = false;
+        window.maximized = false;
+        let ws = window.workspace;
+        if !window.floating {
+            window.floating = true;
+            window.slot = None;
+            if let Some(ws) = self.workspace_mut(ws) {
+                ws.layout.remove(id);
+            }
+        }
+        self.scratchpad.retain(|&w| w != id);
+        self.scratchpad.push(id);
+        self.minimize(id);
+    }
+
+    /// `toggle-scratchpad`: hides a scratchpad window shown on the focused
+    /// output, or shows the last one there, centred, on top, focused.
+    pub(super) fn toggle_scratchpad(&mut self) {
+        let Some(o) = self.focused_output_index() else {
+            return;
+        };
+        let Some(shown_ws) = self.outputs[o].active_workspace().map(|w| w.id) else {
+            return;
+        };
+        let shown = self.scratchpad.iter().rev().copied().find(|w| {
+            self.windows
+                .get(w)
+                .is_some_and(|win| win.workspace == shown_ws && !win.minimized)
+        });
+        if let Some(id) = shown {
+            self.minimize(id);
+            return;
+        }
+        let Some(&id) = self.scratchpad.last() else {
+            return;
+        };
+        let area = self.outputs[o].area;
+        if self.windows[&id].workspace != shown_ws {
+            self.move_window(id, shown_ws, None, false);
+        }
+        let window = self.windows.get_mut(&id).expect("in the scratchpad");
+        window.minimized = false;
+        let size = window
+            .free
+            .map(|f| f.size())
+            .or(window.size)
+            .unwrap_or_else(|| crate::stack::place::fallback_size(area));
+        window.free = Some(area.centred(size).clamped_into(area));
+        // The one shown goes to the end: toggled again, it comes again.
+        self.scratchpad.retain(|&w| w != id);
+        self.scratchpad.push(id);
+        self.raise(id);
+        self.set_focus(id);
     }
 }

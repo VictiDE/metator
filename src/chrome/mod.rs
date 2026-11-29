@@ -1052,6 +1052,10 @@ impl Wm {
             .into_iter()
             .filter_map(|id| {
                 let w = self.model.window(id)?;
+                // The scratchpad's hidden windows are its own.
+                if w.scratch && w.minimized {
+                    return None;
+                }
                 Some(switcher::Entry {
                     window: id,
                     title: w.info.title.clone().unwrap_or_default(),
@@ -2363,6 +2367,9 @@ impl Wm {
             .filter(|id| ws.windows.contains(id))
             .filter_map(|id| {
                 let w = self.model.window(id)?;
+                if w.scratch && w.minimized {
+                    return None;
+                }
                 // Typed: only the windows whose title or app id has it.
                 if !overview::matches(
                     filter,

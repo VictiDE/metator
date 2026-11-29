@@ -134,6 +134,8 @@ impl Default for Seam {
                 ("Super+Alt+Shift+Left", Own::MoveWorkspaceToOutput(Horizontal::Left)),
                 ("Super+Alt+Shift+Right", Own::MoveWorkspaceToOutput(Horizontal::Right)),
                 ("Super+grave", Own::FocusWorkspacePrevious),
+                ("Super+Shift+minus", Own::MoveToScratchpad),
+                ("Super+S", Own::ToggleScratchpad),
             ],
             workspaces: Vec::new(),
             snap: SnapSettings::default(),

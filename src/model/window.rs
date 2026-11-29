@@ -98,6 +98,9 @@ pub struct Window {
     /// On every workspace of its output: it goes along to whichever is
     /// shown. Such a window is free (floating in tiling mode).
     pub sticky: bool,
+    /// In the scratchpad: free, hidden until `toggle-scratchpad` shows it
+    /// on the focused output, and hidden again by it.
+    pub scratch: bool,
 }
 
 /// A window snapped to a part of its output.
@@ -128,6 +131,7 @@ impl Window {
             snapped: None,
             on_top: false,
             sticky: false,
+            scratch: false,
         }
     }
 }
