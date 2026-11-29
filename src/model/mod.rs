@@ -210,6 +210,11 @@ pub struct WindowTarget {
     /// Being resized with the pointer.
     pub resizing: bool,
     pub opacity: f64,
+    /// A tiled window that keeps a larger size than its slot's shows only
+    /// this much of itself, from its top-left corner (the node's clip): it
+    /// never covers its neighbours. A smaller one is centred in its slot
+    /// instead (the position of `rect`), and this is `None`.
+    pub clip: Option<Size>,
 }
 
 /// Where everything should be after an update.
@@ -460,26 +465,36 @@ impl Model {
             r.w = grab.size.w;
             r.h = grab.size.h;
         }
+        let tiled = !free && !window.fullscreen;
+        let clip = match (window.slot, window.size) {
+            (Some(slot), Some(size)) if tiled && (size.w > slot.w || size.h > slot.h) => {
+                Some(Size::new(size.w.min(slot.w), size.h.min(slot.h)))
+            }
+            _ => None,
+        };
         WindowTarget {
             rect,
             visible,
-            tiled: !free && !window.fullscreen,
+            tiled,
             maximized: window.maximized && !window.fullscreen,
             fullscreen: window.fullscreen,
             resizing,
             opacity: window.opacity,
+            clip,
         }
     }
 
     /// Where a window should be: the whole output when fullscreen, the
-    /// usable area when maximized and free, its free geometry or its slot.
+    /// usable area when maximized and free, its free geometry or its slot
+    /// (with the window centred in it if it keeps a smaller size, see
+    /// [`centred_in_slot`]).
     fn target_rect(&self, window: &Window, output: Option<&Output>) -> Option<IRect> {
         let free = self.uses_free(window);
         match output {
             Some(output) if window.fullscreen => Some(output.geometry),
             Some(output) if window.maximized && free => Some(output.area),
             _ if free => window.free,
-            _ => window.slot,
+            _ => window.slot.map(|slot| centred_in_slot(slot, window.size)),
         }
     }
 
@@ -1130,7 +1145,8 @@ impl Model {
             if window.free.is_none()
                 && let Some(area) = area
             {
-                window.free = Some(transition::free_from_slot(window.slot, area, &occupied));
+                let shown = window.slot.map(|slot| shown_in_slot(slot, window.size));
+                window.free = Some(transition::free_from_slot(shown, area, &occupied));
             }
             window.slot = None;
         }
@@ -1370,6 +1386,22 @@ impl Model {
 
     // Helpers ----------------------------------------------------------------
 
+    /// The modal dialog open for a window (the newest, on the same
+    /// workspace, not minimized), if any.
+    pub fn modal_dialog(&self, id: WindowId) -> Option<WindowId> {
+        let ws = self.windows.get(&id)?.workspace;
+        self.stack
+            .iter()
+            .rev()
+            .copied()
+            .find(|w| {
+                *w != id
+                    && self.windows.get(w).is_some_and(|d| {
+                        d.info.modal && d.info.parent == Some(id) && d.workspace == ws && !d.minimized
+                    })
+            })
+    }
+
     fn set_focus(&mut self, id: WindowId) {
         self.focus_window(id, true);
     }
@@ -1377,6 +1409,14 @@ impl Model {
     /// Focuses a window; `raise` lifts a free one to the top (focus follows
     /// mouse does not).
     fn focus_window(&mut self, id: WindowId, raise: bool) {
+        // A window with a modal dialog open hands focus to the dialog; the
+        // window comes up with it.
+        if let Some(dialog) = self.modal_dialog(id) {
+            if raise && (self.mode == Mode::Stacking || self.windows.get(&id).is_some_and(|w| w.floating)) {
+                self.raise(id);
+            }
+            return self.focus_window(dialog, raise);
+        }
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
@@ -1592,4 +1632,34 @@ fn ordered(ws: &Workspace) -> Vec<WindowId> {
     let rest: Vec<WindowId> = ws.windows.iter().filter(|w| !order.contains(w)).copied().collect();
     order.extend(rest);
     order
+}
+
+/// What a tiled window shows of its slot: its own size (where smaller),
+/// centred as [`centred_in_slot`] puts it. Where a window leaving the tiled
+/// layout stays, so it does not jump to its slot's corner.
+pub fn shown_in_slot(slot: IRect, size: Option<Size>) -> IRect {
+    let at = centred_in_slot(slot, size);
+    match size {
+        Some(size) if size.w > 0 && size.h > 0 => IRect::new(at.x, at.y, size.w.min(slot.w), size.h.min(slot.h)),
+        _ => at,
+    }
+}
+
+/// Where a tiled window goes in its slot: a window that keeps a smaller
+/// size than the slot's (a dialog that ignores the size it is proposed, a
+/// terminal that rounds to its cells) is centred in it, in each dimension
+/// where it is smaller; otherwise it is at the slot's corner. The slot's
+/// size stays what the window is proposed.
+pub fn centred_in_slot(slot: IRect, size: Option<Size>) -> IRect {
+    let Some(size) = size else {
+        return slot;
+    };
+    let mut at = slot;
+    if size.w > 0 && size.w < slot.w {
+        at.x += (slot.w - size.w) / 2;
+    }
+    if size.h > 0 && size.h < slot.h {
+        at.y += (slot.h - size.h) / 2;
+    }
+    at
 }

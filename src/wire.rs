@@ -130,6 +130,7 @@ fn info_of(window: &MirrorWindow) -> WindowInfo {
         app_id: window.app_id.clone(),
         title: window.title.clone(),
         parent: window.parent,
+        modal: window.modal,
         min_size: window.size_hints.min,
         max_size: window.size_hints.max,
     }

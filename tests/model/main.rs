@@ -3,6 +3,7 @@
 mod attention;
 mod bindings;
 mod determinism;
+mod fit;
 mod focus;
 mod grab;
 mod opening;

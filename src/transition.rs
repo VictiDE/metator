@@ -41,7 +41,9 @@ pub fn to_stacking(windows: &mut BTreeMap<WindowId, Window>, order: &[WindowId],
             && window.free.is_none()
             && let Some(slot) = window.slot.filter(|&slot| area.contains_rect(slot))
         {
-            window.free = Some(slot);
+            // Where it is shown: a window smaller than its slot stays
+            // where it is, centred in it.
+            window.free = Some(crate::model::shown_in_slot(slot, window.size));
         }
     }
     let mut occupied: Vec<Point> = order
@@ -53,7 +55,8 @@ pub fn to_stacking(windows: &mut BTreeMap<WindowId, Window>, order: &[WindowId],
             continue;
         };
         if window.free.is_none() {
-            let free = free_from_slot(window.slot, area, &occupied);
+            let shown = window.slot.map(|slot| crate::model::shown_in_slot(slot, window.size));
+            let free = free_from_slot(shown, area, &occupied);
             occupied.push(free.origin());
             window.free = Some(free);
         }

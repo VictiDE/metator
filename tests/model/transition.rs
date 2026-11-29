@@ -86,7 +86,10 @@ fn a_free_window_keeps_the_size_it_chose() {
     assert_eq!(rect(&model.targets(), 2), IRect::new(964, 8, 940, 1060));
 
     command(&mut model, Command::ToggleMode);
-    assert_eq!(rect(&model.targets(), 2), RIGHT, "tiled: the slot again");
+    // Tiled: proposed the slot again, and centred in it until it takes it.
+    let back = rect(&model.targets(), 2);
+    assert_eq!(back.size(), RIGHT.size(), "tiled: the slot again");
+    assert_eq!((back.x, back.y), (RIGHT.x + 4, RIGHT.y + 2));
 
     // A size reported while tiled does not change the free geometry.
     model.apply(Input::WindowResized {

@@ -18,6 +18,9 @@ pub struct WindowInfo {
     pub title: Option<String>,
     /// The window this one is a dialog or transient for.
     pub parent: Option<WindowId>,
+    /// A modal dialog for its parent (`limen_window_v1.modal`): while it is
+    /// open, focusing the parent focuses the dialog.
+    pub modal: bool,
     /// The smallest and largest content size the window wants; 0 means no
     /// limit in that dimension.
     pub min_size: Size,
