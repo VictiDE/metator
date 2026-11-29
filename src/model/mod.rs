@@ -1600,6 +1600,9 @@ impl Model {
         self.set_workspace_layout(ws_id, kind);
     }
 
+    /// The layout the workspace had before under that name comes back with
+    /// what it kept (columns, widths, tabs), brought up to date with the
+    /// windows; the one it leaves is kept for later in the same way.
     pub(crate) fn set_workspace_layout(&mut self, ws_id: WorkspaceId, kind: Kind) {
         let params = self.params;
         let Some(ws) = self.workspace_mut(ws_id) else {
@@ -1608,8 +1611,18 @@ impl Model {
         if ws.layout.name() == kind.name() {
             return;
         }
-        ws.layout = layout::convert(ws.layout.as_ref(), kind, &params);
-        ws.scroll = 0.0;
+        let (next, scroll) = match ws.stash.iter().position(|(l, _)| l.name() == kind.name()) {
+            Some(i) => {
+                let (mut kept, scroll) = ws.stash.remove(i);
+                kept.set_params(&params);
+                layout::reconcile(kept.as_mut(), &ws.layout.windows(), ws.layout.active());
+                (kept, scroll)
+            }
+            None => (layout::convert(ws.layout.as_ref(), kind, &params), 0.0),
+        };
+        let old = std::mem::replace(&mut ws.layout, next);
+        let old_scroll = std::mem::replace(&mut ws.scroll, scroll);
+        ws.stash.push((old, old_scroll));
         ws.hidden.clear();
         ws.raised.clear();
     }

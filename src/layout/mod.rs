@@ -510,6 +510,34 @@ pub fn convert(from: &dyn Layout, kind: Kind, params: &LayoutParams) -> Box<dyn 
     to
 }
 
+/// Brings a layout that was put aside (a workspace's earlier layout, see
+/// `Workspace::stash`) up to date with the windows the workspace's current
+/// layout has, in `order`: windows that left are removed, windows that came
+/// meanwhile are inserted after the window before them in the order (the
+/// first after the layout's first), and `active` is made active. What the
+/// layout kept about the windows still there (their columns, widths, tabs)
+/// stays.
+pub fn reconcile(to: &mut dyn Layout, order: &[WindowId], active: Option<WindowId>) {
+    for window in to.windows() {
+        if !order.contains(&window) {
+            to.remove(window);
+        }
+    }
+    let mut previous: Option<WindowId> = None;
+    for &window in order {
+        if !to.contains(window) {
+            if let Some(before) = previous.or_else(|| to.windows().first().copied()) {
+                to.set_active(before);
+            }
+            to.insert(window);
+        }
+        previous = Some(window);
+    }
+    if let Some(active) = active {
+        to.set_active(active);
+    }
+}
+
 /// The window whose tile lies nearest in `direction` from `window`'s tile:
 /// its centre must lie in that direction; tiles that overlap the window's
 /// across the direction come first, then the nearest along it, then across,

@@ -34,6 +34,11 @@ pub struct Workspace {
     /// has no output; free geometry moves along when it finds one.
     pub free_area: Option<IRect>,
     pub(crate) layout: Box<dyn Layout>,
+    /// The layouts this workspace had before, one per name, with their
+    /// scroll offsets: switching back to one finds its own arrangement
+    /// (columns, their widths, tabs) again, brought up to date with the
+    /// windows the workspace has now.
+    pub(crate) stash: Vec<(Box<dyn Layout>, f64)>,
     /// Tiled windows the layout's last arrangement covers wholly (monocle,
     /// the tabs of a tabbed column behind the shown one): hidden.
     pub(crate) hidden: Vec<WindowId>,
@@ -55,6 +60,7 @@ impl Workspace {
             origin_identity: None,
             free_area: None,
             layout,
+            stash: Vec::new(),
             hidden: Vec::new(),
             raised: Vec::new(),
             name: None,
