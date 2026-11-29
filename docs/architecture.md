@@ -4,7 +4,7 @@
 
 `metator` holds all window policy: which window is where, on which workspace, in which order, with which focus, and what the keys do. It sets targets; `limen` moves the windows. It never touches a window's pixels.
 
-It is a Wayland client that binds `limen_window_management_v1`. It can be restarted while the session runs; on start it reads the current windows from the compositor and rebuilds its state.
+It is a Wayland client that binds `limen_window_management_v1`. It can be restarted while the session runs; on start it reads the current windows from the compositor and rebuilds its state, taking over where things are (see "Taking over").
 
 ## Layout
 
@@ -93,9 +93,19 @@ New windows always get a slot in the layout, also in stacking mode, so they have
 
 ## The update sequence
 
-Between updates, event handlers only record: the mirror keeps what the compositor says, and model inputs and pressed bindings are queued in arrival order. On `update_start`, a pending configuration is applied, outputs that appeared or changed are given to the model, then the queue. Bindings are registered on new seats. The model computes targets, and only what differs from what was last sent goes out: new nodes (with the spring), positions, proposed sizes, tiled states, show / hide, stacking (everything from the first node out of place upwards is put on top; in the first update every node, because windows that were there before metator keep the stacking they had and the protocol does not report it), focus, then close requests, then `update_finish`. No update-state request is ever made outside an update. Configuration changes from the watcher are kept and an update is asked for with `update_dirty`.
+Between updates, event handlers only record: the mirror keeps what the compositor says, and model inputs and pressed bindings are queued in arrival order. On `update_start`, a pending configuration is applied, outputs that appeared or changed are given to the model, then the queue. Bindings are registered on new seats. The model computes targets, and only what differs from what was last sent goes out: new nodes (with the spring), positions, proposed sizes, tiled states, show / hide, stacking (everything from the first node out of place upwards is put on top), focus, then close requests, then `update_finish`. No update-state request is ever made outside an update. Configuration changes from the watcher are kept and an update is asked for with `update_dirty`.
 
 Window boxes follow the content (`set_size` is never sent): metator proposes sizes, and limen animates the box to the size the window commits.
+
+### Taking over
+
+When metator starts while windows exist, limen announces them in its first update in stacking order, bottom to top, and tells for each placed window what the previous window manager left of its node (`current_node`, `current_clip`) and, on the seat, which window has focus (`focused_window`). metator adopts that instead of assuming:
+
+- windows enter the model in announcement order, so the mirror's stacking order is limen's and nothing is restacked unless the model wants another order (a node made later for such a window, which keeps its old place, makes the next update state the whole order);
+- a new node's "last sent" position is the one it keeps, so an unchanged position is not sent again; nodes start shown, also those the previous window manager hid, so a visible window needs no `show`;
+- the focused window becomes the model's focus (as a click would) and counts as already sent.
+
+Outputs carry their connector name and identity (make, model, serial number), kept in the mirror (`MirrorOutput`) and not used yet.
 
 ## Drawing
 
@@ -126,6 +136,6 @@ Bindings: `keys.rs` takes the keysym of a chord from victi-config (`Chord::keysy
 - How the shell gets workspace state: a small socket of metator's own, or `ext-workspace-v1` served by `limen` and fed by `metator` (`state_out.rs` is not written).
 - Whether `scaena` runs inside the `metator` process as a library, or as child processes that draw onto surfaces metator hands them.
 - Snapping and edge tiling in stacking mode.
-- A restarted metator cannot learn the previous arrangement (column order, focus, stacking, which workspace a window was on): the protocol reports neither current node boxes, the stacking order nor the focused window, so windows are put into columns in the order they are announced and the first update states the stacking in full.
-- Outputs are keyed by their wl_output global name, which does not survive unplugging; returning workspaces to a monitor that comes back needs the connector name.
+- A restarted metator learns where nodes are, the stacking order and the focused window, but not the previous arrangement (column order, which workspace a window was on, free geometry): windows go into columns in the order they are announced, which is their stacking order.
+- Outputs are keyed by their wl_output global name, which does not survive unplugging; the connector name and identity are now in the mirror, and keying workspaces by them is the next step.
 - Free geometry is in global coordinates; workspaces moved to another output keep it unchanged.

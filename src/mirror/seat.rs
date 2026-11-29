@@ -67,6 +67,18 @@ impl Dispatch<LimenSeatV1, ()> for Wm {
                     seat.wl_seat = Some(name);
                 }
             }
+            // Sent once, in the first update: the window that has focus.
+            // The model takes it over as if the user had picked it, and
+            // nothing needs sending while it agrees.
+            Event::FocusedWindow { window } => {
+                let focused = window.and_then(|w| wm.mirror.window_id(&w.id()));
+                if let Some(id) = focused {
+                    wm.pending.push(Pending::Input(Input::WindowClicked { id }));
+                }
+                if let Some(seat) = wm.mirror.seats.get_mut(&id) {
+                    seat.sent_focus = Some(focused);
+                }
+            }
             Event::WindowInteraction { window } => {
                 if let Some(window) = wm.mirror.window_id(&window.id()) {
                     wm.pending.push(Pending::Input(Input::WindowClicked { id: window }));

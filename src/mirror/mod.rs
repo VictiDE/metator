@@ -8,7 +8,9 @@
 //!
 //! On start (and after a restart of metator) the compositor announces every
 //! existing object before the first `update_start`, so the mirror, and from
-//! it the model, is rebuilt from scratch.
+//! it the model, is rebuilt from what it says: windows in stacking order,
+//! what a previous window manager left of each placed window's node, the
+//! focused window, and each output's connector name and identity.
 
 pub mod layer;
 pub mod output;
@@ -24,7 +26,7 @@ use crate::model::{OutputId, WindowId};
 pub use layer::MirrorLayer;
 pub use output::MirrorOutput;
 pub use seat::MirrorSeat;
-pub use window::MirrorWindow;
+pub use window::{CurrentNode, MirrorWindow, Sent};
 
 /// A seat, named by metator.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]

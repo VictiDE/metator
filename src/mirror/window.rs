@@ -17,14 +17,44 @@ pub struct SizeHints {
     pub max: Size,
 }
 
+/// What a previous window manager left of the window's node
+/// (`current_node`, `current_clip`): told only for windows that were placed
+/// before metator bound.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CurrentNode {
+    /// Target of the box's top-left corner.
+    pub position: Point,
+    /// Target box size; 0 follows the content.
+    pub size: Size,
+    pub scale: f64,
+    pub opacity: f64,
+    /// Whether the previous window manager showed it. A node metator makes
+    /// starts shown regardless.
+    pub shown: bool,
+    /// x, y, width, height and the four radii, if it is clipped.
+    pub clip: Option<([i32; 4], [f64; 4])>,
+}
+
 /// What was last sent for a window, so only changes go out.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Sent {
     pub position: Option<Point>,
     pub proposed: Option<Size>,
-    /// Nodes start shown.
+    /// Nodes start shown, also those of windows a previous window manager
+    /// hid.
     pub visible: bool,
     pub states: Option<u32>,
+}
+
+impl Sent {
+    /// What a new node has: nothing sent yet, shown, and, for a window that
+    /// was placed before, the position it keeps.
+    pub fn for_new_node(current: Option<&CurrentNode>) -> Sent {
+        Sent {
+            position: current.map(|c| c.position),
+            ..Sent::default()
+        }
+    }
 }
 
 impl Default for Sent {
@@ -50,6 +80,8 @@ pub struct MirrorWindow {
     pub size_hints: SizeHints,
     pub dimensions: Option<Size>,
     pub decoration_hint: Option<limen_window_v1::DecorationHint>,
+    /// Set only for a window that was placed before metator bound.
+    pub current: Option<CurrentNode>,
     pub sent: Sent,
 }
 
@@ -65,6 +97,7 @@ impl MirrorWindow {
             size_hints: SizeHints::default(),
             dimensions: None,
             decoration_hint: None,
+            current: None,
             sent: Sent::default(),
         }
     }
@@ -142,6 +175,41 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
                     WEnum::Value(hint) => Some(hint),
                     WEnum::Unknown(_) => None,
                 };
+            }
+            Event::CurrentNode {
+                x,
+                y,
+                width,
+                height,
+                scale,
+                opacity,
+                shown,
+            } => {
+                window.current = Some(CurrentNode {
+                    position: Point::new(x, y),
+                    size: Size::new(width, height),
+                    scale,
+                    opacity,
+                    shown: shown != 0,
+                    clip: None,
+                });
+            }
+            Event::CurrentClip {
+                x,
+                y,
+                width,
+                height,
+                radius_top_left,
+                radius_top_right,
+                radius_bottom_right,
+                radius_bottom_left,
+            } => {
+                if let Some(current) = &mut window.current {
+                    current.clip = Some((
+                        [x, y, width, height],
+                        [radius_top_left, radius_top_right, radius_bottom_right, radius_bottom_left],
+                    ));
+                }
             }
             // Interactive move and resize, maximize, fullscreen and minimize
             // are not handled yet; ignoring them is allowed.
