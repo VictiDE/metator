@@ -9,6 +9,7 @@
 //! open until one of those.
 
 use super::keys::Key;
+use super::sizes::SwitcherSizes;
 use crate::geom::{IRect, Size};
 use crate::model::WindowId;
 
@@ -198,20 +199,26 @@ pub fn order(history: &[WindowId], windows: &[WindowId]) -> Vec<WindowId> {
     out
 }
 
-/// The corner radius of a thumbnail.
-pub const THUMB_RADIUS: f64 = 4.0;
+/// The box a row's live thumbnail is fitted into, in a card of `card`
+/// sizes at `font_size`: `sw_thumb_w` × `sw_thumb_h` of
+/// `wm/switcher/switcher.scn`, `sw_thumb_x` in from the card's padding,
+/// centred on the row (relative to the card's top-left corner).
+pub fn thumb_box(s: &SwitcherSizes, font_size: f64, card: &super::menu::Card, row: usize) -> IRect {
+    let ui = super::sizes::ui(font_size);
+    let (w, h) = ((s.thumb_w * ui).round() as i32, (s.thumb_h * ui).round() as i32);
+    let x = card.pad + (s.thumb_x * ui).round() as i32;
+    let y = card.pad + row as i32 * card.row + (card.row - h) / 2;
+    IRect::new(x, y, w.max(1), h.max(1))
+}
 
-/// Where the live thumbnail of row `row` (among those shown) of a switcher
-/// card at `card_rect` goes, for content of `content` size: inside the
-/// square `wm/switcher/switcher.scn` keeps for the row's icon (a side of
-/// the row's height less 20, `space_2` = 8 in from the card's padding),
-/// keeping the window's proportions, centred in it.
-pub fn thumbnail(card: &super::menu::Card, card_rect: IRect, row: usize, content: Size) -> IRect {
-    let side = (card.row - 20).max(1);
-    let x = card_rect.x + card.pad + 8;
-    let y = card_rect.y + card.pad + row as i32 * card.row + (card.row - side) / 2;
-    let scale = (f64::from(side) / f64::from(content.w.max(1))).min(f64::from(side) / f64::from(content.h.max(1)));
-    let w = ((f64::from(content.w) * scale).round() as i32).max(1);
-    let h = ((f64::from(content.h) * scale).round() as i32).max(1);
-    IRect::new(x + (side - w) / 2, y + (side - h) / 2, w, h)
+/// Where the live thumbnail of content of `content` size goes in a
+/// thumbnail box: as large as fits, with the window's proportions, never
+/// larger than the window, centred in the box.
+pub fn fit(boxed: IRect, content: Size) -> IRect {
+    let scale = (f64::from(boxed.w) / f64::from(content.w.max(1)))
+        .min(f64::from(boxed.h) / f64::from(content.h.max(1)))
+        .min(1.0);
+    let w = ((f64::from(content.w) * scale).round() as i32).clamp(1, boxed.w.max(1));
+    let h = ((f64::from(content.h) * scale).round() as i32).clamp(1, boxed.h.max(1));
+    IRect::new(boxed.x + (boxed.w - w) / 2, boxed.y + (boxed.h - h) / 2, w, h)
 }

@@ -15,9 +15,9 @@ use serde_json::Value;
 
 use super::{BTN_LEFT, BTN_RIGHT, Binaries, KEY_LEFTMETA, Session, Setup, binaries, content, rect, window};
 
-const KEY_LEFTALT: u32 = 56;
-const KEY_TAB: u32 = 15;
-const KEY_ESC: u32 = 1;
+pub(super) const KEY_LEFTALT: u32 = 56;
+pub(super) const KEY_TAB: u32 = 15;
+pub(super) const KEY_ESC: u32 = 1;
 
 fn scenes() -> Result<PathBuf, String> {
     match std::env::var_os("VICTI_SCENES").map(PathBuf::from) {
@@ -27,7 +27,7 @@ fn scenes() -> Result<PathBuf, String> {
     }
 }
 
-fn setup() -> Option<(Binaries, PathBuf)> {
+pub(super) fn setup() -> Option<(Binaries, PathBuf)> {
     match binaries().and_then(|b| Ok((b, scenes()?))) {
         Ok(found) => Some(found),
         Err(why) => {
@@ -38,7 +38,7 @@ fn setup() -> Option<(Binaries, PathBuf)> {
 }
 
 /// Every window's decoration, and how much larger than the content it is.
-fn frame_of(state: &Value, app_id: &str) -> Option<([i64; 2], [i64; 2])> {
+pub(super) fn frame_of(state: &Value, app_id: &str) -> Option<([i64; 2], [i64; 2])> {
     let w = window(state, app_id)?;
     let d = w["decorations"].as_array()?.first()?;
     let c = [w["content"][0].as_i64()?, w["content"][1].as_i64()?];
@@ -48,7 +48,7 @@ fn frame_of(state: &Value, app_id: &str) -> Option<([i64; 2], [i64; 2])> {
 }
 
 /// The frame a look gives: (offset, extra size), from metator's geometry.
-fn expected(look: Look) -> ([i64; 2], [i64; 2]) {
+pub(super) fn expected(look: Look) -> ([i64; 2], [i64; 2]) {
     let m = Metrics::default();
     let p = geometry::placement(look, &m, Size::new(100, 100));
     (
@@ -72,23 +72,23 @@ fn button(state: &Value, app_id: &str, which: Button) -> (f64, f64) {
 }
 
 /// A point of the title bar, away from the buttons.
-fn title(state: &Value, app_id: &str) -> (f64, f64) {
+pub(super) fn title(state: &Value, app_id: &str) -> (f64, f64) {
     let [x, y, w, _] = rect(state, app_id);
     let m = Metrics::default();
     (x as f64 + w as f64 / 3.0, y as f64 - f64::from(m.title) / 2.0)
 }
 
-fn focused(state: &Value, app_id: &str) -> bool {
+pub(super) fn focused(state: &Value, app_id: &str) -> bool {
     window(state, app_id).is_some_and(|w| w["focused"] == true)
 }
 
-fn shells(state: &Value) -> usize {
+pub(super) fn shells(state: &Value) -> usize {
     state["shells"].as_array().map_or(0, Vec::len)
 }
 
 /// The size of the window menu, a popup of a window's frame, if one is
 /// shown.
-fn menu_popup(state: &Value, app_id: &str) -> Option<[i64; 2]> {
+pub(super) fn menu_popup(state: &Value, app_id: &str) -> Option<[i64; 2]> {
     let w = window(state, app_id)?;
     let p = w["decorations"].as_array()?.first()?["popups"].as_array()?.first()?;
     let size = [p["size"][0].as_i64()?, p["size"][1].as_i64()?];
@@ -96,27 +96,27 @@ fn menu_popup(state: &Value, app_id: &str) -> Option<[i64; 2]> {
 }
 
 /// The views (live thumbnails) shown, by window id.
-fn views_shown(state: &Value) -> usize {
+pub(super) fn views_shown(state: &Value) -> usize {
     state["views"]
         .as_array()
         .map_or(0, |v| v.iter().filter(|v| v["visible"] == true).count())
 }
 
 /// Every shell surface has a frame on screen.
-fn shells_shown(state: &Value) -> bool {
+pub(super) fn shells_shown(state: &Value) -> bool {
     state["shells"].as_array().is_some_and(|s| s.iter().all(|s| s["visible"] == true))
 }
 
 impl Session {
     /// How many frames metator has logged as not redrawn in their update.
-    fn late_frames(&self) -> usize {
+    pub(super) fn late_frames(&self) -> usize {
         let log = std::fs::read_to_string(self.out.join("metator.log")).unwrap_or_default();
         log.lines()
             .filter(|l| l.contains("frame of window") && (l.contains("TimedOut") || l.contains("Late")))
             .count()
     }
 
-    fn picture(&mut self, name: &str) {
+    pub(super) fn picture(&mut self, name: &str) {
         self.settle();
         // limen settles before a scene's own fade has ended.
         std::thread::sleep(Duration::from_millis(400));
@@ -126,20 +126,20 @@ impl Session {
         eprintln!("picture: {}", path.display());
     }
 
-    fn click(&mut self, at: (f64, f64), button: u32) {
+    pub(super) fn click(&mut self, at: (f64, f64), button: u32) {
         self.debug(&format!("pointer {} {}", at.0, at.1));
         self.settle();
         self.debug(&format!("button {button} press"));
         self.debug(&format!("button {button} release"));
     }
 
-    fn key(&mut self, code: u32, press: bool) {
+    pub(super) fn key(&mut self, code: u32, press: bool) {
         self.debug(&format!("key {code} {}", if press { "press" } else { "release" }));
     }
 
     /// Drags with a button from one point to another in steps, the way a
     /// hand does (each step a few pixels).
-    fn drag(&mut self, button: u32, from: (f64, f64), to: (f64, f64), steps: u32) {
+    pub(super) fn drag(&mut self, button: u32, from: (f64, f64), to: (f64, f64), steps: u32) {
         self.debug(&format!("pointer {} {}", from.0, from.1));
         self.settle();
         self.debug(&format!("button {button} press"));
@@ -171,6 +171,7 @@ fn frames_under_limen() {
             config: "",
             scenes: Some(&scenes),
             files: &[("victi.toml", &theme)],
+            env: &[],
         },
     );
     s.stub(

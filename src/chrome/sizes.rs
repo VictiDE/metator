@@ -1,0 +1,196 @@
+//! The sizes metator needs from the scenes before it draws them: how thick
+//! a frame's border is (it is part of the window's box), how large the
+//! switcher's card, its rows and thumbnails are (metator makes the surface
+//! and places the live thumbnails), the menu's rows (metator hit-tests
+//! them), the overview's grid.
+//!
+//! They are the scenes' own: each scene says them as `let`s at its top
+//! (`wm/frame/frame.scn`: `frame_border`…; `wm/switcher/switcher.scn`:
+//! `sw_width`…), and metator reads them when the stage starts, before any
+//! instance, with `Scene::let_value`. A `let` is worked out with the facts
+//! a scene starts with, so these are the sizes at the default font size
+//! (11 pt); the ones that follow the text are multiplied by `ui`
+//! (font size / 11) here, as the scenes do with theirs. The values below
+//! stand in for a scene that does not say (an older victi-shell); they are
+//! the scenes' values when this was written.
+
+use super::stage::Kind;
+
+/// A frame's sizes, in logical pixels; they do not follow the font size.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct FrameSizes {
+    /// The sides and the bottom of a titled frame.
+    pub border: i32,
+    /// Every side of a tiled window's border.
+    pub tiled_border: i32,
+    /// The invisible margin with the resize edges.
+    pub reach: i32,
+    /// The outer corner radius.
+    pub radius: f64,
+    /// Between a title bar button and the title bar's top and bottom.
+    pub button_inset: i32,
+    /// Between two buttons.
+    pub button_gap: i32,
+}
+
+impl Default for FrameSizes {
+    fn default() -> FrameSizes {
+        FrameSizes {
+            border: 2,
+            tiled_border: 2,
+            reach: 8,
+            radius: 12.0,
+            button_inset: 4,
+            button_gap: 4,
+        }
+    }
+}
+
+/// A list card (the window menu), at 11 pt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct CardSizes {
+    pub width: f64,
+    pub row: f64,
+    pub pad: f64,
+}
+
+impl Default for CardSizes {
+    fn default() -> CardSizes {
+        CardSizes {
+            width: 228.0,
+            row: 32.0,
+            pad: 6.0,
+        }
+    }
+}
+
+/// The switcher's card, at 11 pt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SwitcherSizes {
+    pub width: f64,
+    pub row: f64,
+    pub pad: f64,
+    /// The box a row's live thumbnail is fitted into.
+    pub thumb_w: f64,
+    pub thumb_h: f64,
+    /// The thumbnail box's left edge from the card's padding.
+    pub thumb_x: f64,
+    /// The thumbnail's corner radius.
+    pub thumb_radius: f64,
+}
+
+impl Default for SwitcherSizes {
+    fn default() -> SwitcherSizes {
+        SwitcherSizes {
+            width: 520.0,
+            row: 76.0,
+            pad: 8.0,
+            thumb_w: 96.0,
+            thumb_h: 60.0,
+            thumb_x: 8.0,
+            thumb_radius: 4.0,
+        }
+    }
+}
+
+/// The overview's grid, at 11 pt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct OverviewSizes {
+    pub margin: f64,
+    pub gap: f64,
+    /// A window's label under it.
+    pub label: f64,
+    /// The workspace strip above the grid.
+    pub strip: f64,
+    pub pill_w: f64,
+    pub pill_h: f64,
+}
+
+impl Default for OverviewSizes {
+    fn default() -> OverviewSizes {
+        OverviewSizes {
+            margin: 32.0,
+            gap: 24.0,
+            label: 32.0,
+            strip: 60.0,
+            pill_w: 48.0,
+            pill_h: 36.0,
+        }
+    }
+}
+
+/// Everything, read from the scenes.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Sizes {
+    pub frame: FrameSizes,
+    pub menu: CardSizes,
+    pub switcher: SwitcherSizes,
+    pub overview: OverviewSizes,
+}
+
+impl Sizes {
+    /// Reads each size with `get` (a scene's `let`, by scene and name), the
+    /// default where a scene does not say. Says in the log which were not
+    /// found.
+    pub fn read(mut get: impl FnMut(Kind, &str) -> Option<f64>) -> Sizes {
+        let mut missing = Vec::new();
+        let mut num = |kind: Kind, name: &'static str, default: f64| -> f64 {
+            match get(kind, name).filter(|v| v.is_finite() && *v >= 0.0) {
+                Some(v) => v,
+                None => {
+                    missing.push(name);
+                    default
+                }
+            }
+        };
+        let (f, m, s, o) = (
+            FrameSizes::default(),
+            CardSizes::default(),
+            SwitcherSizes::default(),
+            OverviewSizes::default(),
+        );
+        let px = |v: f64| v.round() as i32;
+        let sizes = Sizes {
+            frame: FrameSizes {
+                border: px(num(Kind::Frame, "frame_border_width", f64::from(f.border))),
+                tiled_border: px(num(Kind::Frame, "frame_tiled_border_width", f64::from(f.tiled_border))),
+                reach: px(num(Kind::Frame, "frame_reach", f64::from(f.reach))),
+                radius: num(Kind::Frame, "frame_radius", f.radius),
+                button_inset: px(num(Kind::Frame, "frame_button_inset", f64::from(f.button_inset))),
+                button_gap: px(num(Kind::Frame, "frame_button_gap", f64::from(f.button_gap))),
+            },
+            menu: CardSizes {
+                width: num(Kind::Menu, "menu_width", m.width),
+                row: num(Kind::Menu, "menu_row", m.row),
+                pad: num(Kind::Menu, "menu_pad", m.pad),
+            },
+            switcher: SwitcherSizes {
+                width: num(Kind::Switcher, "sw_width", s.width),
+                row: num(Kind::Switcher, "sw_row", s.row),
+                pad: num(Kind::Switcher, "sw_pad", s.pad),
+                thumb_w: num(Kind::Switcher, "sw_thumb_w", s.thumb_w),
+                thumb_h: num(Kind::Switcher, "sw_thumb_h", s.thumb_h),
+                thumb_x: num(Kind::Switcher, "sw_thumb_x", s.thumb_x),
+                thumb_radius: num(Kind::Switcher, "sw_thumb_radius", s.thumb_radius),
+            },
+            overview: OverviewSizes {
+                margin: num(Kind::Overview, "ov_margin", o.margin),
+                gap: num(Kind::Overview, "ov_gap", o.gap),
+                label: num(Kind::Overview, "ov_label", o.label),
+                strip: num(Kind::Overview, "ov_strip", o.strip),
+                pill_w: num(Kind::Overview, "ov_pill_w", o.pill_w),
+                pill_h: num(Kind::Overview, "ov_pill_h", o.pill_h),
+            },
+        };
+        if !missing.is_empty() {
+            tracing::info!("chrome: the scenes do not say {}; using metator's own", missing.join(", "));
+        }
+        sizes
+    }
+}
+
+/// The factor of the sizes that follow the text: 1 at 11 pt, as the
+/// scenes' `ui`.
+pub fn ui(font_size: f64) -> f64 {
+    if font_size.is_finite() && font_size > 0.0 { font_size / 11.0 } else { 1.0 }
+}

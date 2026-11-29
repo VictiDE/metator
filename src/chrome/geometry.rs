@@ -13,6 +13,7 @@
 //! their origin at the decoration surface's top-left corner, which lies at
 //! `(-reach - left, -reach - top)` from the content's.
 
+use super::sizes::FrameSizes;
 use crate::geom::{IRect, Point, Size};
 
 /// How a frame looks, which decides its insets.
@@ -100,20 +101,26 @@ const TYPE_SMALL: f64 = 0.875;
 
 impl Metrics {
     /// The metrics for a title bar height setting and the user's font size
-    /// in points: the bar grows with the font so the title always fits
-    /// (9 px above and below the text).
+    /// in points, with the frame scene's sizes as metator knows them when
+    /// no scene says (`super::sizes`): the bar grows with the font so the
+    /// title always fits (9 px above and below the text).
     pub fn new(title_height: i32, font_size: f64) -> Metrics {
+        Metrics::with(&FrameSizes::default(), title_height, font_size)
+    }
+
+    /// The metrics with the frame scene's own sizes.
+    pub fn with(s: &FrameSizes, title_height: i32, font_size: f64) -> Metrics {
         let text = (font_size * PT * TYPE_SMALL).ceil() as i32;
         let title = title_height.max(text + 18).max(20);
-        let button = title - 8;
+        let button = (title - 2 * s.button_inset).max(12);
         Metrics {
             title,
-            border: 2,
-            tiled_border: 2,
-            reach: 8,
-            radius: 12.0,
+            border: s.border,
+            tiled_border: s.tiled_border,
+            reach: s.reach,
+            radius: s.radius,
             button,
-            button_gap: 4,
+            button_gap: s.button_gap,
         }
     }
 

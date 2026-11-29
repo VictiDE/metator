@@ -12,6 +12,7 @@
 //! included).
 
 use super::keys::Key;
+use super::sizes::OverviewSizes;
 use crate::geom::{IRect, PointF, Size};
 use crate::model::WindowId;
 
@@ -37,15 +38,23 @@ pub struct Metrics {
 }
 
 impl Metrics {
-    /// The metrics for the user's font size in points.
+    /// The metrics for the user's font size in points, with the sizes
+    /// metator knows when the scene does not say.
     pub fn new(font_size: f64) -> Metrics {
-        let text = (font_size * 1.3333).ceil() as i32;
+        Metrics::with(&OverviewSizes::default(), font_size)
+    }
+
+    /// The metrics with the overview scene's sizes (at 11 pt), grown with
+    /// the font.
+    pub fn with(s: &OverviewSizes, font_size: f64) -> Metrics {
+        let ui = super::sizes::ui(font_size);
+        let px = |v: f64| (v * ui).round() as i32;
         Metrics {
-            margin: 32,
-            gap: 24,
-            label: text + 14,
-            strip: text + 44,
-            pill: Size::new((text + 30).max(44), text + 20),
+            margin: s.margin.round() as i32,
+            gap: s.gap.round() as i32,
+            label: px(s.label),
+            strip: px(s.strip),
+            pill: Size::new(px(s.pill_w), px(s.pill_h)),
         }
     }
 }

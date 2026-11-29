@@ -18,6 +18,8 @@ use wayland_client::Proxy;
 use wayland_client::protocol::wl_surface::WlSurface;
 use wayland_server::protocol::wl_compositor::WlCompositor;
 
+use limen_protocols::window_management::server::limen_layer_v1::Layer;
+
 use super::fake::{Fake, Req};
 use super::{Harness, count, desktop, index, s};
 
@@ -30,13 +32,25 @@ pub struct StageLog {
     /// Each redraw at a new size: scene, size.
     pub resized: Vec<(SceneId, (u32, u32))>,
     pub values: Vec<(SceneId, Value)>,
+    /// Events metator fired in a scene.
+    pub emitted: Vec<(SceneId, String)>,
 }
+
+/// A redraw that missed its update: scene, surface, size.
+type LateRedraw = (SceneId, WlSurface, (u32, u32));
 
 #[derive(Clone, Default)]
 pub struct Shared {
     pub log: Arc<Mutex<StageLog>>,
     events: Arc<Mutex<Vec<(SceneId, StageEvent)>>>,
     waker: Arc<Mutex<Option<UnixStream>>>,
+    /// Redraws at a new size are late: not committed until [`Shared::finish_late`].
+    late: Arc<Mutex<bool>>,
+    /// The late redraws; how many times they were finished.
+    pending: Arc<Mutex<Vec<LateRedraw>>>,
+    finished: Arc<Mutex<u64>>,
+    /// The size of each scene's last committed picture.
+    presented: Arc<Mutex<HashMap<SceneId, (u32, u32)>>>,
 }
 
 impl Shared {
@@ -56,6 +70,23 @@ impl Shared {
     pub fn kinds(&self) -> Vec<Kind> {
         self.log.lock().unwrap().started.iter().map(|(k, _, _)| *k).collect()
     }
+
+    /// From now on redraws at a new size miss their update.
+    pub fn make_late(&self) {
+        *self.late.lock().unwrap() = true;
+    }
+
+    /// The late redraws are drawn now: committed, said to metator.
+    pub fn finish_late(&self) {
+        *self.late.lock().unwrap() = false;
+        let pending = std::mem::take(&mut *self.pending.lock().unwrap());
+        for (scene, surface, size) in pending {
+            surface.commit();
+            self.presented.lock().unwrap().insert(scene, size);
+            self.send(scene, StageEvent::Committed);
+        }
+        *self.finished.lock().unwrap() += 1;
+    }
 }
 
 struct TestStage {
@@ -63,6 +94,22 @@ struct TestStage {
     surfaces: HashMap<SceneId, Vec<WlSurface>>,
     wake: UnixStream,
     next: u64,
+}
+
+/// A redraw that missed its update: done once the test says so.
+struct LateTicket {
+    shared: Shared,
+    at: u64,
+}
+
+impl Ticket for LateTicket {
+    fn wait(&mut self, _: Duration) -> Committed {
+        Committed::TimedOut
+    }
+
+    fn poll(&mut self) -> Option<Committed> {
+        (*self.shared.finished.lock().unwrap() > self.at).then_some(Committed::Synced)
+    }
 }
 
 struct Done;
@@ -108,27 +155,40 @@ impl Stage for TestStage {
     ) -> Box<dyn Ticket> {
         self.set(id, values);
         self.shared.log.lock().unwrap().resized.push((id, size));
+        if *self.shared.late.lock().unwrap() {
+            if let Some(surface) = self.surfaces.get(&id).and_then(|s| s.get(sheet)) {
+                self.shared.pending.lock().unwrap().push((id, surface.clone(), size));
+            }
+            let at = *self.shared.finished.lock().unwrap();
+            return Box::new(LateTicket {
+                shared: self.shared.clone(),
+                at,
+            });
+        }
         if let Some(f) = before_commit {
             f();
         }
         if let Some(surface) = self.surfaces.get(&id).and_then(|s| s.get(sheet)) {
             surface.commit();
         }
+        self.shared.presented.lock().unwrap().insert(id, size);
         Box::new(Done)
     }
 
     fn pointer(&mut self, _: SceneId, _: usize, _: Pointer) {}
     fn key(&mut self, _: SceneId, _: u32, _: Mods, _: u32, _: bool) {}
     fn keyboard_focus(&mut self, _: SceneId, _: usize, _: bool) {}
-    fn emit(&mut self, _: SceneId, _: &str, _: Option<f32>) {}
+    fn emit(&mut self, id: SceneId, event: &str, _: Option<f32>) {
+        self.shared.log.lock().unwrap().emitted.push((id, event.to_owned()));
+    }
 
     fn stop(&mut self, id: SceneId) {
         self.surfaces.remove(&id);
         self.shared.log.lock().unwrap().stopped.push(id);
     }
 
-    fn presented(&self, _: SceneId, _: usize) -> bool {
-        true
+    fn presented(&self, id: SceneId, _: usize) -> Option<(u32, u32)> {
+        self.shared.presented.lock().unwrap().get(&id).copied()
     }
 
     fn drain(&mut self) -> Vec<(SceneId, StageEvent)> {
@@ -151,6 +211,13 @@ impl Harness {
 
     /// Like [`Harness::with_stage`], with more options set by `setup`.
     fn with_stage_and(setup: impl FnOnce(&mut metator::Options) + Send + 'static) -> (Harness, Shared) {
+        let (mut h, shared) = Harness::with_stage_bare(setup);
+        desktop(&mut h);
+        (h, shared)
+    }
+
+    /// metator with the test stage, before any output or seat.
+    fn with_stage_bare(setup: impl FnOnce(&mut metator::Options) + Send + 'static) -> (Harness, Shared) {
         let mut h = Harness::new();
         h.handle.create_global::<Fake, WlCompositor, ()>(6, ());
         h.globals += 1;
@@ -170,7 +237,6 @@ impl Harness {
                 }) as Box<dyn Stage>)
             }));
         });
-        desktop(&mut h);
         (h, shared)
     }
 
@@ -255,13 +321,30 @@ fn a_frame_follows_its_window() {
 }
 
 #[test]
-fn windows_that_draw_their_own_get_no_frame() {
+fn windows_that_draw_their_own_get_no_frame_but_the_tiled_border() {
     let (mut h, stage) = Harness::with_stage();
+    h.update(); // bindings
     let w = h.add_window("w1");
     w.decoration_hint(DecorationHint::OnlyClient);
     let log = h.update();
-    assert!(!log.iter().any(|r| matches!(r, Req::DecorationMode(..) | Req::Decoration(..))), "{log:?}");
-    assert!(stage.kinds().is_empty());
+    // They keep their own decorations: never told to drop them.
+    assert!(!log.iter().any(|r| matches!(r, Req::DecorationMode(..))), "{log:?}");
+    // Tiled, the 2 px border goes round them all the same, as the focus
+    // ring every tiled window has.
+    let surface = decoration_surface(&log, "w1");
+    assert_eq!(stage.kinds(), [Kind::Frame]);
+    h.resize("w1", 944, 1020);
+    let log = h.update();
+    assert!(log.contains(&Req::DecorationOffset(s("w1"), -10, -10)), "{log:?}");
+    let scene = stage.scene_on(surface);
+    assert!(stage.log.lock().unwrap().values.contains(&(scene, Value::fact("frame.look", "border"))));
+
+    // Free (stacking): their own title bar, nothing of metator's.
+    h.press(super::KEY_SPACE, super::SUPER);
+    let log = h.update();
+    assert!(log.contains(&Req::DecorationDestroyed(s("w1"))), "{log:?}");
+    assert!(!log.iter().any(|r| matches!(r, Req::DecorationMode(..))));
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 
 #[test]
@@ -398,4 +481,283 @@ fn with_reduced_motion_the_overview_cuts() {
     h.press(0xff09, 64);
     let log = h.update();
     assert!(instant(&log) && log.contains(&Req::Scale(s("w1"), 1.0)));
+}
+
+#[test]
+fn a_new_window_waits_for_its_frames_first_picture() {
+    let (mut h, stage) = Harness::with_stage();
+    h.add_window("w1");
+    let log = h.update();
+    assert!(!log.contains(&Req::Hide(s("w1"))));
+    // The frame's first picture at the window's size misses its update
+    // (a slow renderer): the window is not shown without it.
+    stage.make_late();
+    h.resize("w1", 944, 1020);
+    let log = h.update();
+    let hide = index(&log, &Req::Hide(s("w1")));
+    assert!(hide < index(&log, &Req::UpdateFinish), "hidden in the update that would show it: {log:?}");
+    assert!(!log.iter().any(|r| matches!(r, Req::SyncNextCommit(_))), "nothing was committed in step");
+    // Later updates keep it hidden while the frame is not drawn.
+    let log = h.update();
+    assert!(!log.contains(&Req::Show(s("w1"))), "{log:?}");
+
+    // The frame draws: the window is shown with it.
+    stage.finish_late();
+    h.settle_stage();
+    let log = h.update();
+    assert!(log.contains(&Req::Show(s("w1"))), "{log:?}");
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+#[test]
+fn a_window_with_its_frame_in_time_is_never_hidden() {
+    let (mut h, _) = Harness::with_stage();
+    h.add_window("w1");
+    h.update();
+    h.resize("w1", 944, 1020);
+    let log = h.update();
+    assert!(log.contains(&Req::SyncNextCommit(s("w1"))));
+    assert!(!log.contains(&Req::Hide(s("w1"))), "{log:?}");
+}
+
+#[test]
+fn a_frame_whose_scene_stops_is_started_again() {
+    let (mut h, stage) = Harness::with_stage();
+    h.add_window("w1");
+    let log = h.update();
+    let first = decoration_surface(&log, "w1");
+    h.resize("w1", 944, 1020);
+    h.update();
+    let scene = stage.scene_on(first);
+
+    // Its render fails: a new frame in the next update, drawn in step; the
+    // old decoration keeps its last picture until then and goes with it.
+    stage.send(scene, StageEvent::Lost("render failed".into()));
+    h.settle_stage();
+    let log = h.update();
+    assert!(stage.log.lock().unwrap().stopped.contains(&scene));
+    let second = log
+        .iter()
+        .find_map(|r| match r {
+            Req::Decoration(w, surface) if w == "w1" => Some(*surface),
+            _ => None,
+        })
+        .expect("a new decoration");
+    assert_ne!(second, first);
+    // Its last commit, the one in step (its first came with its start).
+    let commit = log.iter().rposition(|r| *r == Req::SurfaceCommit(second)).unwrap();
+    assert!(index(&log, &Req::SyncNextCommit(s("w1"))) < commit);
+    assert!(index(&log, &Req::SurfaceDestroyed(first)) > commit, "the old one went after: {log:?}");
+    assert_eq!(stage.kinds(), [Kind::Frame, Kind::Frame]);
+
+    // It fails again at once: the next start waits a moment, then comes.
+    let scene = stage.scene_on(second);
+    stage.send(scene, StageEvent::Lost("render failed".into()));
+    h.settle_stage();
+    let log = h.update();
+    assert!(!log.iter().any(|r| matches!(r, Req::Decoration(..))), "not at once: {log:?}");
+    h.settle_stage(); // the pause's wake-up
+    let log = h.update();
+    assert!(log.iter().any(|r| matches!(r, Req::Decoration(w, _) if w == "w1")), "{log:?}");
+    assert_eq!(stage.kinds().len(), 3);
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+/// The overview's shell surfaces as made: (backdrop, overlay).
+fn overview_shells(log: &[Req]) -> Vec<u32> {
+    log.iter()
+        .filter_map(|r| match r {
+            Req::ShellSurface(n, _) => Some(*n),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_overviews_backdrop_is_started_again() {
+    let (mut h, stage) = Harness::with_stage();
+    h.add_window("w1");
+    h.update();
+    h.resize("w1", 944, 1020);
+    h.update();
+    h.press(0xff09, 64); // Super+Tab
+    let log = h.update();
+    let shells = overview_shells(&log);
+    assert_eq!(shells.len(), 2);
+    let backdrop = {
+        let l = stage.log.lock().unwrap();
+        l.started.iter().filter(|(k, _, _)| *k == Kind::Overview).map(|(_, id, _)| *id).next().unwrap()
+    };
+    stage.send(backdrop, StageEvent::Lost("Surface::configure failed".into()));
+    h.settle_stage();
+    let log = h.update();
+    let again = overview_shells(&log);
+    assert_eq!(again.len(), 1, "only the backdrop is made again: {log:?}");
+    assert!(h.fake.log.contains(&Req::ShellDestroyed(shells[0])), "the stopped one went");
+    assert!(log.contains(&Req::PlaceBottom(format!("shell {}", again[0]))), "below the windows: {log:?}");
+    assert!(!h.fake.log.contains(&Req::ShellDestroyed(shells[1])), "the overlay stays");
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+#[test]
+fn the_overview_hides_the_bar_and_leaves_the_notifications() {
+    let (mut h, _) = Harness::with_stage_bare(|_| {});
+    let output = h.add_output(30, (0, 0, 1920, 1080), (0, 40, 1920, 1040));
+    h.add_seat();
+    h.add_layer("bar", &output, Layer::Top);
+    h.add_layer("notifications", &output, Layer::Overlay);
+    h.add_window("w1");
+    h.update();
+    h.resize("w1", 944, 1020);
+    h.update();
+    h.press(0xff09, 64); // Super+Tab
+    let log = h.update();
+    assert!(log.contains(&Req::LayerHide(s("bar"))), "{log:?}");
+    assert!(!log.contains(&Req::LayerHide(s("notifications"))));
+    h.press(0xff09, 64);
+    let log = h.update();
+    assert!(log.contains(&Req::LayerShow(s("bar"))), "{log:?}");
+
+    // Over a fullscreen window the bar stays hidden when the overview goes.
+    h.window("w1").fullscreen_requested(None);
+    let log = h.update();
+    assert!(log.contains(&Req::LayerHide(s("bar"))));
+    h.press(0xff09, 64);
+    h.update();
+    h.press(0xff09, 64);
+    let log = h.update();
+    assert!(!log.contains(&Req::LayerShow(s("bar"))), "restored as it was: hidden: {log:?}");
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+#[test]
+fn a_tiled_window_of_another_size_than_its_slot() {
+    let (mut h, stage) = Harness::with_stage();
+    h.add_window("w1");
+    let log = h.update();
+    let slot = super::position(&log, "w1").unwrap();
+    let proposed = propose(&log, "w1").unwrap();
+    // Smaller (a dialog that keeps its size): centred, the frame round it.
+    h.resize("w1", 322, 226);
+    let log = h.update();
+    let at = (slot.0 + (proposed.0 - 322) / 2, slot.1 + (proposed.1 - 226) / 2);
+    assert_eq!(super::position(&log, "w1"), Some(at), "{log:?}");
+    let scene = stage.scene_on(decoration_surface(&h.fake.log, "w1"));
+    assert_eq!(stage.log.lock().unwrap().resized.last(), Some(&(scene, (322 + 20, 226 + 20))));
+    assert_eq!(propose(&log, "w1"), None, "still proposed its slot");
+
+    // Larger: at the slot's corner, clipped to it, the frame round what shows.
+    h.resize("w1", proposed.0 + 200, proposed.1);
+    let log = h.update();
+    assert_eq!(super::position(&log, "w1"), Some(slot));
+    assert!(log.contains(&Req::Clip(s("w1"), proposed.0, proposed.1, [10.0; 4])), "{log:?}");
+    assert_eq!(
+        stage.log.lock().unwrap().resized.last(),
+        Some(&(scene, ((proposed.0 + 20) as u32, (proposed.1 + 20) as u32)))
+    );
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+/// The last value a scene got for a name.
+fn last_value(stage: &Shared, name: &str) -> Option<Value> {
+    stage.log.lock().unwrap().values.iter().rev().find(|(_, v)| v.name() == name).map(|(_, v)| v.clone())
+}
+
+#[test]
+fn the_switcher_shows_each_windows_icon() {
+    use std::io::Write;
+    use std::os::fd::AsFd;
+    let (mut h, stage) = Harness::with_stage();
+    // w1 gives pictures of its own (2 x 2 px, opaque red), w2 an icon name,
+    // w3 nothing it could be known by: its letter.
+    let w1 = h.add_window("w1");
+    let path = std::env::temp_dir().join(format!("metator-icon-{}", std::process::id()));
+    let mut file = std::fs::File::create(&path).unwrap();
+    file.write_all(&[0, 0, 0xff, 0xff].repeat(4)).unwrap();
+    let file = std::fs::File::open(&path).unwrap();
+    w1.icon(None);
+    w1.icon_image(file.as_fd(), 2, 1);
+    // An icon it names is shown if it can be found (here a file, as
+    // names are looked for in the icon themes of the machine).
+    let named = std::env::temp_dir().join(format!("metator-named-{}.svg", std::process::id()));
+    std::fs::write(&named, "<svg/>").unwrap();
+    h.add_window("w2").icon(Some(named.display().to_string()));
+    let w3 = h.add_window("w3");
+    w3.app_id(Some("org.example.zzzunknown".into()));
+    w3.icon(Some("org.example.zzzunknown".into()));
+    h.update();
+    for w in ["w1", "w2", "w3"] {
+        h.resize(w, 600, 500);
+    }
+    h.update();
+    h.press(0xff09, 8); // Alt+Tab
+    h.update();
+    let _ = std::fs::remove_file(&path);
+    let row_of = |name: &str| {
+        (0..3).find(|i| last_value(&stage, &format!("sw.{i}.title")) == Some(Value::text(format!("sw.{i}.title"), name)))
+    };
+    let icon_of = |name: &str| match row_of(name).and_then(|i| last_value(&stage, &format!("sw.{i}.icon"))) {
+        Some(Value::Text(_, t)) => t,
+        other => panic!("{name}: {other:?}"),
+    };
+    assert_eq!(icon_of("w2 - foot"), named.display().to_string());
+    assert_eq!(icon_of("w3 - foot"), "", "a name nothing has: the letter");
+    let _ = std::fs::remove_file(&named);
+    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
+        eprintln!("no XDG_RUNTIME_DIR: the pictures of an icon are not written");
+        return;
+    }
+    let picture = icon_of("w1 - foot");
+    assert!(picture.starts_with('/') && picture.contains("metator-icons/w1.png?"), "{picture}");
+    let file = picture.split('?').next().unwrap().to_owned();
+    assert_eq!(&std::fs::read(&file).unwrap()[1..4], b"PNG", "written as a PNG");
+    let letters: Vec<Value> = (0..3).filter_map(|i| last_value(&stage, &format!("sw.{i}.letter"))).collect();
+    assert!(letters.iter().any(|v| *v == Value::Text(v.name().to_owned(), "Z".into())), "{letters:?}");
+    // Closed: its picture's file goes.
+    h.close("w1");
+    h.update();
+    assert!(!std::path::Path::new(&file).exists());
+}
+
+#[test]
+fn a_bell_flashes_the_frame_and_asks_for_attention() {
+    let (mut h, stage) = Harness::with_stage();
+    h.add_window("w1");
+    h.add_window("w2");
+    let log = h.update();
+    let surface = decoration_surface(&log, "w1");
+    h.resize("w1", 600, 500);
+    h.resize("w2", 600, 500);
+    h.update();
+    let scene = stage.scene_on(surface);
+    // w1 rings while w2 has focus.
+    h.between_updates();
+    let w1 = h.window("w1");
+    h.manager().bell(Some(&w1));
+    let log = h.update();
+    assert!(stage.log.lock().unwrap().emitted.contains(&(scene, "bell".into())), "the frame flashes");
+    assert!(
+        stage.log.lock().unwrap().values.contains(&(scene, Value::fact("frame.urgent", true))),
+        "and stays marked until it has focus: {log:?}"
+    );
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+#[test]
+fn a_modal_dialog_takes_the_focus_its_parent_is_given() {
+    let (mut h, _) = Harness::with_stage();
+    h.add_window("w1");
+    h.update();
+    let d = h.add_window("d");
+    let w1 = h.window("w1");
+    d.parent(Some(&w1));
+    d.modal(1);
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("d"))), "{log:?}");
+    // The parent clicked: the dialog keeps the focus.
+    h.between_updates();
+    h.seat().window_interaction(&w1);
+    let log = h.update();
+    assert!(!log.contains(&Req::Focus(s("w1"))), "{log:?}");
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }

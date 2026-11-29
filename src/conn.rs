@@ -49,7 +49,7 @@ use victi_config::{Action, ConfigEvent, MetatorConfig};
 use wayland_client::globals::{BindError, GlobalError, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry;
 use wayland_client::backend::WaylandError;
-use wayland_client::{Connection, DispatchError, QueueHandle};
+use wayland_client::{Connection, DispatchError, Proxy, QueueHandle};
 
 use crate::bindings::{KeyBindings, actions};
 use crate::chrome::{Chrome, ChromeOptions};
@@ -439,6 +439,10 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
             Event::Finished => {
                 tracing::info!("the compositor has finished with this window manager");
                 wm.exit = Some(Exit::Finished);
+            }
+            Event::Bell { window } => {
+                let id = window.as_ref().and_then(|w| wm.mirror.window_id(&w.id()));
+                wm.bell(id);
             }
             Event::SessionLocked => tracing::info!("session locked"),
             Event::SessionUnlocked => tracing::info!("session unlocked"),

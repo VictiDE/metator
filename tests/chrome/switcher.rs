@@ -132,7 +132,7 @@ fn the_menu_offers_what_applies() {
 #[test]
 fn cards_place_and_hit_test() {
     let card = Card::menu(11.0);
-    assert_eq!(card.row, 15 + 16);
+    assert_eq!(card.row, 32);
     let size = card.size(4);
     assert_eq!(size, Size::new(card.width, 2 * card.pad + 4 * card.row));
     assert_eq!(card.row_at(4, 10.0, f64::from(card.pad) + 1.0), Some(0));
@@ -151,23 +151,33 @@ fn cards_place_and_hit_test() {
     assert_eq!(menu::first_shown(3, 5, 2), 0);
 }
 
-/// A row's thumbnail goes into the square the scene keeps for the row's
-/// icon, with the window's proportions, centred.
+/// A row's thumbnail goes into the box the scene keeps for it, as large as
+/// fits with the window's proportions (a recognisable miniature), centred,
+/// never larger than the window.
 #[test]
-fn thumbnails_fit_the_icon_square() {
+fn thumbnails_fit_their_box() {
     use metator::chrome::menu::Card;
-    use metator::chrome::switcher::thumbnail;
+    use metator::chrome::sizes::SwitcherSizes;
+    use metator::chrome::switcher::{fit, thumb_box};
     use metator::geom::{IRect, Size};
-    let card = Card::switcher(11.0);
-    let rect = IRect::new(100, 200, card.width, card.size(3).h);
-    let side = card.row - 20;
-    let wide = thumbnail(&card, rect, 1, Size::new(1600, 900));
-    assert_eq!(wide.w, side);
-    assert!(wide.h < side && wide.h > 0);
-    assert_eq!(wide.x, 100 + card.pad + 8);
-    let square_y = 200 + card.pad + card.row + (card.row - side) / 2;
-    assert_eq!(wide.y, square_y + (side - wide.h) / 2);
-    let tall = thumbnail(&card, rect, 0, Size::new(300, 900));
-    assert_eq!(tall.h, side);
-    assert!(tall.w < side);
+    let sizes = SwitcherSizes::default();
+    let card = Card::switcher_with(&sizes, 11.0);
+    let b = thumb_box(&sizes, 11.0, &card, 1);
+    assert_eq!((b.w, b.h), (96, 60));
+    assert_eq!(b.x, card.pad + 8);
+    assert_eq!(b.y, card.pad + card.row + (card.row - 60) / 2);
+    // A wide window fills the width, a tall one the height.
+    let wide = fit(b, Size::new(1600, 900));
+    assert_eq!(wide.w, 96);
+    assert_eq!(wide.h, 54);
+    assert_eq!(wide.y, b.y + 3);
+    let tall = fit(b, Size::new(912, 1076));
+    assert_eq!(tall.h, 60);
+    assert_eq!(tall.w, 51);
+    assert_eq!(tall.x, b.x + (96 - 51) / 2);
+    // A small window keeps its size.
+    assert_eq!(fit(b, Size::new(40, 20)), IRect::new(b.x + 28, b.y + 20, 40, 20));
+    // Larger text, larger thumbnails.
+    let big = thumb_box(&sizes, 22.0, &Card::switcher_with(&sizes, 22.0), 0);
+    assert_eq!((big.w, big.h), (192, 120));
 }

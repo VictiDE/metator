@@ -29,6 +29,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+# A window's own icon (limen_window_v1.icon_image) is written as a PNG for
+# the scenes to read (scaena loads images from files); the same version
+# scaena uses.
+png = "0.18"
 
 [dev-dependencies]
 limen-protocols = { path = "../limen-protocols", features = ["client", "server"] }

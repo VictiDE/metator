@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 mod frames;
+mod polish;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const LAVAPIPE_ICD: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";
@@ -104,6 +105,8 @@ struct Setup<'a> {
     scenes: Option<&'a Path>,
     /// More files for the configuration directory (`victi.toml`).
     files: &'a [(&'a str, &'a str)],
+    /// More environment for metator.
+    env: &'a [(&'a str, &'a str)],
 }
 
 impl Session {
@@ -115,6 +118,7 @@ impl Session {
                 config: CONFIG,
                 scenes: None,
                 files: &[],
+                env: &[],
             },
         )
     }
@@ -176,6 +180,7 @@ impl Session {
             .env("LIMEN_WM_DISPLAY", format!("{SOCKET}-wm"))
             .env("METATOR_LOG", std::env::var("E2E_METATOR_LOG").unwrap_or_else(|_| "debug".into()))
             .env("PLEAMAR_NO_PORTAL", "1")
+            .envs(setup.env.iter().copied())
             .arg("--config-dir")
             .arg(session.runtime.join("config"))
             .stdout(stdout)
@@ -482,6 +487,7 @@ fn a_spawned_program_is_an_ordinary_client() {
             config: CONFIG,
             scenes: None,
             files: &[],
+            env: &[],
         },
     );
     let env = s.runtime.join("spawned.env");

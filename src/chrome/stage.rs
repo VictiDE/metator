@@ -26,6 +26,17 @@ pub enum Kind {
 }
 
 impl Kind {
+    /// Its short name (as `METATOR_TEST_BREAK` names it).
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Frame => "frame",
+            Kind::Menu => "menu",
+            Kind::Switcher => "switcher",
+            Kind::Overview => "overview",
+            Kind::Hint => "hint",
+        }
+    }
+
     /// The scene's path relative to the scene root (victi-shell).
     pub fn path(self) -> &'static str {
         match self {
@@ -109,6 +120,9 @@ pub enum StageEvent {
     /// The cursor the scene wants over a sheet (a CSS / xcursor name and the
     /// `wp_cursor_shape_device_v1` shape).
     Cursor(&'static str, u32),
+    /// A redraw at a new size reached the compositor (also when nobody
+    /// waits for it any more).
+    Committed,
     /// The scene stopped (its render failed, or the connection is gone).
     Lost(String),
 }
@@ -178,12 +192,22 @@ pub trait Stage {
     /// once this returns).
     fn stop(&mut self, id: SceneId);
 
-    /// Whether a sheet has shown a frame yet.
-    fn presented(&self, id: SceneId, sheet: usize) -> bool;
+    /// The size (logical pixels) of the last picture of a sheet handed to
+    /// the compositor, if one was.
+    fn presented(&self, id: SceneId, sheet: usize) -> Option<(u32, u32)>;
 
     /// What the scenes asked for since the last call.
     fn drain(&mut self) -> Vec<(SceneId, StageEvent)>;
 
     /// Readable while [`Stage::drain`] has something.
     fn fd(&self) -> Option<BorrowedFd<'_>>;
+
+    /// One of a scene's own `let`s that is a number, as the scene starts
+    /// (its facts' first values): a size metator needs before it starts the
+    /// scene (`sizes.rs`). `None` if the scene has no such `let` (or cannot
+    /// be read).
+    fn let_value(&mut self, kind: Kind, name: &str) -> Option<f64> {
+        let _ = (kind, name);
+        None
+    }
 }

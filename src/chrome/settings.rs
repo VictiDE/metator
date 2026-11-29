@@ -124,6 +124,12 @@ impl ChromeSettings {
         if hint == Hint::OnlyClient {
             return false;
         }
+        self.forced(info)
+            .unwrap_or(matches!(hint, Hint::PrefersServer | Hint::NoPreference))
+    }
+
+    /// What the last matching rule says about a frame, if one does.
+    pub fn forced(&self, info: &WindowInfo) -> Option<bool> {
         let mut forced = None;
         for rule in &self.rules {
             let app = rule
@@ -138,7 +144,15 @@ impl ChromeSettings {
                 forced = rule.frame;
             }
         }
-        forced.unwrap_or(matches!(hint, Hint::PrefersServer | Hint::NoPreference))
+        forced
+    }
+
+    /// Whether a tiled window that draws its own decorations gets the
+    /// tiled border round them all the same, as its focus ring: with
+    /// `tiled = "border"` or `"title"` (it has a title bar of its own), not
+    /// with `"none"`, nor when a rule says `frame = false`.
+    pub fn wants_ring(&self, info: &WindowInfo) -> bool {
+        self.enabled && self.tiled != TiledLook::None && self.forced(info) != Some(false)
     }
 }
 

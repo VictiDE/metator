@@ -168,6 +168,9 @@ pub fn events(old: Option<&State>, new: &State) -> Vec<Value> {
     if old.is_none_or(|o| o.mode != new.mode || o.layout != new.layout) {
         out.push(json!({ "event": "mode", "mode": new.mode, "layout": new.layout }));
     }
+    if old.is_none_or(|o| o.attention != new.attention) {
+        out.push(json!({ "event": "attention", "attention": new.attention }));
+    }
     out
 }
 
@@ -242,6 +245,14 @@ impl Server {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// A bell rang, for a window (its identifier) or for none: every
+    /// subscriber hears it at once.
+    pub fn bell(&self, window: Option<String>) {
+        let line = json!({ "event": "bell", "window": window }).to_string();
+        let mut inner = self.shared.inner.lock().expect("ipc state lock");
+        inner.subscribers.retain(|tx| tx.send(line.clone()).is_ok());
     }
 
     /// The state after an update: kept for `state`, and what changed goes
@@ -417,7 +428,7 @@ mod tests {
     fn events_name_what_changed() {
         let mut model = Model::new(Mode::Tiling, crate::layout::LayoutParams::default());
         let before = crate::state_out::snapshot(&model);
-        assert_eq!(events(None, &before).len(), 3, "everything is new to a new subscriber");
+        assert_eq!(events(None, &before).len(), 4, "everything is new to a new subscriber");
         assert!(events(Some(&before), &before).is_empty());
         model.apply(crate::model::Input::Command(Command::ToggleMode));
         let after = crate::state_out::snapshot(&model);
@@ -425,6 +436,42 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["event"], "mode");
         assert_eq!(events[0]["mode"], "stacking");
+    }
+
+    #[test]
+    fn a_window_that_asks_for_attention_is_listed_until_it_has_focus() {
+        use crate::model::{Input, WindowId};
+        let mut model = Model::new(Mode::Tiling, crate::layout::LayoutParams::default());
+        model.apply(Input::OutputAdded {
+            id: crate::model::OutputId(1),
+            key: "DP-1".into(),
+            area: crate::geom::IRect::new(0, 0, 1920, 1080),
+        });
+        for id in [1, 2] {
+            model.apply(Input::WindowOpened {
+                id: WindowId(id),
+                info: crate::model::WindowInfo {
+                    identifier: Some(format!("w{id}")),
+                    ..Default::default()
+                },
+            });
+        }
+        let before = crate::state_out::snapshot(&model);
+        assert!(before.attention.is_empty());
+        // Window 1 rings the bell while 2 has focus.
+        model.apply(Input::Bell { id: WindowId(1) });
+        let after = crate::state_out::snapshot(&model);
+        assert_eq!(after.attention.len(), 1);
+        assert_eq!(after.attention[0].window.as_deref(), Some("w1"));
+        assert_eq!(after.attention[0].workspace, Some(1));
+        let changed = events(Some(&before), &after);
+        assert!(changed.iter().any(|e| e["event"] == "attention" && e["attention"][0]["window"] == "w1"));
+        assert!(after.outputs[0].workspaces[0].urgent);
+        // The focused window's bell asks nothing; focusing 1 clears it.
+        model.apply(Input::Bell { id: WindowId(2) });
+        assert_eq!(crate::state_out::snapshot(&model).attention.len(), 1);
+        model.apply(Input::WindowClicked { id: WindowId(1) });
+        assert!(crate::state_out::snapshot(&model).attention.is_empty());
     }
 
     #[test]

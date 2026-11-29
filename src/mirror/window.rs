@@ -90,6 +90,12 @@ pub struct MirrorWindow {
     pub modal: bool,
     /// The icon the window named for itself (`icon`), if any.
     pub icon: Option<String>,
+    /// The pictures of its own icon (`icon_image`), straight RGBA.
+    pub icon_images: Vec<crate::chrome::icons::IconImage>,
+    /// Counts the icons the window set, so a new one is noticed.
+    pub icon_serial: u64,
+    /// Asks for attention (`urgent`), as limen says.
+    pub urgent: bool,
     pub sent: Sent,
 }
 
@@ -110,6 +116,9 @@ impl MirrorWindow {
             sent_tag: None,
             modal: false,
             icon: None,
+            icon_images: Vec::new(),
+            icon_serial: 0,
+            urgent: false,
             sent: Sent::default(),
         }
     }
@@ -198,6 +207,7 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
                 wm.pending.push(Pending::Input(Input::Activation { id }));
             }
             Event::Urgent { urgent } => {
+                window.urgent = urgent != 0;
                 wm.pending.push(Pending::Input(Input::Urgent { id, urgent: urgent != 0 }));
             }
             Event::CurrentNode {
@@ -241,7 +251,28 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
                 window.tag = Some(tag);
             }
             Event::Modal { modal } => window.modal = modal != 0,
-            Event::Icon { name } => window.icon = name,
+            // A new icon: its name, then its pictures, before one update.
+            Event::Icon { name } => {
+                window.icon = name;
+                window.icon_images.clear();
+                window.icon_serial += 1;
+            }
+            Event::IconImage { fd, size, scale } => {
+                use std::os::unix::fs::FileExt;
+                let file = std::fs::File::from(fd);
+                let mut bytes = vec![0u8; (size as usize).saturating_mul(size as usize).saturating_mul(4).min(64 << 20)];
+                match file
+                    .read_exact_at(&mut bytes, 0)
+                    .ok()
+                    .and_then(|()| crate::chrome::icons::from_argb8888(size, &bytes))
+                {
+                    Some(rgba) => {
+                        window.icon_images.push(crate::chrome::icons::IconImage { size, scale, rgba });
+                        window.icon_serial += 1;
+                    }
+                    None => tracing::debug!("window {}: an icon image of {size} px could not be read", id.0),
+                }
+            }
             other => tracing::debug!("window {}: ignored {other:?}", id.0),
         }
     }

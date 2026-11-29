@@ -2,6 +2,7 @@
 //! card: what they list and where each row is, as plain data. metator hit
 //! tests them itself; the scenes only draw what these say.
 
+use super::sizes::{self, CardSizes, SwitcherSizes};
 use crate::geom::{IRect, Point, Size};
 
 /// One entry of the window menu.
@@ -64,23 +65,36 @@ pub struct Card {
 }
 
 impl Card {
-    /// The window menu's card for the user's font size in points.
+    /// The window menu's card for the user's font size in points, with
+    /// the sizes metator knows when the scene does not say.
     pub fn menu(font_size: f64) -> Card {
-        let text = (font_size * 1.3333).ceil() as i32;
+        Card::menu_with(&CardSizes::default(), font_size)
+    }
+
+    /// The window menu's card with the menu scene's sizes (at 11 pt),
+    /// grown with the font.
+    pub fn menu_with(s: &CardSizes, font_size: f64) -> Card {
+        let ui = sizes::ui(font_size);
         Card {
-            width: (text * 15).max(200),
-            row: text + 16,
-            pad: 6,
+            width: (s.width * ui).round() as i32,
+            row: (s.row * ui).round() as i32,
+            pad: (s.pad * ui).round() as i32,
         }
     }
 
-    /// The switcher's card: two lines a row (title, app id).
+    /// The switcher's card: a row has a live thumbnail, the app's icon and
+    /// two lines (title, app id).
     pub fn switcher(font_size: f64) -> Card {
-        let text = (font_size * 1.3333).ceil() as i32;
+        Card::switcher_with(&SwitcherSizes::default(), font_size)
+    }
+
+    /// The switcher's card with the switcher scene's sizes.
+    pub fn switcher_with(s: &SwitcherSizes, font_size: f64) -> Card {
+        let ui = sizes::ui(font_size);
         Card {
-            width: (text * 30).max(360),
-            row: text * 2 + 22,
-            pad: 8,
+            width: (s.width * ui).round() as i32,
+            row: (s.row * ui).round() as i32,
+            pad: (s.pad * ui).round() as i32,
         }
     }
 

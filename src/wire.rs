@@ -65,6 +65,9 @@ pub struct Wire {
     /// Inputs that follow the one just given to the model (where a window
     /// that was there before metator goes: [`Input::Restore`]).
     pub(crate) after: Vec<Input>,
+    /// Bells rung since the last update, by window identifier (`None`: for
+    /// no window), for the shell's socket.
+    bells: Vec<Option<String>>,
     inbox: Inbox,
     ipc: Option<ipc::Server>,
 }
@@ -103,6 +106,7 @@ impl Wire {
             hidden_layers: BTreeSet::new(),
             direct: BTreeSet::new(),
             after: Vec::new(),
+            bells: Vec::new(),
             inbox,
             ipc,
         })
@@ -464,11 +468,33 @@ impl Wm {
         }
     }
 
-    /// After `update_finish`: the shell learns the new state.
+    /// After `update_finish`: the shell learns the new state, and the
+    /// bells rung.
     pub(crate) fn publish_state(&mut self) {
+        let bells = std::mem::take(&mut self.wire.bells);
         if let Some(server) = &self.wire.ipc {
             server.publish(state_out::snapshot(&self.model));
+            for window in bells {
+                server.bell(window);
+            }
         }
+    }
+
+    /// A client rang the bell (`limen_window_manager_v1.bell`), for a window
+    /// or for none: the window's frame flashes, a window without focus asks
+    /// for attention, and the shell hears it (a `bell` event).
+    pub(crate) fn bell(&mut self, id: Option<WindowId>) {
+        let name = id
+            .and_then(|id| self.mirror.windows.get(&id))
+            .and_then(|w| w.identifier.clone());
+        tracing::debug!("bell for {}", name.as_deref().unwrap_or("no window"));
+        self.wire.bells.push(name);
+        if let Some(id) = id {
+            self.pending.push(Pending::Input(Input::Bell { id }));
+            self.chrome_bell(id);
+        }
+        // limen starts an update for a ring; asked for all the same.
+        self.manager.update_dirty();
     }
 
     /// The inbox has messages: queue actions and policy changes for the

@@ -133,6 +133,9 @@ pub enum Input {
     Activation { id: WindowId },
     /// A window asks for attention, or no longer does.
     Urgent { id: WindowId, urgent: bool },
+    /// A window rang the bell (`xdg_system_bell_v1`): one that does not
+    /// have focus asks for attention until it gets it.
+    Bell { id: WindowId },
     Command(Command),
     /// New layout parameters from the configuration.
     Params(LayoutParams),
@@ -406,6 +409,12 @@ impl Model {
                 let focused = self.focus == Some(id);
                 if let Some(window) = self.windows.get_mut(&id) {
                     window.urgent = urgent && !focused;
+                }
+            }
+            Input::Bell { id } => {
+                let focused = self.focus == Some(id);
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.urgent |= !focused;
                 }
             }
             Input::Command(command) => self.command(command),

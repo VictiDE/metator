@@ -35,6 +35,30 @@ pub struct ScaenaStage {
     running: HashMap<SceneId, Running>,
     by_instance: HashMap<InstanceId, SceneId>,
     next: u64,
+    /// Kinds whose next instance is broken on purpose (`METATOR_TEST_BREAK`).
+    to_break: Vec<Kind>,
+}
+
+/// `METATOR_TEST_BREAK=overview,frame,...`: for tests of `chrome/revive.rs`
+/// only. The first instance of each kind named is broken right after it
+/// starts: it is asked for a size no card draws (40000 × 1), its render
+/// fails as it would by itself (scaena reports `Event::Failed`), and
+/// metator has to start that part again. Each kind is broken once.
+pub const TEST_BREAK_VAR: &str = "METATOR_TEST_BREAK";
+
+fn kinds_to_break() -> Vec<Kind> {
+    let Ok(list) = std::env::var(TEST_BREAK_VAR) else {
+        return Vec::new();
+    };
+    let all = [Kind::Frame, Kind::Menu, Kind::Switcher, Kind::Overview, Kind::Hint];
+    let kinds: Vec<Kind> = list
+        .split(',')
+        .filter_map(|n| all.iter().copied().find(|k| k.name() == n.trim()))
+        .collect();
+    if !kinds.is_empty() {
+        tracing::warn!("{TEST_BREAK_VAR}: the first scene of each of {list} is broken on purpose");
+    }
+    kinds
 }
 
 impl ScaenaStage {
@@ -56,6 +80,7 @@ impl ScaenaStage {
             running: HashMap::new(),
             by_instance: HashMap::new(),
             next: 0,
+            to_break: kinds_to_break(),
         })
     }
 
@@ -133,6 +158,13 @@ impl Stage for ScaenaStage {
                 ..embed::View::default()
             };
             sheets.push(instance.attach(&self.host, &v.surface, view).map_err(|e| e.to_string())?);
+        }
+        if let Some(i) = self.to_break.iter().position(|k| *k == kind)
+            && let Some(sheet) = sheets.first()
+        {
+            self.to_break.remove(i);
+            tracing::warn!("{TEST_BREAK_VAR}: breaking this {} scene", kind.name());
+            let _ = instance.change().size(sheet, (40000, 1), 1.0).send();
         }
         self.next += 1;
         let id = SceneId(self.next);
@@ -225,11 +257,12 @@ impl Stage for ScaenaStage {
         }
     }
 
-    fn presented(&self, id: SceneId, sheet: usize) -> bool {
+    fn presented(&self, id: SceneId, sheet: usize) -> Option<(u32, u32)> {
         self.running
             .get(&id)
             .and_then(|r| r.sheets.get(sheet))
-            .is_some_and(|s| s.presented().is_some())
+            .and_then(|s| s.presented())
+            .map(|(logical, _)| logical)
     }
 
     fn drain(&mut self) -> Vec<(SceneId, StageEvent)> {
@@ -249,6 +282,7 @@ impl Stage for ScaenaStage {
                 Event::Emitted { name, value, .. } => StageEvent::Emitted(name, value),
                 Event::Cursor { cursor, .. } => StageEvent::Cursor(cursor.name(), cursor.shape()),
                 Event::ConnectionLost { error } | Event::Failed { error } => StageEvent::Lost(error),
+                Event::Committed { .. } => StageEvent::Committed,
                 _ => continue,
             };
             out.push((id, e));
@@ -258,5 +292,15 @@ impl Stage for ScaenaStage {
 
     fn fd(&self) -> Option<BorrowedFd<'_>> {
         Some(self.events.as_fd())
+    }
+
+    fn let_value(&mut self, kind: Kind, name: &str) -> Option<f64> {
+        match self.scene(kind) {
+            Ok(scene) => scene.let_value(name).map(f64::from),
+            Err(e) => {
+                tracing::debug!("scaena: {e}");
+                None
+            }
+        }
     }
 }

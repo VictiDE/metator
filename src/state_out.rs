@@ -21,6 +21,21 @@ pub struct State {
     pub layout: &'static str,
     pub outputs: Vec<OutputState>,
     pub focus: Option<FocusState>,
+    /// The windows that ask for attention (urgent, or rang the bell while
+    /// another had focus), until they get focus.
+    pub attention: Vec<WindowState>,
+}
+
+/// A window, as the shell names it.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WindowState {
+    /// The compositor's identifier of the window.
+    pub window: Option<String>,
+    pub app_id: Option<String>,
+    pub title: Option<String>,
+    pub output: Option<String>,
+    /// The workspace's index on its output, from 1.
+    pub workspace: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -113,6 +128,20 @@ pub fn snapshot(model: &Model) -> State {
             fullscreen: window.fullscreen,
         }
     });
+    let attention = model
+        .windows()
+        .filter(|w| w.urgent)
+        .map(|window| {
+            let output = model.output_of(window.workspace);
+            WindowState {
+                window: window.info.identifier.clone(),
+                app_id: window.info.app_id.clone(),
+                title: window.info.title.clone(),
+                output: output.map(|o| o.key.clone()),
+                workspace: output.and_then(|o| o.workspaces.iter().position(|w| w.id == window.workspace).map(|i| i + 1)),
+            }
+        })
+        .collect();
     State {
         version: VERSION,
         mode: match model.mode() {
@@ -122,6 +151,7 @@ pub fn snapshot(model: &Model) -> State {
         layout: "columns",
         outputs,
         focus,
+        attention,
     }
 }
 
