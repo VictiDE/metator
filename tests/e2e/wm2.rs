@@ -1,9 +1,7 @@
 //! The second round of window management under the real headless limen,
-//! with the real scenes (`VICTI_SCENES`; for the tabbed column and the
-//! overview's filter, a copy with the scenes this repository proposes in
-//! `scenes-proposed/` laid over victi-shell's): every layout with 1, 3 and
-//! 6 windows, dragging in a list layout, and what came after. Pictures go
-//! to the test's output folder (`target/tmp/e2e/<test>/`).
+//! with the real scenes (`VICTI_SCENES`, a victi-shell checkout): every
+//! layout with 1, 3 and 6 windows, dragging in a list layout, and what came
+//! after. Pictures go to the test's output folder (`target/tmp/e2e/<test>/`).
 
 use serde_json::Value;
 
@@ -161,11 +159,6 @@ fn every_layout_with_one_three_and_six_windows() {
     }
 }
 
-/// Whether the scenes have what `scenes-proposed/` adds (the frame's tabs).
-fn proposed(scenes: &std::path::Path) -> bool {
-    std::fs::read_to_string(scenes.join("wm/frame/frame.scn")).is_ok_and(|s| s.contains("frame.tabs"))
-}
-
 #[test]
 fn a_tabbed_column_under_limen() {
     let Some((bin, scenes)) = setup() else {
@@ -203,18 +196,13 @@ fn a_tabbed_column_under_limen() {
     assert!(bh > 600 && bw > 600, "the whole column: {:?}", rect(&st, "c"));
     s.picture("tabbed-column");
 
-    // With the proposed frame scene the tabs are buttons: a press on the
-    // first shows b.
-    if proposed(&scenes) {
-        let at = (bx as f64 + bw as f64 * 0.3, by as f64 - 16.0);
-        s.click(at, BTN_LEFT);
-        let st = s.wait_for("b shown", |st| visible(st, "b") && !visible(st, "c"));
-        assert!(super::frames::focused(&st, "b"));
-        assert_eq!(rect(&st, "b"), [bx, by, bw, bh]);
-        s.picture("tabbed-column-first");
-    } else {
-        eprintln!("the scenes have no tabs (not the proposed frame scene): the click is not tried");
-    }
+    // The tabs are buttons: a press on the first shows b.
+    let at = (bx as f64 + bw as f64 * 0.3, by as f64 - 16.0);
+    s.click(at, BTN_LEFT);
+    let st = s.wait_for("b shown", |st| visible(st, "b") && !visible(st, "c"));
+    assert!(super::frames::focused(&st, "b"));
+    assert_eq!(rect(&st, "b"), [bx, by, bw, bh]);
+    s.picture("tabbed-column-first");
     // Focus moves between the tabs with up and down as well.
     act(&mut s, &mut ipc, "focus-down", |st| st["focus"]["app_id"] == "c");
     s.wait_for("c shown again", |st| visible(st, "c") && !visible(st, "b"));
@@ -329,7 +317,8 @@ fn the_overview_drags_filters_and_closes() {
         Setup {
             name: "overview",
             outputs: None,
-            config: "",
+            // A named workspace: its pill shows the name, not "1".
+            config: "[[workspaces]]\nname = \"web\"\n",
             scenes: Some(&scenes),
             files: &[],
             env: &[],
@@ -409,4 +398,103 @@ fn the_overview_drags_filters_and_closes() {
     s.key(super::frames::KEY_ESC, true);
     s.key(super::frames::KEY_ESC, false);
     s.wait_for("the overview left", |st| super::frames::shells(st) == 0);
+}
+
+/// A drag with the left button from one point to another, in `steps`.
+fn drag(s: &mut Session, from: (f64, f64), to: (f64, f64), steps: u32) {
+    s.debug(&format!("pointer {} {}", from.0, from.1));
+    s.settle();
+    s.debug(&format!("button {BTN_LEFT} press"));
+    s.settle();
+    for i in 1..=steps {
+        let t = f64::from(i) / f64::from(steps);
+        s.debug(&format!(
+            "pointer {} {}",
+            from.0 + (to.0 - from.0) * t,
+            from.1 + (to.1 - from.1) * t
+        ));
+        s.settle();
+    }
+}
+
+/// The tabs of a tabbed column, a zone's preview and the overview with its
+/// filter, a workspace's name and the drop target, in the light scheme and in
+/// high contrast: pictures to look at, and the tabs and the preview must be
+/// on screen.
+#[test]
+fn the_wm_scenes_follow_the_appearance() {
+    let Some((bin, scenes)) = setup() else {
+        return;
+    };
+    for (name, victi) in [
+        ("appearance-light", "[appearance]\nscheme = \"light\"\n"),
+        ("appearance-high-contrast", "[appearance]\nhigh_contrast = true\n"),
+        (
+            "appearance-high-contrast-light",
+            "[appearance]\nscheme = \"light\"\nhigh_contrast = true\n",
+        ),
+    ] {
+        let mut s = Session::start_with(
+            &bin,
+            Setup {
+                name,
+                outputs: None,
+                config: "[[workspaces]]\nname = \"web\"\n",
+                scenes: Some(&scenes),
+                files: &[("victi.toml", victi)],
+                env: &[],
+            },
+        );
+        background(&mut s);
+        for (id, colour) in &COLOURS[..3] {
+            s.open_window(id, colour);
+        }
+        let mut ipc = s.ipc();
+        // A tabbed column.
+        act(&mut s, &mut ipc, "consume-into-column-left", |st| {
+            st["outputs"][0]["workspaces"][0]["layout_state"]["count"] == 2
+        });
+        act(&mut s, &mut ipc, "toggle-tabbed-column", |st| {
+            st["outputs"][0]["workspaces"][0]["layout_state"]["tabbed"] == true
+        });
+        s.wait_for("c tabbed", |st| !visible(st, "b") && visible(st, "c"));
+        s.picture("tabbed-column");
+
+        // A free window dragged against the left edge: the zone's preview.
+        act(&mut s, &mut ipc, "toggle-mode", |st| st["mode"] == "stacking");
+        let st = s.settle();
+        let [x, y, w, _] = rect(&st, "c");
+        drag(&mut s, (x as f64 + w as f64 / 3.0, y as f64 - 16.0), (1.0, 360.0), 10);
+        s.wait_for("the hint", |st| super::frames::shells(st) >= 1);
+        s.picture("snap-preview");
+        s.debug(&format!("button {BTN_LEFT} release"));
+        s.settle();
+
+        // The overview: a window over the second workspace's pill, then the
+        // filter.
+        act(&mut s, &mut ipc, "toggle-overview", |_| true);
+        let st = s.wait_for("the overview", |st| {
+            super::frames::shells(st) == 2 && super::frames::shells_shown(st) && rect(st, "a")[2] < 600
+        });
+        let strip = metator::chrome::overview::layout(
+            metator::geom::IRect::new(0, 0, 1280, 720),
+            &[],
+            2,
+            &metator::chrome::overview::Metrics::default(),
+        )
+        .strip;
+        let pill = strip[1];
+        let to = (f64::from(pill.x + pill.w / 2), f64::from(pill.y + pill.h / 2));
+        let [x, y, w, h] = rect(&st, "a");
+        drag(&mut s, ((x + w / 2) as f64, (y + h / 2) as f64), to, 12);
+        s.picture("overview-drop");
+        s.debug(&format!("button {BTN_LEFT} release"));
+        s.wait_for("a gone from the grid", |st| !visible(st, "a"));
+        // ("stub" has a b in it, so "c" is the letter that tells them apart.)
+        const KEY_C: u32 = 46;
+        s.key(KEY_C, true);
+        s.key(KEY_C, false);
+        s.wait_for("only c", |st| !visible(st, "b") && visible(st, "c"));
+        s.picture("overview-filter");
+    }
 }
