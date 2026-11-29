@@ -48,6 +48,8 @@ struct Harness {
     /// Globals created so far; their protocol names are 1, 2, ... in order.
     globals: u32,
     seat: Option<LimenSeatV1>,
+    /// Connector names of the wl_output globals, by their protocol name.
+    connectors: std::collections::HashMap<u32, String>,
 }
 
 impl Harness {
@@ -64,6 +66,7 @@ impl Harness {
             spawned: Arc::default(),
             globals: 1,
             seat: None,
+            connectors: Default::default(),
         }
     }
 
@@ -143,7 +146,11 @@ impl Harness {
             .unwrap();
         self.manager().output(&output);
         output.wl_output(name);
-        output.name(format!("DP-{name}"));
+        // The connector name, for outputs made with `add_wl_output`; a fake
+        // output without one checks the fallback key.
+        if let Some(connector) = self.connectors.get(&name) {
+            output.name(connector.clone());
+        }
         output.identity(Some("Dell Inc.".into()), Some("DELL U2723QE".into()), None);
         output.geometry(geometry.0, geometry.1, geometry.2, geometry.3);
         output.scale(1.0);
@@ -184,7 +191,8 @@ impl Harness {
     }
 
     /// A wl_output global with a connector name; returns its protocol name
-    /// (what `limen_output_v1.wl_output` sends) and its id.
+    /// (what `limen_output_v1.wl_output` sends) and its id. An output added
+    /// with that name reports the connector with `limen_output_v1.name`.
     fn add_wl_output(&mut self, connector: &str) -> (u32, GlobalId) {
         let id = self.handle.create_global::<Fake, WlOutput, OutputGlobal>(
             4,
@@ -193,6 +201,7 @@ impl Harness {
             },
         );
         self.globals += 1;
+        self.connectors.insert(self.globals, connector.into());
         (self.globals, id)
     }
 

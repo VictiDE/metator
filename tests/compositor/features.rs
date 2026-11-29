@@ -498,10 +498,10 @@ fn outputs_are_known_by_connector_and_get_their_windows_back() {
     h.add_output(dp, (0, 0, 1920, 1080), (0, 0, 1920, 1080));
     let right = h.add_output(hdmi, (1920, 0, 1280, 1024), (1920, 0, 1280, 1024));
     h.add_seat();
+    // limen tells the connector names with the outputs: no wl_output needs
+    // binding for them.
     h.update();
-    // metator asked each output its connector name, and an update to use it.
-    h.pump_until("the wl_outputs", |f| f.wl_outputs.len() == 2 && f.dirty_requests >= 2);
-    h.update();
+    assert!(h.fake.wl_outputs.is_empty());
 
     // A window on the right output.
     h.press(KEY_RIGHT, SUPER | CTRL);
@@ -517,15 +517,9 @@ fn outputs_are_known_by_connector_and_get_their_windows_back() {
     assert!(log.contains(&Req::Hide(s("w1"))), "{log:#?}");
 
     // Plugged in again: a new global and a new output object, the same
-    // connector. The window comes back once metator has its name.
+    // connector. The window comes back in the first update.
     let (hdmi, _) = h.add_wl_output("HDMI-A-1");
     h.add_output(hdmi, (1920, 0, 1280, 1024), (1920, 0, 1280, 1024));
-    let dirty = h.fake.dirty_requests;
-    let log = h.update();
-    assert!(!log.contains(&Req::Show(s("w1"))), "not before its name is known");
-    h.pump_until("the new wl_output", |f| {
-        f.wl_outputs.len() == 3 && f.dirty_requests > dirty
-    });
     let log = h.update();
     assert!(log.contains(&Req::Show(s("w1"))), "{log:#?}");
     assert_eq!(position(&log, "w1"), Some((1928, 8)));

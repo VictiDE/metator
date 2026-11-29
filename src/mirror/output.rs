@@ -40,6 +40,9 @@ impl MirrorOutput {
     /// A name that stays the same across a removal and return of the
     /// output, as far as the protocol lets metator know one.
     pub fn key(&self) -> String {
+        if let Some(name) = &self.name {
+            return name.clone();
+        }
         match self.wl_output {
             Some(name) => format!("wl_output-{name}"),
             None => format!("limen_output-{}", self.proxy.id().protocol_id()),

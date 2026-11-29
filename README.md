@@ -19,7 +19,7 @@ Tested against an in-process fake compositor, and end to end against headless li
 - Dialogs and windows that cannot be resized float centred over their parent; floating windows stay above tiled ones.
 - Window rules by app id and title (glob or regex): floating, size, position, workspace, output, column width, fullscreen, maximized, focus, opacity. Rules, the focus policy and pointer bindings come from `metator-extra.toml` until victi-config has a schema for them (see the architecture document).
 - Focus history per workspace, focus follows mouse, activation policy and urgency (the last two in the model only: the protocol does not report them yet).
-- Several outputs, known by connector name (through wl_output): windows of an unplugged output come back when it returns; moving windows between outputs.
+- Several outputs, known by connector name (as limen reports it): windows of an unplugged output come back when it returns; moving windows between outputs.
 - A socket for the shell with the workspaces, focus and mode, events and actions: [docs/ipc.md](docs/ipc.md), and `metator msg`.
 
 Not built yet: frames and the overview (`ui/`, scaena), drawing the drop hint, snapping.
