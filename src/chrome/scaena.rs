@@ -160,7 +160,11 @@ impl Stage for ScaenaStage {
                 surface: v.index,
                 ..embed::View::default()
             };
-            sheets.push(instance.attach(&self.host, &v.surface, view).map_err(|e| e.to_string())?);
+            sheets.push(
+                instance
+                    .attach(&self.host, &v.surface, view)
+                    .map_err(|e| e.to_string())?,
+            );
         }
         if let Some(i) = self.to_break.iter().position(|k| *k == kind)
             && let Some(sheet) = sheets.first()

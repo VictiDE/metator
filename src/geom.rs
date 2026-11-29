@@ -81,7 +81,10 @@ impl IRect {
     /// Whether a point lies inside (left and top edges included, right and
     /// bottom excluded).
     pub fn contains(self, p: PointF) -> bool {
-        p.x >= f64::from(self.x) && p.y >= f64::from(self.y) && p.x < f64::from(self.right()) && p.y < f64::from(self.bottom())
+        p.x >= f64::from(self.x)
+            && p.y >= f64::from(self.y)
+            && p.x < f64::from(self.right())
+            && p.y < f64::from(self.bottom())
     }
 
     pub const fn translated(self, dx: i32, dy: i32) -> IRect {
@@ -90,7 +93,12 @@ impl IRect {
 
     /// A rectangle of `size` centred on this one.
     pub const fn centred(self, size: Size) -> IRect {
-        IRect::new(self.x + (self.w - size.w) / 2, self.y + (self.h - size.h) / 2, size.w, size.h)
+        IRect::new(
+            self.x + (self.w - size.w) / 2,
+            self.y + (self.h - size.h) / 2,
+            size.w,
+            size.h,
+        )
     }
 
     /// Moved (and, if larger, shrunk) so it lies inside `area`.

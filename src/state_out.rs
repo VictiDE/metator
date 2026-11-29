@@ -138,7 +138,12 @@ pub fn snapshot(model: &Model) -> State {
                 app_id: window.info.app_id.clone(),
                 title: window.info.title.clone(),
                 output: output.map(|o| o.key.clone()),
-                workspace: output.and_then(|o| o.workspaces.iter().position(|w| w.id == window.workspace).map(|i| i + 1)),
+                workspace: output.and_then(|o| {
+                    o.workspaces
+                        .iter()
+                        .position(|w| w.id == window.workspace)
+                        .map(|i| i + 1)
+                }),
             }
         })
         .collect();

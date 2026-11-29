@@ -24,7 +24,10 @@ fn gap_between_tiles_and_outer_gap_at_the_edges() {
     let rects = arrange(&layout, Rect::new(0.0, 0.0, 1000.0, 500.0), &mut scroll);
     assert_eq!(
         rects,
-        [(w(1), IRect::new(20, 20, 475, 460)), (w(2), IRect::new(505, 20, 475, 460))]
+        [
+            (w(1), IRect::new(20, 20, 475, 460)),
+            (w(2), IRect::new(505, 20, 475, 460))
+        ]
     );
 }
 

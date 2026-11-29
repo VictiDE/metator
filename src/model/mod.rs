@@ -58,13 +58,20 @@ pub enum Vertical {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Request {
     /// An interactive move (xdg_toplevel.move).
-    Move { seat: SeatId },
+    Move {
+        seat: SeatId,
+    },
     /// An interactive resize from these edges (xdg_toplevel.resize).
-    Resize { seat: SeatId, edges: Edges },
+    Resize {
+        seat: SeatId,
+        edges: Edges,
+    },
     Maximize,
     Unmaximize,
     /// Fullscreen, on the given output if it has a preference.
-    Fullscreen { output: Option<OutputId> },
+    Fullscreen {
+        output: Option<OutputId>,
+    },
     ExitFullscreen,
     /// Hide the window until it is focused again.
     Minimize,
@@ -75,56 +82,117 @@ pub enum Request {
 pub enum Input {
     /// An output appeared. `key` stays the same if it goes away and comes
     /// back; `area` is its usable area.
-    OutputAdded { id: OutputId, key: String, area: IRect },
+    OutputAdded {
+        id: OutputId,
+        key: String,
+        area: IRect,
+    },
     /// An output's usable area changed.
-    OutputChanged { id: OutputId, area: IRect },
-    OutputRemoved { id: OutputId },
+    OutputChanged {
+        id: OutputId,
+        area: IRect,
+    },
+    OutputRemoved {
+        id: OutputId,
+    },
     /// The whole area of an output, which fullscreen windows cover.
-    OutputGeometry { id: OutputId, rect: IRect },
+    OutputGeometry {
+        id: OutputId,
+        rect: IRect,
+    },
     /// What monitor an output is (make, model and serial number, joined),
     /// when the compositor says it with a serial number; `None` when it
     /// cannot tell monitors apart. May come before the output's
     /// [`Input::OutputAdded`]. A known identity beats the key when
     /// workspaces come back: they follow the monitor to another connector,
     /// and do not go to another monitor on their old one.
-    OutputIdentity { id: OutputId, identity: Option<String> },
+    OutputIdentity {
+        id: OutputId,
+        identity: Option<String>,
+    },
     /// A better key for an output became known (its connector name, which
     /// the connection learns some time after the output appeared).
     /// Workspaces that came from an output with that key come back.
-    OutputKey { id: OutputId, key: String },
+    OutputKey {
+        id: OutputId,
+        key: String,
+    },
     /// A window appeared and nothing is known about it.
-    WindowAdded { id: WindowId },
+    WindowAdded {
+        id: WindowId,
+    },
     /// A window appeared with what it says about itself; window rules
     /// apply.
-    WindowOpened { id: WindowId, info: WindowInfo },
+    WindowOpened {
+        id: WindowId,
+        info: WindowInfo,
+    },
     /// What a window says about itself changed.
-    WindowInfo { id: WindowId, info: WindowInfo },
+    WindowInfo {
+        id: WindowId,
+        info: WindowInfo,
+    },
     /// A window committed content of a new size.
-    WindowResized { id: WindowId, size: Size },
-    WindowClosed { id: WindowId },
+    WindowResized {
+        id: WindowId,
+        size: Size,
+    },
+    WindowClosed {
+        id: WindowId,
+    },
     /// The user clicked or touched a window.
-    WindowClicked { id: WindowId },
+    WindowClicked {
+        id: WindowId,
+    },
     /// A window asked for something.
-    Request { id: WindowId, request: Request },
+    Request {
+        id: WindowId,
+        request: Request,
+    },
     /// Where the pointer is (reported with an update when it moved).
-    PointerMoved { seat: SeatId, at: PointF },
+    PointerMoved {
+        seat: SeatId,
+        at: PointF,
+    },
     /// A pointer binding was pressed.
-    PointerBinding { seat: SeatId, action: PointerAction },
+    PointerBinding {
+        seat: SeatId,
+        action: PointerAction,
+    },
     /// A pointer binding's button was released.
-    PointerBindingReleased { seat: SeatId },
+    PointerBindingReleased {
+        seat: SeatId,
+    },
     /// A pointer operation started; its motion is measured from `at` (the
     /// press that began the drag).
-    PointerOpStarted { seat: SeatId, at: PointF },
+    PointerOpStarted {
+        seat: SeatId,
+        at: PointF,
+    },
     /// The pointer's total motion since the pointer operation started.
-    PointerOpMotion { seat: SeatId, delta: PointF },
+    PointerOpMotion {
+        seat: SeatId,
+        delta: PointF,
+    },
     /// Every button was released during a pointer operation.
-    PointerOpReleased { seat: SeatId, velocity: PointF },
+    PointerOpReleased {
+        seat: SeatId,
+        velocity: PointF,
+    },
     /// A window's node entered direct mode at this position.
-    DirectStarted { id: WindowId, at: PointF },
+    DirectStarted {
+        id: WindowId,
+        at: PointF,
+    },
     /// A move (no edges) or resize of a window from its frame, pressed at
     /// `from` (global): a pointer operation of limen's, as for a window's
     /// own request.
-    FrameGrab { id: WindowId, seat: SeatId, from: PointF, edges: Option<Edges> },
+    FrameGrab {
+        id: WindowId,
+        seat: SeatId,
+        from: PointF,
+        edges: Option<Edges>,
+    },
     /// Where a window was under the previous window manager, for one that
     /// was there before metator started: on workspace `workspace` (from 0)
     /// of the output with key `output`, as metator kept it with the window
@@ -137,12 +205,19 @@ pub enum Input {
         minimized: bool,
     },
     /// A window asked to be activated (xdg-activation).
-    Activation { id: WindowId },
+    Activation {
+        id: WindowId,
+    },
     /// A window asks for attention, or no longer does.
-    Urgent { id: WindowId, urgent: bool },
+    Urgent {
+        id: WindowId,
+        urgent: bool,
+    },
     /// A window rang the bell (`xdg_system_bell_v1`): one that does not
     /// have focus asks for attention until it gets it.
-    Bell { id: WindowId },
+    Bell {
+        id: WindowId,
+    },
     Command(Command),
     /// New layout parameters from the configuration.
     Params(LayoutParams),
@@ -174,7 +249,10 @@ pub enum Command {
     /// last one, the empty one at the end.
     FocusWorkspace(usize),
     /// Focuses an output and shows its workspace N (from 1).
-    FocusWorkspaceOn { output: OutputId, workspace: usize },
+    FocusWorkspaceOn {
+        output: OutputId,
+        workspace: usize,
+    },
     /// Focuses an output.
     FocusOutputId(OutputId),
     ToggleMaximize,
@@ -454,9 +532,10 @@ impl Model {
                 let shown = i == output.active;
                 for id in &ws.windows {
                     let window = &self.windows[id];
-                    targets
-                        .windows
-                        .insert(*id, self.window_target(window, Some(output), shown && !window.minimized));
+                    targets.windows.insert(
+                        *id,
+                        self.window_target(window, Some(output), shown && !window.minimized),
+                    );
                     if shown && window.fullscreen && !targets.cover.contains(&output.id) {
                         targets.cover.push(output.id);
                     }
@@ -465,7 +544,9 @@ impl Model {
         }
         for ws in &self.homeless {
             for id in &ws.windows {
-                targets.windows.insert(*id, self.window_target(&self.windows[id], None, false));
+                targets
+                    .windows
+                    .insert(*id, self.window_target(&self.windows[id], None, false));
             }
         }
         targets.stack = self.stacking();
@@ -476,7 +557,10 @@ impl Model {
     fn window_target(&self, window: &Window, output: Option<&Output>, visible: bool) -> WindowTarget {
         let free = self.uses_free(window);
         let mut rect = self.target_rect(window, output);
-        let resizing = self.grab.as_ref().is_some_and(|g| g.window == window.id && g.is_resize());
+        let resizing = self
+            .grab
+            .as_ref()
+            .is_some_and(|g| g.window == window.id && g.is_resize());
         if resizing
             && free
             && let (Some(r), Some(grab)) = (&mut rect, &self.grab)
@@ -681,7 +765,11 @@ impl Model {
             list.push(ws);
         }
         let output = &mut self.outputs[index];
-        let at = output.workspaces.iter().rposition(|w| !w.is_empty()).map_or(0, |i| i + 1);
+        let at = output
+            .workspaces
+            .iter()
+            .rposition(|w| !w.is_empty())
+            .map_or(0, |i| i + 1);
         // An output showing nothing shows what came back.
         let active = output
             .workspaces
@@ -747,7 +835,12 @@ impl Model {
             return;
         };
         if let Some(grab) = &self.grab
-            && self.windows.get(&grab.window).and_then(|w| self.output_of(w.workspace)).map(|o| o.id) == Some(id)
+            && self
+                .windows
+                .get(&grab.window)
+                .and_then(|w| self.output_of(w.workspace))
+                .map(|o| o.id)
+                == Some(id)
         {
             self.cancel_grab();
         }
@@ -1300,7 +1393,11 @@ impl Model {
                 .iter()
                 .filter(|o| o.area.x < x)
                 .max_by_key(|o| (o.area.x, std::cmp::Reverse(o.id))),
-            Horizontal::Right => self.outputs.iter().filter(|o| o.area.x > x).min_by_key(|o| (o.area.x, o.id)),
+            Horizontal::Right => self
+                .outputs
+                .iter()
+                .filter(|o| o.area.x > x)
+                .min_by_key(|o| (o.area.x, o.id)),
         };
         next.map(|o| o.id)
     }
@@ -1421,11 +1518,7 @@ impl Model {
                         let last = output.workspaces.len().saturating_sub(1);
                         let at = output.workspaces[..last]
                             .iter()
-                            .position(|w| {
-                                restored
-                                    .iter()
-                                    .any(|((k, i), r)| *r == w.id && *k == key && *i > index)
-                            })
+                            .position(|w| restored.iter().any(|((k, i), r)| *r == w.id && *k == key && *i > index))
                             .unwrap_or(last);
                         let active_id = output.workspaces[output.active].id;
                         output.workspaces.insert(at, made);
@@ -1453,16 +1546,13 @@ impl Model {
     /// workspace, not minimized), if any.
     pub fn modal_dialog(&self, id: WindowId) -> Option<WindowId> {
         let ws = self.windows.get(&id)?.workspace;
-        self.stack
-            .iter()
-            .rev()
-            .copied()
-            .find(|w| {
-                *w != id
-                    && self.windows.get(w).is_some_and(|d| {
-                        d.info.modal && d.info.parent == Some(id) && d.workspace == ws && !d.minimized
-                    })
-            })
+        self.stack.iter().rev().copied().find(|w| {
+            *w != id
+                && self
+                    .windows
+                    .get(w)
+                    .is_some_and(|d| d.info.modal && d.info.parent == Some(id) && d.workspace == ws && !d.minimized)
+        })
     }
 
     fn set_focus(&mut self, id: WindowId) {

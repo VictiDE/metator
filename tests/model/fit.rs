@@ -74,7 +74,10 @@ fn centring_keeps_the_slot_without_a_size() {
     let slot = IRect::new(10, 20, 300, 400);
     assert_eq!(centred_in_slot(slot, None), slot);
     assert_eq!(centred_in_slot(slot, Some(Size::new(500, 500))), slot);
-    assert_eq!(centred_in_slot(slot, Some(Size::new(100, 400))), IRect::new(110, 20, 300, 400));
+    assert_eq!(
+        centred_in_slot(slot, Some(Size::new(100, 400))),
+        IRect::new(110, 20, 300, 400)
+    );
 }
 
 fn dialog(parent: u64, modal: bool) -> WindowInfo {

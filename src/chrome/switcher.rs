@@ -68,7 +68,11 @@ impl Switcher {
         match &mut self.open {
             Some(open) => {
                 let n = open.entries.len();
-                open.selected = if forward { (open.selected + 1) % n } else { (open.selected + n - 1) % n };
+                open.selected = if forward {
+                    (open.selected + 1) % n
+                } else {
+                    (open.selected + n - 1) % n
+                };
                 Outcome::Changed
             }
             None => {
@@ -82,7 +86,11 @@ impl Switcher {
                     (true, _) => 1,
                     (false, _) => n - 1,
                 };
-                self.open = Some(Open { entries, selected, hold });
+                self.open = Some(Open {
+                    entries,
+                    selected,
+                    hold,
+                });
                 Outcome::Changed
             }
         }

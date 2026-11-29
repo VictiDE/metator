@@ -312,7 +312,10 @@ impl GlobalDispatch<LimenWindowManagerV1, ()> for Fake {
         let manager = init.init(resource, ());
         if state.manager.as_ref().is_some_and(|m| m.is_alive()) {
             state.errors.push("already_bound".into());
-            manager.post_error(limen_window_manager_v1::Error::AlreadyBound, "a window manager is already bound");
+            manager.post_error(
+                limen_window_manager_v1::Error::AlreadyBound,
+                "a window manager is already bound",
+            );
             return;
         }
         state.manager = Some(manager);
@@ -399,7 +402,13 @@ impl Dispatch<LimenWindowV1, WindowData> for Fake {
             }
             Request::GetDecoration { id, surface, .. } => {
                 let surface = surface.id().protocol_id();
-                init.init(id, DecorationData { window: name.clone(), surface });
+                init.init(
+                    id,
+                    DecorationData {
+                        window: name.clone(),
+                        surface,
+                    },
+                );
                 state.record(Req::Decoration(name, surface));
             }
             // Not update state.
@@ -473,7 +482,10 @@ impl Dispatch<LimenNodeV1, NodeData> for Fake {
             } => {
                 if stiffness <= 0.0 || damping_ratio <= 0.0 {
                     state.errors.push(format!("invalid_motion: {name}"));
-                    node.post_error(limen_node_v1::Error::InvalidMotion, "spring parameters must be positive");
+                    node.post_error(
+                        limen_node_v1::Error::InvalidMotion,
+                        "spring parameters must be positive",
+                    );
                     return;
                 }
                 let bits = properties.into_result().map(|p| p.bits()).unwrap_or(u32::MAX);
@@ -505,7 +517,12 @@ impl Dispatch<LimenNodeV1, NodeData> for Fake {
                 radius_bottom_right,
                 radius_bottom_left,
             } => {
-                let radii = [radius_top_left, radius_top_right, radius_bottom_right, radius_bottom_left];
+                let radii = [
+                    radius_top_left,
+                    radius_top_right,
+                    radius_bottom_right,
+                    radius_bottom_left,
+                ];
                 if width < 0 || height < 0 || radii.iter().any(|r| *r < 0.0) {
                     state.errors.push(format!("invalid_clip: {name}"));
                     node.post_error(limen_node_v1::Error::InvalidClip, "negative clip");
@@ -605,10 +622,7 @@ impl Dispatch<limen_seat_v1::LimenSeatV1, ()> for Fake {
                 }
                 match request {
                     Request::FocusWindow { window } => {
-                        let name = window
-                            .data::<WindowData>()
-                            .map(|d| d.name.clone())
-                            .unwrap_or_default();
+                        let name = window.data::<WindowData>().map(|d| d.name.clone()).unwrap_or_default();
                         if state.window_open(&name, "focus_window") {
                             state.record(Req::Focus(name));
                         }
@@ -832,7 +846,14 @@ impl Dispatch<limen_shell_surface_v1::LimenShellSurfaceV1, ShellData> for Fake {
 }
 
 impl GlobalDispatch<WlCompositor, ()> for Fake {
-    fn bind(_: &mut Self, _: &DisplayHandle, _: &Client, resource: New<WlCompositor>, _: &(), init: &mut DataInit<'_, Self>) {
+    fn bind(
+        _: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<WlCompositor>,
+        _: &(),
+        init: &mut DataInit<'_, Self>,
+    ) {
         init.init(resource, ());
     }
 }
@@ -871,7 +892,9 @@ impl Dispatch<WlSurface, ()> for Fake {
             }
             wl_surface::Request::Destroy => {
                 if state.syncs.contains(&id) {
-                    state.errors.push(format!("surface {id} destroyed between sync_next_commit and its commit"));
+                    state.errors.push(format!(
+                        "surface {id} destroyed between sync_next_commit and its commit"
+                    ));
                 }
                 state.record(Req::SurfaceDestroyed(id));
             }

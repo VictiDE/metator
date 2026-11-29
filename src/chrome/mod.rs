@@ -58,7 +58,9 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 
-use limen_protocols::window_management::client::limen_decoration_v1::{LimenDecorationV1, Placement as DecorationPlacement};
+use limen_protocols::window_management::client::limen_decoration_v1::{
+    LimenDecorationV1, Placement as DecorationPlacement,
+};
 use limen_protocols::window_management::client::limen_node_v1::{LimenNodeV1, Property};
 use limen_protocols::window_management::client::limen_shell_surface_v1::LimenShellSurfaceV1;
 use limen_protocols::window_management::client::limen_view_v1::LimenViewV1;
@@ -308,7 +310,10 @@ pub struct Chrome {
 fn frame_wait() -> Duration {
     static WAIT: std::sync::OnceLock<Duration> = std::sync::OnceLock::new();
     *WAIT.get_or_init(|| {
-        let ms = std::env::var("METATOR_FRAME_WAIT_MS").ok().and_then(|v| v.parse().ok()).unwrap_or(250);
+        let ms = std::env::var("METATOR_FRAME_WAIT_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(250);
         Duration::from_millis(ms)
     })
 }
@@ -320,7 +325,11 @@ fn icon_dir() -> Option<PathBuf> {
     let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("metator-icons");
     if !dir.is_dir() {
         use std::os::unix::fs::DirBuilderExt;
-        std::fs::DirBuilder::new().mode(0o700).recursive(true).create(&dir).ok()?;
+        std::fs::DirBuilder::new()
+            .mode(0o700)
+            .recursive(true)
+            .create(&dir)
+            .ok()?;
     }
     Some(dir)
 }
@@ -360,7 +369,11 @@ impl Chrome {
             None => sizes::Sizes::default(),
         };
         tracing::debug!("chrome: sizes from the scenes: {sizes:?}");
-        let metrics = Metrics::with(&sizes.frame, options.settings.title_height, options.appearance.font_size);
+        let metrics = Metrics::with(
+            &sizes.frame,
+            options.settings.title_height,
+            options.appearance.font_size,
+        );
         Chrome {
             stage,
             compositor,
@@ -635,7 +648,11 @@ impl Wm {
     }
 
     fn frame_of(&self, scene: SceneId) -> Option<WindowId> {
-        self.chrome.frames.iter().find(|(_, f)| f.scene == scene).map(|(id, _)| *id)
+        self.chrome
+            .frames
+            .iter()
+            .find(|(_, f)| f.scene == scene)
+            .map(|(id, _)| *id)
     }
 
     fn chrome_event(&mut self, scene: SceneId, event: StageEvent) {
@@ -650,7 +667,10 @@ impl Wm {
         if event == StageEvent::Committed {
             // A frame that missed its update has its picture now: a window
             // held for it can be shown.
-            if self.frame_of(scene).is_some_and(|id| self.chrome.held.contains_key(&id)) {
+            if self
+                .frame_of(scene)
+                .is_some_and(|id| self.chrome.held.contains_key(&id))
+            {
                 self.manager.update_dirty();
             }
             return;
@@ -668,7 +688,11 @@ impl Wm {
                 self.manager.update_dirty();
             }
             StageEvent::Maximize => {
-                let request = if maximized { Request::Unmaximize } else { Request::Maximize };
+                let request = if maximized {
+                    Request::Unmaximize
+                } else {
+                    Request::Maximize
+                };
                 self.pending.push(Pending::Input(Input::Request { id, request }));
                 self.manager.update_dirty();
             }
@@ -714,7 +738,8 @@ impl Wm {
         }
         let c = &self.chrome;
         if let Some(m) = &c.menu
-            && (m.shell.as_ref().is_some_and(|s| s.scene == scene) || m.popup.as_ref().and_then(|p| p.scene) == Some(scene))
+            && (m.shell.as_ref().is_some_and(|s| s.scene == scene)
+                || m.popup.as_ref().and_then(|p| p.scene) == Some(scene))
         {
             return Some(Part::Menu);
         }
@@ -803,7 +828,11 @@ impl Wm {
             }
             Part::Backdrop | Part::Overlay => {
                 if let Some(o) = self.chrome.overview_surfaces.as_mut() {
-                    let gone = if part == Part::Backdrop { o.backdrop.take() } else { o.overlay.take() };
+                    let gone = if part == Part::Backdrop {
+                        o.backdrop.take()
+                    } else {
+                        o.overlay.take()
+                    };
                     if part == Part::Overlay {
                         o.focused = false;
                     }
@@ -855,7 +884,8 @@ impl Wm {
         };
         let edges = edges.map(crate::stack::interact::Edges::from_bits);
         self.chrome.input.grab_started();
-        self.pending.push(Pending::Input(Input::FrameGrab { id, seat, from, edges }));
+        self.pending
+            .push(Pending::Input(Input::FrameGrab { id, seat, from, edges }));
         self.manager.update_dirty();
     }
 
@@ -877,7 +907,11 @@ impl Wm {
     /// the switcher and the overview, frame requests.
     pub(crate) fn chrome_feed(&mut self) {
         if let Some(settings) = self.chrome.pending_settings.take() {
-            self.chrome.metrics = Metrics::with(&self.chrome.sizes.frame, settings.title_height, self.chrome.appearance.font_size);
+            self.chrome.metrics = Metrics::with(
+                &self.chrome.sizes.frame,
+                settings.title_height,
+                self.chrome.appearance.font_size,
+            );
             self.chrome.settings = settings;
             // Every frame is drawn again with the new metrics.
             for f in self.chrome.frames.values_mut() {
@@ -885,7 +919,11 @@ impl Wm {
             }
         }
         if let Some(appearance) = self.chrome.pending_appearance.take() {
-            self.chrome.metrics = Metrics::with(&self.chrome.sizes.frame, self.chrome.settings.title_height, appearance.font_size);
+            self.chrome.metrics = Metrics::with(
+                &self.chrome.sizes.frame,
+                self.chrome.settings.title_height,
+                appearance.font_size,
+            );
             self.chrome.appearance = appearance;
             self.chrome.theme_changed = true;
             for f in self.chrome.frames.values_mut() {
@@ -930,7 +968,8 @@ impl Wm {
     pub(crate) fn switcher_outcome(&mut self, outcome: switcher::Outcome) {
         match outcome {
             switcher::Outcome::Commit(id) => {
-                self.pending.push(Pending::Input(Input::Command(Command::FocusWindow(id))));
+                self.pending
+                    .push(Pending::Input(Input::Command(Command::FocusWindow(id))));
                 self.manager.update_dirty();
             }
             switcher::Outcome::Changed | switcher::Outcome::Cancel => self.manager.update_dirty(),
@@ -984,7 +1023,13 @@ impl Wm {
                     .clone()
                     .unwrap_or_else(|| format!("window-{}", id.0))
                     .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' })
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
                     .collect();
                 let path = dir.join(format!("{name}.png"));
                 match icons::write_png(&path, image) {
@@ -1021,13 +1066,18 @@ impl Wm {
         let mut decided = BTreeMap::new();
         for (id, target) in targets.windows.iter_mut() {
             let info = self.model.window(*id).map(|w| &w.info);
-            let hint = self.mirror.windows.get(id).and_then(|w| w.decoration_hint).map(|h| match h {
-                DecorationHint::OnlyClient => Hint::OnlyClient,
-                DecorationHint::PrefersClient => Hint::PrefersClient,
-                DecorationHint::PrefersServer => Hint::PrefersServer,
-                DecorationHint::NoPreference => Hint::NoPreference,
-                _ => Hint::OnlyClient,
-            });
+            let hint = self
+                .mirror
+                .windows
+                .get(id)
+                .and_then(|w| w.decoration_hint)
+                .map(|h| match h {
+                    DecorationHint::OnlyClient => Hint::OnlyClient,
+                    DecorationHint::PrefersClient => Hint::PrefersClient,
+                    DecorationHint::PrefersServer => Hint::PrefersServer,
+                    DecorationHint::NoPreference => Hint::NoPreference,
+                    _ => Hint::OnlyClient,
+                });
             let known = self.mirror.windows.contains_key(id);
             let framed = active && known && info.is_some_and(|i| self.chrome.settings.wants_frame(i, hint));
             let state = LookState {
@@ -1230,7 +1280,11 @@ impl Wm {
             // Who draws the decorations.
             let sent = self.chrome.sent_mode.get(&id).copied();
             if sent != Some(decision.framed) && (decision.framed || sent.is_some()) {
-                proxy.set_decoration_mode(if decision.framed { DecorationMode::Server } else { DecorationMode::Client });
+                proxy.set_decoration_mode(if decision.framed {
+                    DecorationMode::Server
+                } else {
+                    DecorationMode::Client
+                });
                 self.chrome.sent_mode.insert(id, decision.framed);
             }
             let Some(look) = decision.look else {
@@ -1238,10 +1292,7 @@ impl Wm {
                     self.drop_frame(id);
                 }
                 // Square, where a tiled window is larger than its slot.
-                let clip = target.clip.map(|size| Clip {
-                    size,
-                    radii: [0.0; 4],
-                });
+                let clip = target.clip.map(|size| Clip { size, radii: [0.0; 4] });
                 if dims.is_some() {
                     self.send_clip(id, &node, clip);
                 }
@@ -1261,7 +1312,11 @@ impl Wm {
             let app_id = self.mirror.windows[&id].app_id.clone().unwrap_or_default();
             let focused = targets.focus == Some(id);
             let urgent = self.model.window(id).is_some_and(|w| w.urgent);
-            let theme = if self.chrome.theme_changed { self.chrome.theme_values() } else { Vec::new() };
+            let theme = if self.chrome.theme_changed {
+                self.chrome.theme_values()
+            } else {
+                Vec::new()
+            };
             let chrome = &mut self.chrome;
             let Some(frame) = chrome.frames.get_mut(&id) else {
                 continue;
@@ -1282,7 +1337,10 @@ impl Wm {
             // part that is shown.
             if let Some(c) = target.clip {
                 let i = decision.insets;
-                inner = Size::new(inner.w.min(c.w - i.horizontal()).max(1), inner.h.min(c.h - i.vertical()).max(1));
+                inner = Size::new(
+                    inner.w.min(c.w - i.horizontal()).max(1),
+                    inner.h.min(c.h - i.vertical()).max(1),
+                );
             }
             let mut values = frame_values(
                 &chrome.metrics,
@@ -1362,7 +1420,9 @@ impl Wm {
             return;
         };
         let surface = compositor.create_surface(qh, ());
-        let decoration = window.proxy.get_decoration(&surface, DecorationPlacement::Below, qh, ());
+        let decoration = window
+            .proxy
+            .get_decoration(&surface, DecorationPlacement::Below, qh, ());
         let scale = self.window_scale(id);
         let theme = self.chrome.theme_values();
         let Some(stage) = self.chrome.stage.as_mut() else {
@@ -1593,7 +1653,12 @@ impl Wm {
         let (above, below) = self
             .model
             .output_of(ws)
-            .and_then(|o| o.workspaces.iter().position(|w| w.id == ws).map(|i| (i > 0, i + 1 < o.workspaces.len())))
+            .and_then(|o| {
+                o.workspaces
+                    .iter()
+                    .position(|w| w.id == ws)
+                    .map(|i| (i > 0, i + 1 < o.workspaces.len()))
+            })
             .unwrap_or((false, false));
         let items = menu::items(
             window.maximized,
@@ -1602,13 +1667,20 @@ impl Wm {
             above,
             below,
         );
-        let anchor = self.chrome.input.pointer_on_frame(id).map(|(x, y)| (x.round() as i32, y.round() as i32));
+        let anchor = self
+            .chrome
+            .input
+            .pointer_on_frame(id)
+            .map(|(x, y)| (x.round() as i32, y.round() as i32));
         let serial = self.chrome.input.press_serial();
         // Where the pointer is on the frame, in global coordinates.
         let at = self.chrome.input.pointer_on_frame(id).and_then(|(x, y)| {
             let pos = self.mirror.windows.get(&id)?.sent.position?;
             let off = self.chrome.frames.get(&id)?.offset?;
-            Some(Point::new(pos.x + off.x + x.round() as i32, pos.y + off.y + y.round() as i32))
+            Some(Point::new(
+                pos.x + off.x + x.round() as i32,
+                pos.y + off.y + y.round() as i32,
+            ))
         });
         let Some(at) = at else {
             return;
@@ -1725,7 +1797,13 @@ impl Wm {
     /// The window menu as a popup of the frame: made once, its scene
     /// started once its first configure is acked
     /// ([`Wm::menu_popup_configured`]), its values kept up to date.
-    fn sync_menu_popup(&mut self, wm_base: &XdgWmBase, decoration: &LimenDecorationV1, seat: &WlSeat, qh: &QueueHandle<Wm>) {
+    fn sync_menu_popup(
+        &mut self,
+        wm_base: &XdgWmBase,
+        decoration: &LimenDecorationV1,
+        seat: &WlSeat,
+        qh: &QueueHandle<Wm>,
+    ) {
         let Some(compositor) = self.chrome.compositor.clone() else {
             return;
         };
@@ -1807,7 +1885,12 @@ impl Wm {
         };
         match stage.start(Kind::Menu, vec![view], &values) {
             Ok(scene) => {
-                let p = self.chrome.menu.as_mut().and_then(|m| m.popup.as_mut()).expect("checked");
+                let p = self
+                    .chrome
+                    .menu
+                    .as_mut()
+                    .and_then(|m| m.popup.as_mut())
+                    .expect("checked");
                 p.scene = Some(scene);
                 for v in values {
                     p.values.insert(v.name().to_owned(), v);
@@ -1916,7 +1999,12 @@ impl Wm {
         let card = self.switcher_card();
         let (rows, _) = self.switcher_rows(area);
         let size = card.size(rows);
-        Some(IRect::new(area.x + (area.w - size.w) / 2, area.y + (area.h - size.h) / 2, size.w, size.h))
+        Some(IRect::new(
+            area.x + (area.w - size.w) / 2,
+            area.y + (area.h - size.h) / 2,
+            size.w,
+            size.h,
+        ))
     }
 
     fn sync_switcher(&mut self, qh: &QueueHandle<Wm>) {
@@ -1947,10 +2035,19 @@ impl Wm {
         // Each row's live thumbnail goes into the box, fitted.
         let mut thumbs = Vec::new();
         for (i, e) in entries.iter().skip(first).take(rows).enumerate() {
-            let title = if e.title.is_empty() { e.app_id.clone() } else { e.title.clone() };
+            let title = if e.title.is_empty() {
+                e.app_id.clone()
+            } else {
+                e.title.clone()
+            };
             let (icon, letter) = self.icon_of(e.window);
             let urgent = self.model.window(e.window).is_some_and(|w| w.urgent);
-            let content = self.mirror.windows.get(&e.window).and_then(|w| w.dimensions).filter(|d| d.w > 0 && d.h > 0);
+            let content = self
+                .mirror
+                .windows
+                .get(&e.window)
+                .and_then(|w| w.dimensions)
+                .filter(|d| d.w > 0 && d.h > 0);
             let row_box = switcher::thumb_box(&self.chrome.sizes.switcher, font_size, &card, i);
             let fitted = content.map(|c| switcher::fit(row_box, c));
             values.push(Value::text(format!("sw.{i}.title"), title));
@@ -2028,12 +2125,20 @@ impl Wm {
             if thumb_state.placed != Some(thumb) {
                 thumb_state.node.set_position(thumb.x, thumb.y);
                 thumb_state.node.set_size(thumb.w, thumb.h);
-                thumb_state.node.set_clip(0, 0, thumb.w, thumb.h, radius, radius, radius, radius);
+                thumb_state
+                    .node
+                    .set_clip(0, 0, thumb.w, thumb.h, radius, radius, radius, radius);
                 thumb_state.placed = Some(thumb);
             }
             thumb_state.node.place_above(&shell_node);
         }
-        let gone: Vec<WindowId> = self.chrome.thumbs.keys().filter(|w| !keep.contains(w)).copied().collect();
+        let gone: Vec<WindowId> = self
+            .chrome
+            .thumbs
+            .keys()
+            .filter(|w| !keep.contains(w))
+            .copied()
+            .collect();
         for id in gone {
             if let Some(t) = self.chrome.thumbs.remove(&id) {
                 t.node.destroy();
@@ -2065,7 +2170,11 @@ impl Wm {
     // The overview --------------------------------------------------------------
 
     fn open_overview(&mut self) {
-        let Some(output) = self.model.focused_output().or_else(|| self.model.outputs().first().map(|o| o.id)) else {
+        let Some(output) = self
+            .model
+            .focused_output()
+            .or_else(|| self.model.outputs().first().map(|o| o.id))
+        else {
             return;
         };
         self.close_menu();
@@ -2085,7 +2194,8 @@ impl Wm {
         self.chrome.overview.close();
         self.chrome.overview_output = None;
         if let Some(id) = pick {
-            self.pending.push(Pending::Input(Input::Command(Command::FocusWindow(id))));
+            self.pending
+                .push(Pending::Input(Input::Command(Command::FocusWindow(id))));
         }
         self.motion_for_overview();
         self.manager.update_dirty();
@@ -2119,7 +2229,13 @@ impl Wm {
             return overview::Grid::default();
         };
         let mut order = ws.layout().windows();
-        order.extend(ws.windows.iter().filter(|w| !order.contains(w)).copied().collect::<Vec<_>>());
+        order.extend(
+            ws.windows
+                .iter()
+                .filter(|w| !order.contains(w))
+                .copied()
+                .collect::<Vec<_>>(),
+        );
         let items: Vec<overview::Item> = order
             .into_iter()
             .filter(|id| ws.windows.contains(id))
@@ -2197,7 +2313,12 @@ impl Wm {
             let (title, app) = self
                 .model
                 .window(c.window)
-                .map(|w| (w.info.title.clone().unwrap_or_default(), w.info.app_id.clone().unwrap_or_default()))
+                .map(|w| {
+                    (
+                        w.info.title.clone().unwrap_or_default(),
+                        w.info.app_id.clone().unwrap_or_default(),
+                    )
+                })
                 .unwrap_or_default();
             v.push(Value::fact(format!("ov.{i}.x"), c.rect.x - origin.x));
             v.push(Value::fact(format!("ov.{i}.y"), c.rect.y - origin.y));
@@ -2207,7 +2328,10 @@ impl Wm {
             v.push(Value::fact(format!("ov.{i}.lx"), c.label.x - origin.x));
             v.push(Value::fact(format!("ov.{i}.lw"), c.label.w));
             v.push(Value::fact(format!("ov.{i}.lh"), c.label.h));
-            v.push(Value::text(format!("ov.{i}.title"), if title.is_empty() { app.clone() } else { title }));
+            v.push(Value::text(
+                format!("ov.{i}.title"),
+                if title.is_empty() { app.clone() } else { title },
+            ));
             v.push(Value::text(format!("ov.{i}.app"), app));
             let (icon, letter) = icons.get(i).cloned().unwrap_or_default();
             v.push(Value::fact(format!("ov.{i}.has_icon"), !icon.is_empty()));
@@ -2394,7 +2518,11 @@ impl Wm {
     /// The overview's origin on screen (its output's top-left corner).
     pub(crate) fn overview_origin(&self) -> Option<Point> {
         let output = self.chrome.overview_output?;
-        self.model.outputs().iter().find(|o| o.id == output).map(|o| o.geometry.origin())
+        self.model
+            .outputs()
+            .iter()
+            .find(|o| o.id == output)
+            .map(|o| o.geometry.origin())
     }
 
     // The drop hint -------------------------------------------------------------
@@ -2408,9 +2536,11 @@ impl Wm {
         let Some((window, drop)) = drop else {
             if self.chrome.hint.is_some() {
                 // Faded out by the scene, then gone at the next update.
-                let gone = self.chrome.hint.as_ref().is_some_and(|h| {
-                    h.values.get("hint.on") == Some(&Value::fact("hint.on", false))
-                });
+                let gone = self
+                    .chrome
+                    .hint
+                    .as_ref()
+                    .is_some_and(|h| h.values.get("hint.on") == Some(&Value::fact("hint.on", false)));
                 if gone {
                     self.destroy_hint();
                 } else if let Some(h) = self.chrome.hint.as_mut() {
@@ -2481,7 +2611,12 @@ impl Wm {
         {
             return Some(input::Owner::Menu);
         }
-        if self.chrome.switcher_shell.as_ref().is_some_and(|s| &s.surface == surface) {
+        if self
+            .chrome
+            .switcher_shell
+            .as_ref()
+            .is_some_and(|s| &s.surface == surface)
+        {
             return Some(input::Owner::Switcher);
         }
         if let Some(s) = &self.chrome.overview_surfaces {
@@ -2555,7 +2690,6 @@ impl Wm {
         let m = self.chrome.menu.as_ref()?;
         m.card.row_at(m.items.len(), x, y)
     }
-
 
     /// Touch every switcher and overview element up through the stage (for
     /// a pointer on them), from `input.rs`.

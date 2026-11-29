@@ -208,7 +208,10 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
             }
             Event::Urgent { urgent } => {
                 window.urgent = urgent != 0;
-                wm.pending.push(Pending::Input(Input::Urgent { id, urgent: urgent != 0 }));
+                wm.pending.push(Pending::Input(Input::Urgent {
+                    id,
+                    urgent: urgent != 0,
+                }));
             }
             Event::CurrentNode {
                 x,
@@ -241,7 +244,12 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
                 if let Some(current) = &mut window.current {
                     current.clip = Some((
                         [x, y, width, height],
-                        [radius_top_left, radius_top_right, radius_bottom_right, radius_bottom_left],
+                        [
+                            radius_top_left,
+                            radius_top_right,
+                            radius_bottom_right,
+                            radius_bottom_left,
+                        ],
                     ));
                 }
             }
@@ -260,14 +268,22 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
             Event::IconImage { fd, size, scale } => {
                 use std::os::unix::fs::FileExt;
                 let file = std::fs::File::from(fd);
-                let mut bytes = vec![0u8; (size as usize).saturating_mul(size as usize).saturating_mul(4).min(64 << 20)];
+                let mut bytes = vec![
+                    0u8;
+                    (size as usize)
+                        .saturating_mul(size as usize)
+                        .saturating_mul(4)
+                        .min(64 << 20)
+                ];
                 match file
                     .read_exact_at(&mut bytes, 0)
                     .ok()
                     .and_then(|()| crate::chrome::icons::from_argb8888(size, &bytes))
                 {
                     Some(rgba) => {
-                        window.icon_images.push(crate::chrome::icons::IconImage { size, scale, rgba });
+                        window
+                            .icon_images
+                            .push(crate::chrome::icons::IconImage { size, scale, rgba });
                         window.icon_serial += 1;
                     }
                     None => tracing::debug!("window {}: an icon image of {size} px could not be read", id.0),

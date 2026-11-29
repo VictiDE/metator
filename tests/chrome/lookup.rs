@@ -56,7 +56,10 @@ fn without_the_environment_the_usual_folders() {
         exe: Some(p("/usr/bin/metator")),
         ..Sources::default()
     };
-    assert_eq!(dirs(&s), [p("/usr/share/victi/scenes"), p("/usr/local/share/victi/scenes")]);
+    assert_eq!(
+        dirs(&s),
+        [p("/usr/share/victi/scenes"), p("/usr/local/share/victi/scenes")]
+    );
 }
 
 #[test]
@@ -67,7 +70,8 @@ fn the_first_folder_with_the_frame_scene_wins() {
         data_dirs: Some("/usr/share".into()),
         ..Sources::default()
     };
-    let has = |f: &Path| f == Path::new("/opt/victi/share/victi/scenes/wm/frame/frame.scn") || f.starts_with("/usr/share");
+    let has =
+        |f: &Path| f == Path::new("/opt/victi/share/victi/scenes/wm/frame/frame.scn") || f.starts_with("/usr/share");
     match find_with(&s, has) {
         Found::At(c) => {
             assert_eq!(c.dir, p("/opt/victi/share/victi/scenes"));

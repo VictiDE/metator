@@ -110,9 +110,7 @@ pub fn parse(name: &str, args: &[String]) -> Result<Action, String> {
         };
     }
     match name {
-        "spawn" if !args.is_empty() && !args[0].is_empty() => Ok(Action::Spawn {
-            command: args.to_vec(),
-        }),
+        "spawn" if !args.is_empty() && !args[0].is_empty() => Ok(Action::Spawn { command: args.to_vec() }),
         "spawn" => Err("action \"spawn\" needs a program: spawn PROGRAM [ARGS...]".into()),
         "focus-workspace" => match args {
             [n] => match n.parse::<u32>() {

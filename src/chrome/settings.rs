@@ -242,10 +242,16 @@ mod tests {
         assert!(s.wants_frame(&info("x"), Some(Hint::PrefersServer)));
         assert!(s.wants_frame(&info("x"), Some(Hint::NoPreference)));
         assert!(!s.wants_frame(&info("x"), Some(Hint::PrefersClient)));
-        assert!(!s.wants_frame(&info("x"), None), "windows that say nothing draw their own");
+        assert!(
+            !s.wants_frame(&info("x"), None),
+            "windows that say nothing draw their own"
+        );
         assert!(!s.wants_frame(&info("terminal"), Some(Hint::PrefersServer)));
         assert!(s.wants_frame(&info("gnome-calc"), Some(Hint::PrefersClient)));
-        assert!(!s.wants_frame(&info("gnome-calc"), Some(Hint::OnlyClient)), "never for client-only windows");
+        assert!(
+            !s.wants_frame(&info("gnome-calc"), Some(Hint::OnlyClient)),
+            "never for client-only windows"
+        );
     }
 
     #[test]

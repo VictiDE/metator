@@ -97,7 +97,9 @@ fn parse_args() -> Result<Args, String> {
 fn scene_root(args: &Args) -> Option<PathBuf> {
     use metator::chrome::lookup::{self, Found, MARKER};
     if args.no_scenes {
-        tracing::info!("scenes: off (--no-scenes); no frames, switcher or overview, windows keep their own decorations");
+        tracing::info!(
+            "scenes: off (--no-scenes); no frames, switcher or overview, windows keep their own decorations"
+        );
         return None;
     }
     match lookup::find(&lookup::Sources::from_env(args.scenes.clone())) {
@@ -207,7 +209,10 @@ fn main() -> ExitCode {
     let display = std::env::var("WAYLAND_DISPLAY").ok();
     // Programs metator starts are clients of the ordinary socket, never of
     // the window manager's.
-    let explicit = args.client_display.clone().or_else(|| std::env::var(actions::CLIENT_DISPLAY_VAR).ok());
+    let explicit = args
+        .client_display
+        .clone()
+        .or_else(|| std::env::var(actions::CLIENT_DISPLAY_VAR).ok());
     let client_display = actions::client_display(explicit.as_deref(), display.as_deref());
     match &client_display {
         Some(name) => tracing::info!("programs started from bindings connect to {name}"),

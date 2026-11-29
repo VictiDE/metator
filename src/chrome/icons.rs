@@ -239,7 +239,10 @@ impl Finder {
                 let line = line.trim();
                 if line.starts_with('[') {
                     inside = line == format!("[{section}]");
-                } else if inside && let Some((k, v)) = line.split_once('=') && k.trim() == key {
+                } else if inside
+                    && let Some((k, v)) = line.split_once('=')
+                    && k.trim() == key
+                {
                     return Some(v.trim().to_owned());
                 }
             }
@@ -247,7 +250,11 @@ impl Finder {
         };
         let mut queue: Vec<String> = ["gtk-4.0", "gtk-3.0"]
             .iter()
-            .filter_map(|g| config.as_ref().and_then(|c| std::fs::read_to_string(c.join(g).join("settings.ini")).ok()))
+            .filter_map(|g| {
+                config
+                    .as_ref()
+                    .and_then(|c| std::fs::read_to_string(c.join(g).join("settings.ini")).ok())
+            })
             .find_map(|t| key(&t, "Settings", "gtk-icon-theme-name"))
             .into_iter()
             .collect();
@@ -264,7 +271,13 @@ impl Finder {
                 .and_then(|t| key(&t, "Icon Theme", "Inherits"))
                 .unwrap_or_default();
             themes.push(theme);
-            queue.extend(parents.split(',').map(|p| p.trim().to_owned()).filter(|p| !p.is_empty()).rev());
+            queue.extend(
+                parents
+                    .split(',')
+                    .map(|p| p.trim().to_owned())
+                    .filter(|p| !p.is_empty())
+                    .rev(),
+            );
         }
         for t in ["hicolor", "Papirus", "Papirus-Dark", "Adwaita", "breeze", "breeze-dark"] {
             if !themes.iter().any(|x| x == t) {
@@ -301,7 +314,10 @@ impl Finder {
                     };
                     for b in second.flatten() {
                         let dir = b.path();
-                        if ["svg", "png"].iter().any(|ext| dir.join(format!("{name}.{ext}")).is_file()) {
+                        if ["svg", "png"]
+                            .iter()
+                            .any(|ext| dir.join(format!("{name}.{ext}")).is_file())
+                        {
                             return true;
                         }
                     }

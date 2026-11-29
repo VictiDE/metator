@@ -75,7 +75,9 @@ pub struct Input {
 
 impl Input {
     pub fn new(globals: &GlobalList, qh: &QueueHandle<Wm>, active: bool) -> Input {
-        let seat = active.then(|| globals.bind::<WlSeat, _, _>(qh, 1..=7, ()).ok()).flatten();
+        let seat = active
+            .then(|| globals.bind::<WlSeat, _, _>(qh, 1..=7, ()).ok())
+            .flatten();
         if active && seat.is_none() {
             tracing::warn!("chrome: no wl_seat on this connection; frames get no pointer input");
         }
@@ -363,7 +365,9 @@ impl Dispatch<WlPointer, ()> for Wm {
                     wm.menu_select(None);
                 }
             }
-            wl_pointer::Event::Motion { surface_x, surface_y, .. } => {
+            wl_pointer::Event::Motion {
+                surface_x, surface_y, ..
+            } => {
                 wm.chrome.input.at = (surface_x, surface_y);
                 let owner = wm.chrome.input.pointer_on;
                 wm.send_to_stage(owner, Pointer::Motion(surface_x, surface_y));

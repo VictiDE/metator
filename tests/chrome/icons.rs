@@ -55,7 +55,11 @@ fn an_app_ids_icon_comes_from_its_desktop_entry() {
     let dir = scratch("entries");
     let apps = dir.join("applications");
     std::fs::create_dir_all(&apps).unwrap();
-    std::fs::write(apps.join("org.kde.dolphin.desktop"), "[Desktop Entry]\nName=Dolphin\nIcon=system-file-manager\n").unwrap();
+    std::fs::write(
+        apps.join("org.kde.dolphin.desktop"),
+        "[Desktop Entry]\nName=Dolphin\nIcon=system-file-manager\n",
+    )
+    .unwrap();
     std::fs::write(
         apps.join("firefox.desktop"),
         "[Desktop Entry]\nIcon=firefox\nStartupWMClass=Navigator\n[Desktop Action new]\nIcon=other\n",
@@ -64,9 +68,20 @@ fn an_app_ids_icon_comes_from_its_desktop_entry() {
     std::fs::create_dir_all(dir.join("icons/hicolor/48x48/apps")).unwrap();
     std::fs::write(dir.join("icons/hicolor/48x48/apps/thing.png"), "").unwrap();
     let mut finder = Finder::new(DataDirs(vec![dir.clone()]));
-    assert_eq!(finder.for_app("org.kde.dolphin").as_deref(), Some("system-file-manager"));
-    assert_eq!(finder.for_app("Navigator").as_deref(), Some("firefox"), "by StartupWMClass");
-    assert_eq!(finder.for_app("thing").as_deref(), Some("thing"), "an icon of the theme by that name");
+    assert_eq!(
+        finder.for_app("org.kde.dolphin").as_deref(),
+        Some("system-file-manager")
+    );
+    assert_eq!(
+        finder.for_app("Navigator").as_deref(),
+        Some("firefox"),
+        "by StartupWMClass"
+    );
+    assert_eq!(
+        finder.for_app("thing").as_deref(),
+        Some("thing"),
+        "an icon of the theme by that name"
+    );
     assert_eq!(finder.for_app("nothing"), None);
     assert_eq!(finder.for_app(""), None);
     // A name a window gives is shown only if a theme has it.

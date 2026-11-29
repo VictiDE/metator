@@ -183,7 +183,10 @@ impl Sizes {
             },
         };
         if !missing.is_empty() {
-            tracing::info!("chrome: the scenes do not say {}; using metator's own", missing.join(", "));
+            tracing::info!(
+                "chrome: the scenes do not say {}; using metator's own",
+                missing.join(", ")
+            );
         }
         sizes
     }
@@ -192,5 +195,9 @@ impl Sizes {
 /// The factor of the sizes that follow the text: 1 at 11 pt, as the
 /// scenes' `ui`.
 pub fn ui(font_size: f64) -> f64 {
-    if font_size.is_finite() && font_size > 0.0 { font_size / 11.0 } else { 1.0 }
+    if font_size.is_finite() && font_size > 0.0 {
+        font_size / 11.0
+    } else {
+        1.0
+    }
 }

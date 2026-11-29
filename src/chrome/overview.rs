@@ -265,10 +265,19 @@ impl Overview {
 
     /// What is at a point: a window's cell (with its label) or a workspace.
     fn at(&self, p: PointF) -> Option<Target> {
-        if let Some(i) = self.grid.cells.iter().position(|c| c.rect.contains(p) || c.label.contains(p)) {
+        if let Some(i) = self
+            .grid
+            .cells
+            .iter()
+            .position(|c| c.rect.contains(p) || c.label.contains(p))
+        {
             return Some(Target::Window(i));
         }
-        self.grid.strip.iter().position(|r| r.contains(p)).map(Target::Workspace)
+        self.grid
+            .strip
+            .iter()
+            .position(|r| r.contains(p))
+            .map(Target::Workspace)
     }
 
     pub fn pointer(&mut self, p: PointF) -> Outcome {

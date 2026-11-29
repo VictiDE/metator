@@ -46,9 +46,9 @@ use limen_protocols::window_management::client::limen_window_manager_v1::{self, 
 use limen_protocols::window_management::client::limen_window_v1::LimenWindowV1;
 use rustix::event::{PollFd, PollFlags, poll};
 use victi_config::{Action, ConfigEvent, MetatorConfig};
+use wayland_client::backend::WaylandError;
 use wayland_client::globals::{BindError, GlobalError, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry;
-use wayland_client::backend::WaylandError;
 use wayland_client::{Connection, DispatchError, Proxy, QueueHandle};
 
 use crate::bindings::{KeyBindings, actions};
@@ -398,7 +398,11 @@ impl Wm {
 fn create_node(window: &MirrorWindow, qh: &QueueHandle<Wm>) -> LimenNodeV1 {
     let node = window.proxy.get_node(qh, ());
     let spring = motion::WINDOW;
-    node.set_motion_spring(Property::Position | Property::Size, spring.stiffness, spring.damping_ratio);
+    node.set_motion_spring(
+        Property::Position | Property::Size,
+        spring.stiffness,
+        spring.damping_ratio,
+    );
     // The window's frame, if it gets one, is made in the same update by
     // `chrome::sync_frames`, once the node exists.
     node

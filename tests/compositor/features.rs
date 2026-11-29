@@ -125,7 +125,10 @@ fn the_shell_reads_state_follows_events_and_runs_actions() {
     assert_eq!(printed["state"]["focus"]["window"], "w2");
     let out = msg(&["action", "no-such-thing"]);
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("unknown action"), "{out:?}");
+    assert!(
+        String::from_utf8_lossy(&out.stderr).contains("unknown action"),
+        "{out:?}"
+    );
     let bad = ipc.request("action no-such-thing");
     assert_eq!(bad["ok"], false);
     assert!(bad["error"].as_str().unwrap().contains("no-such-thing"), "{bad}");
@@ -442,8 +445,7 @@ focus = false
 
 #[test]
 fn window_rules_apply_when_a_window_opens() {
-    let config: MetatorConfig =
-        victi_config::load_str(Path::new("metator.toml"), RULES).expect("the rules are valid");
+    let config: MetatorConfig = victi_config::load_str(Path::new("metator.toml"), RULES).expect("the rules are valid");
     let mut h = Harness::new();
     h.connect(config, None);
     desktop(&mut h);
@@ -466,7 +468,8 @@ fn window_rules_apply_when_a_window_opens() {
     assert!(!log.iter().any(|r| matches!(r, Req::Opacity(..))));
 
     // An invalid rule is reported by the loader.
-    let bad = victi_config::load_str::<MetatorConfig>(Path::new("x.toml"), "[[rules]]\napp_id = \"/\"\ntitle = \"//\"\n");
+    let bad =
+        victi_config::load_str::<MetatorConfig>(Path::new("x.toml"), "[[rules]]\napp_id = \"/\"\ntitle = \"//\"\n");
     assert!(bad.is_err());
     assert_eq!(h.finish(), Exit::Finished);
 }
@@ -591,7 +594,10 @@ fn the_new_actions_run_from_their_default_keys() {
     // Super+2 shows the empty second workspace, Super+1 comes back.
     h.press(KEY_2, MOD4);
     let log = h.update();
-    assert!(log.contains(&Req::Hide(s("w1"))) && log.contains(&Req::ClearFocus), "{log:#?}");
+    assert!(
+        log.contains(&Req::Hide(s("w1"))) && log.contains(&Req::ClearFocus),
+        "{log:#?}"
+    );
     h.press(KEY_1, MOD4);
     let log = h.update();
     assert!(log.contains(&Req::Focus(s("w1"))), "{log:#?}");
@@ -634,7 +640,10 @@ fn rules_pointer_bindings_and_focus_options_reload_live() {
     h.add_window("w1");
     h.add_window("w2");
     h.update();
-    assert!(h.fake.pointer_binding(BTN_LEFT, SUPER).is_some(), "the default pointer bindings");
+    assert!(
+        h.fake.pointer_binding(BTN_LEFT, SUPER).is_some(),
+        "the default pointer bindings"
+    );
 
     // Nothing follows the pointer yet.
     h.pointer_at(400.0, 400.0);
@@ -642,9 +651,7 @@ fn rules_pointer_bindings_and_focus_options_reload_live() {
     assert!(!log.iter().any(|r| matches!(r, Req::Focus(_))), "{log:#?}");
 
     // New rules, a pointer binding on another modifier, focus follows mouse.
-    let load = |source: &str| -> MetatorConfig {
-        victi_config::load_str(Path::new("metator.toml"), source).unwrap()
-    };
+    let load = |source: &str| -> MetatorConfig { victi_config::load_str(Path::new("metator.toml"), source).unwrap() };
     let config = load(
         "[focus]\nfollows_mouse = true\n\
          [[pointer_bindings]]\nchord = \"Alt+MouseLeft\"\naction = \"move-window\"\n\
@@ -653,8 +660,14 @@ fn rules_pointer_bindings_and_focus_options_reload_live() {
     tx.send(ConfigEvent::Updated(config.clone())).unwrap();
     h.pump_until("update_dirty", |f| f.dirty_requests > 0);
     let log = h.update();
-    assert!(h.fake.pointer_binding(BTN_LEFT, SUPER).is_none(), "the old binding is gone");
-    assert!(h.fake.pointer_binding(BTN_LEFT, ALT).is_some(), "Alt + left is registered");
+    assert!(
+        h.fake.pointer_binding(BTN_LEFT, SUPER).is_none(),
+        "the old binding is gone"
+    );
+    assert!(
+        h.fake.pointer_binding(BTN_LEFT, ALT).is_some(),
+        "Alt + left is registered"
+    );
     assert!(!log.is_empty());
 
     // Focus follows the mouse now: with the next update the window under it
@@ -685,8 +698,15 @@ fn rules_pointer_bindings_and_focus_options_reload_live() {
     let dirty = h.fake.dirty_requests;
     h.pump_until("update_dirty", |f| f.dirty_requests > dirty);
     h.update();
-    assert!(h.fake.pointer_binding(BTN_LEFT, ALT).is_some(), "the broken configuration was skipped");
-    assert_eq!(h.fake.dirty_requests, dirty + 1, "only the good one asked for an update");
+    assert!(
+        h.fake.pointer_binding(BTN_LEFT, ALT).is_some(),
+        "the broken configuration was skipped"
+    );
+    assert_eq!(
+        h.fake.dirty_requests,
+        dirty + 1,
+        "only the good one asked for an update"
+    );
 
     // The rule is gone in the last one: a new window is not floated.
     add_window_as(&mut h, "calc", "calculator2");

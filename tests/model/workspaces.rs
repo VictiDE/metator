@@ -10,7 +10,10 @@ use super::{SCREEN, add, close, command, model, rect, visible, w};
 /// shown one marked.
 fn shape(model: &Model) -> (Vec<usize>, usize) {
     let output = &model.outputs()[0];
-    (output.workspaces.iter().map(|ws| ws.windows.len()).collect(), output.active)
+    (
+        output.workspaces.iter().map(|ws| ws.windows.len()).collect(),
+        output.active,
+    )
 }
 
 #[test]
@@ -87,7 +90,11 @@ fn only_the_shown_workspace_is_visible_and_focus_is_remembered() {
     assert!(visible(&targets, 1));
     assert!(visible(&targets, 2));
     assert!(!visible(&targets, 3));
-    assert_eq!(targets.focus, Some(w(1)), "focus comes back to the window that had it here");
+    assert_eq!(
+        targets.focus,
+        Some(w(1)),
+        "focus comes back to the window that had it here"
+    );
 }
 
 #[test]
@@ -243,8 +250,16 @@ fn two_outputs() -> Model {
     let mut model = Model::new(Mode::Tiling, LayoutParams::default());
     // Added right first, so the order they appeared in is not the order on
     // the desktop.
-    model.apply(Input::OutputAdded { id: OutputId(2), key: "HDMI-A-1".into(), area: IRect::new(1920, 0, 1280, 1024) });
-    model.apply(Input::OutputAdded { id: OutputId(1), key: "DP-1".into(), area: SCREEN });
+    model.apply(Input::OutputAdded {
+        id: OutputId(2),
+        key: "HDMI-A-1".into(),
+        area: IRect::new(1920, 0, 1280, 1024),
+    });
+    model.apply(Input::OutputAdded {
+        id: OutputId(1),
+        key: "DP-1".into(),
+        area: SCREEN,
+    });
     model
 }
 
@@ -325,7 +340,10 @@ fn tags_say_where_a_window_is() {
     use metator::wire::{make_tag, parse_tag};
     assert_eq!(make_tag("DP-1", 2, false), "metator ws=DP-1:2");
     assert_eq!(parse_tag("metator ws=DP-1:2 min"), Some(("DP-1".into(), 2, true)));
-    assert_eq!(parse_tag(&make_tag("HEADLESS-1", 0, false)), Some(("HEADLESS-1".into(), 0, false)));
+    assert_eq!(
+        parse_tag(&make_tag("HEADLESS-1", 0, false)),
+        Some(("HEADLESS-1".into(), 0, false))
+    );
     assert_eq!(parse_tag("niri workspace=2"), None);
     assert_eq!(parse_tag("metator ws=DP-1:x"), None);
 }

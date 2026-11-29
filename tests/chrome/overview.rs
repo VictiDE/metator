@@ -112,10 +112,16 @@ fn the_pointer_hovers_and_picks() {
 fn a_new_layout_keeps_the_selection_on_its_window() {
     let m = Metrics::default();
     let mut o = Overview::default();
-    o.open(layout(AREA, &items(&[(600, 400), (600, 400), (600, 400)]), 1, &m), Some(WindowId(3)));
+    o.open(
+        layout(AREA, &items(&[(600, 400), (600, 400), (600, 400)]), 1, &m),
+        Some(WindowId(3)),
+    );
     assert_eq!(o.selected, 2);
     // Window 1 closed.
-    let rest: Vec<Item> = items(&[(600, 400), (600, 400), (600, 400)]).into_iter().skip(1).collect();
+    let rest: Vec<Item> = items(&[(600, 400), (600, 400), (600, 400)])
+        .into_iter()
+        .skip(1)
+        .collect();
     o.relayout(layout(AREA, &rest, 1, &m));
     assert_eq!(o.selected_window(), Some(WindowId(3)));
     o.close();

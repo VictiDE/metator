@@ -64,7 +64,11 @@ impl Shared {
 
     pub fn scene_on(&self, surface: u32) -> SceneId {
         let log = self.log.lock().unwrap();
-        log.started.iter().find(|(_, _, s)| *s == surface).map(|(_, id, _)| *id).expect("a scene on that surface")
+        log.started
+            .iter()
+            .find(|(_, _, s)| *s == surface)
+            .map(|(_, id, _)| *id)
+            .expect("a scene on that surface")
     }
 
     pub fn kinds(&self) -> Vec<Kind> {
@@ -141,7 +145,12 @@ impl Stage for TestStage {
     }
 
     fn set(&mut self, id: SceneId, values: &[Value]) {
-        self.shared.log.lock().unwrap().values.extend(values.iter().map(|v| (id, v.clone())));
+        self.shared
+            .log
+            .lock()
+            .unwrap()
+            .values
+            .extend(values.iter().map(|v| (id, v.clone())));
     }
 
     fn resize(
@@ -285,20 +294,32 @@ fn a_frame_follows_its_window() {
     // Tiled: a 2 px border is part of the slot; the client gets the rest.
     assert_eq!(super::position(&log, "w1"), Some((slot.0 + 2, slot.1 + 2)));
     assert_eq!(propose(&log, "w1"), Some((slot_size.0 - 4, slot_size.1 - 4)));
-    assert!(!log.iter().any(|r| matches!(r, Req::SyncNextCommit(_))), "nothing to draw round yet");
+    assert!(
+        !log.iter().any(|r| matches!(r, Req::SyncNextCommit(_))),
+        "nothing to draw round yet"
+    );
 
     // The window commits that size: the frame is drawn round it in this
     // update, committed after sync_next_commit and before update_finish.
     let (w, h_) = (slot_size.0 - 4, slot_size.1 - 4);
     h.resize("w1", w, h_);
     let log = h.update();
-    assert!(log.contains(&Req::DecorationOffset(s("w1"), -10, -10)), "reach 8 + border 2: {log:?}");
+    assert!(
+        log.contains(&Req::DecorationOffset(s("w1"), -10, -10)),
+        "reach 8 + border 2: {log:?}"
+    );
     let sync = index(&log, &Req::SyncNextCommit(s("w1")));
     let commit = index(&log, &Req::SurfaceCommit(surface));
     assert!(sync < commit && commit < index(&log, &Req::UpdateFinish));
-    assert!(log.contains(&Req::Clip(s("w1"), w, h_, [10.0; 4])), "rounded like the frame: {log:?}");
+    assert!(
+        log.contains(&Req::Clip(s("w1"), w, h_, [10.0; 4])),
+        "rounded like the frame: {log:?}"
+    );
     let scene = stage.scene_on(surface);
-    assert_eq!(stage.log.lock().unwrap().resized.last(), Some(&(scene, ((w + 20) as u32, (h_ + 20) as u32))));
+    assert_eq!(
+        stage.log.lock().unwrap().resized.last(),
+        Some(&(scene, ((w + 20) as u32, (h_ + 20) as u32)))
+    );
     // Its model size is the outer one: nothing moves.
     assert_eq!(propose(&log, "w1"), None);
 
@@ -307,7 +328,12 @@ fn a_frame_follows_its_window() {
     let log = h.update();
     assert!(!log.contains(&Req::SyncNextCommit(s("w1"))));
     assert!(
-        stage.log.lock().unwrap().values.contains(&(scene, Value::text("frame.title", "other"))),
+        stage
+            .log
+            .lock()
+            .unwrap()
+            .values
+            .contains(&(scene, Value::text("frame.title", "other"))),
         "the title reached the scene"
     );
 
@@ -337,7 +363,14 @@ fn windows_that_draw_their_own_get_no_frame_but_the_tiled_border() {
     let log = h.update();
     assert!(log.contains(&Req::DecorationOffset(s("w1"), -10, -10)), "{log:?}");
     let scene = stage.scene_on(surface);
-    assert!(stage.log.lock().unwrap().values.contains(&(scene, Value::fact("frame.look", "border"))));
+    assert!(
+        stage
+            .log
+            .lock()
+            .unwrap()
+            .values
+            .contains(&(scene, Value::fact("frame.look", "border")))
+    );
 
     // Free (stacking): their own title bar, nothing of metator's.
     h.press(super::KEY_SPACE, super::SUPER);
@@ -366,10 +399,20 @@ fn a_stacked_window_gets_a_title_bar_and_loses_it_maximized() {
     stage.send(scene, StageEvent::Maximize);
     h.settle_stage();
     let log = h.update();
-    assert!(log.iter().any(|r| matches!(r, Req::States(w, bits) if w == "w1" && bits & 1 != 0)), "{log:?}");
+    assert!(
+        log.iter()
+            .any(|r| matches!(r, Req::States(w, bits) if w == "w1" && bits & 1 != 0)),
+        "{log:?}"
+    );
     assert!(log.contains(&Req::DecorationOffset(s("w1"), 0, 0)));
-    assert!(log.contains(&Req::SyncNextCommit(s("w1"))), "redrawn without a frame, in step");
-    assert!(log.contains(&Req::Clip(s("w1"), 0, 0, [0.0; 4])), "no clip when maximized");
+    assert!(
+        log.contains(&Req::SyncNextCommit(s("w1"))),
+        "redrawn without a frame, in step"
+    );
+    assert!(
+        log.contains(&Req::Clip(s("w1"), 0, 0, [0.0; 4])),
+        "no clip when maximized"
+    );
 
     // The frame asks: close.
     stage.send(scene, StageEvent::Close);
@@ -409,13 +452,19 @@ fn minimize_hides_until_the_switcher_brings_it_back() {
     for name in ["w1", "w2"] {
         assert!(log.contains(&Req::View(s(name))), "{name} has no thumbnail: {log:#?}");
         assert!(
-            log.iter().any(|r| matches!(r, Req::Position(n, ..) if *n == format!("view {name}"))),
+            log.iter()
+                .any(|r| matches!(r, Req::Position(n, ..) if *n == format!("view {name}"))),
             "{log:#?}"
         );
     }
     assert_eq!(stage.kinds().last(), Some(&Kind::Switcher));
     let log = stage.log.lock().unwrap();
-    assert!(log.values.iter().any(|(_, v)| *v == Value::fact("sw.1.minimized", true)), "w2 listed as minimized");
+    assert!(
+        log.values
+            .iter()
+            .any(|(_, v)| *v == Value::fact("sw.1.minimized", true)),
+        "w2 listed as minimized"
+    );
 }
 
 #[test]
@@ -443,9 +492,16 @@ fn the_overview_scales_the_windows_and_comes_back() {
     assert!(log.contains(&Req::PlaceTop(format!("shell {}", shells[1]))));
     assert!(log.contains(&Req::FocusShell(shells[1])));
     for w in ["w1", "w2"] {
-        assert!(log.iter().any(|r| matches!(r, Req::Scale(n, s) if n == w && *s < 1.0)), "{w} scaled: {log:?}");
+        assert!(
+            log.iter().any(|r| matches!(r, Req::Scale(n, s) if n == w && *s < 1.0)),
+            "{w} scaled: {log:?}"
+        );
     }
-    assert_eq!(count(&log, |r| matches!(r, Req::Propose(..))), 0, "the windows keep their size");
+    assert_eq!(
+        count(&log, |r| matches!(r, Req::Propose(..))),
+        0,
+        "the windows keep their size"
+    );
     assert_eq!(stage.kinds().iter().filter(|k| **k == Kind::Overview).count(), 2);
 
     // Super+Tab again: back at scale 1, the surfaces go, focus comes back.
@@ -469,11 +525,17 @@ fn with_reduced_motion_the_overview_cuts() {
         log.iter()
             .any(|r| matches!(r, Req::Other(o) if o.starts_with("node w1 SetMotionInstant") && o.contains("Scale")))
     };
-    let spring_back = |log: &[Req]| log.iter().any(|r| matches!(r, Req::Spring(w, bits, _, _) if w == "w1" && bits & 4 != 0));
+    let spring_back = |log: &[Req]| {
+        log.iter()
+            .any(|r| matches!(r, Req::Spring(w, bits, _, _) if w == "w1" && bits & 4 != 0))
+    };
     h.press(0xff09, 64);
     let log = h.update();
     assert!(instant(&log), "position and scale change at once: {log:?}");
-    assert!(log.iter().any(|r| matches!(r, Req::Scale(w, s) if w == "w1" && *s < 1.0)));
+    assert!(
+        log.iter()
+            .any(|r| matches!(r, Req::Scale(w, s) if w == "w1" && *s < 1.0))
+    );
     // The next update gives the spring back.
     let log = h.update();
     assert!(spring_back(&log), "{log:?}");
@@ -495,8 +557,14 @@ fn a_new_window_waits_for_its_frames_first_picture() {
     h.resize("w1", 944, 1020);
     let log = h.update();
     let hide = index(&log, &Req::Hide(s("w1")));
-    assert!(hide < index(&log, &Req::UpdateFinish), "hidden in the update that would show it: {log:?}");
-    assert!(!log.iter().any(|r| matches!(r, Req::SyncNextCommit(_))), "nothing was committed in step");
+    assert!(
+        hide < index(&log, &Req::UpdateFinish),
+        "hidden in the update that would show it: {log:?}"
+    );
+    assert!(
+        !log.iter().any(|r| matches!(r, Req::SyncNextCommit(_))),
+        "nothing was committed in step"
+    );
     // Later updates keep it hidden while the frame is not drawn.
     let log = h.update();
     assert!(!log.contains(&Req::Show(s("w1"))), "{log:?}");
@@ -547,7 +615,10 @@ fn a_frame_whose_scene_stops_is_started_again() {
     // Its last commit, the one in step (its first came with its start).
     let commit = log.iter().rposition(|r| *r == Req::SurfaceCommit(second)).unwrap();
     assert!(index(&log, &Req::SyncNextCommit(s("w1"))) < commit);
-    assert!(index(&log, &Req::SurfaceDestroyed(first)) > commit, "the old one went after: {log:?}");
+    assert!(
+        index(&log, &Req::SurfaceDestroyed(first)) > commit,
+        "the old one went after: {log:?}"
+    );
     assert_eq!(stage.kinds(), [Kind::Frame, Kind::Frame]);
 
     // It fails again at once: the next start waits a moment, then comes.
@@ -555,10 +626,16 @@ fn a_frame_whose_scene_stops_is_started_again() {
     stage.send(scene, StageEvent::Lost("render failed".into()));
     h.settle_stage();
     let log = h.update();
-    assert!(!log.iter().any(|r| matches!(r, Req::Decoration(..))), "not at once: {log:?}");
+    assert!(
+        !log.iter().any(|r| matches!(r, Req::Decoration(..))),
+        "not at once: {log:?}"
+    );
     h.settle_stage(); // the pause's wake-up
     let log = h.update();
-    assert!(log.iter().any(|r| matches!(r, Req::Decoration(w, _) if w == "w1")), "{log:?}");
+    assert!(
+        log.iter().any(|r| matches!(r, Req::Decoration(w, _) if w == "w1")),
+        "{log:?}"
+    );
     assert_eq!(stage.kinds().len(), 3);
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
@@ -586,16 +663,30 @@ fn the_overviews_backdrop_is_started_again() {
     assert_eq!(shells.len(), 2);
     let backdrop = {
         let l = stage.log.lock().unwrap();
-        l.started.iter().filter(|(k, _, _)| *k == Kind::Overview).map(|(_, id, _)| *id).next().unwrap()
+        l.started
+            .iter()
+            .filter(|(k, _, _)| *k == Kind::Overview)
+            .map(|(_, id, _)| *id)
+            .next()
+            .unwrap()
     };
     stage.send(backdrop, StageEvent::Lost("Surface::configure failed".into()));
     h.settle_stage();
     let log = h.update();
     let again = overview_shells(&log);
     assert_eq!(again.len(), 1, "only the backdrop is made again: {log:?}");
-    assert!(h.fake.log.contains(&Req::ShellDestroyed(shells[0])), "the stopped one went");
-    assert!(log.contains(&Req::PlaceBottom(format!("shell {}", again[0]))), "below the windows: {log:?}");
-    assert!(!h.fake.log.contains(&Req::ShellDestroyed(shells[1])), "the overlay stays");
+    assert!(
+        h.fake.log.contains(&Req::ShellDestroyed(shells[0])),
+        "the stopped one went"
+    );
+    assert!(
+        log.contains(&Req::PlaceBottom(format!("shell {}", again[0]))),
+        "below the windows: {log:?}"
+    );
+    assert!(
+        !h.fake.log.contains(&Req::ShellDestroyed(shells[1])),
+        "the overlay stays"
+    );
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 
@@ -626,7 +717,10 @@ fn the_overview_hides_the_bar_and_leaves_the_notifications() {
     h.update();
     h.press(0xff09, 64);
     let log = h.update();
-    assert!(!log.contains(&Req::LayerShow(s("bar"))), "restored as it was: hidden: {log:?}");
+    assert!(
+        !log.contains(&Req::LayerShow(s("bar"))),
+        "restored as it was: hidden: {log:?}"
+    );
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 
@@ -643,14 +737,20 @@ fn a_tiled_window_of_another_size_than_its_slot() {
     let at = (slot.0 + (proposed.0 - 322) / 2, slot.1 + (proposed.1 - 226) / 2);
     assert_eq!(super::position(&log, "w1"), Some(at), "{log:?}");
     let scene = stage.scene_on(decoration_surface(&h.fake.log, "w1"));
-    assert_eq!(stage.log.lock().unwrap().resized.last(), Some(&(scene, (322 + 20, 226 + 20))));
+    assert_eq!(
+        stage.log.lock().unwrap().resized.last(),
+        Some(&(scene, (322 + 20, 226 + 20)))
+    );
     assert_eq!(propose(&log, "w1"), None, "still proposed its slot");
 
     // Larger: at the slot's corner, clipped to it, the frame round what shows.
     h.resize("w1", proposed.0 + 200, proposed.1);
     let log = h.update();
     assert_eq!(super::position(&log, "w1"), Some(slot));
-    assert!(log.contains(&Req::Clip(s("w1"), proposed.0, proposed.1, [10.0; 4])), "{log:?}");
+    assert!(
+        log.contains(&Req::Clip(s("w1"), proposed.0, proposed.1, [10.0; 4])),
+        "{log:?}"
+    );
     assert_eq!(
         stage.log.lock().unwrap().resized.last(),
         Some(&(scene, ((proposed.0 + 20) as u32, (proposed.1 + 20) as u32)))
@@ -660,7 +760,15 @@ fn a_tiled_window_of_another_size_than_its_slot() {
 
 /// The last value a scene got for a name.
 fn last_value(stage: &Shared, name: &str) -> Option<Value> {
-    stage.log.lock().unwrap().values.iter().rev().find(|(_, v)| v.name() == name).map(|(_, v)| v.clone())
+    stage
+        .log
+        .lock()
+        .unwrap()
+        .values
+        .iter()
+        .rev()
+        .find(|(_, v)| v.name() == name)
+        .map(|(_, v)| v.clone())
 }
 
 #[test]
@@ -694,7 +802,8 @@ fn the_switcher_shows_each_windows_icon() {
     h.update();
     let _ = std::fs::remove_file(&path);
     let row_of = |name: &str| {
-        (0..3).find(|i| last_value(&stage, &format!("sw.{i}.title")) == Some(Value::text(format!("sw.{i}.title"), name)))
+        (0..3)
+            .find(|i| last_value(&stage, &format!("sw.{i}.title")) == Some(Value::text(format!("sw.{i}.title"), name)))
     };
     let icon_of = |name: &str| match row_of(name).and_then(|i| last_value(&stage, &format!("sw.{i}.icon"))) {
         Some(Value::Text(_, t)) => t,
@@ -708,11 +817,21 @@ fn the_switcher_shows_each_windows_icon() {
         return;
     }
     let picture = icon_of("w1 - foot");
-    assert!(picture.starts_with('/') && picture.contains("metator-icons/w1.png?"), "{picture}");
+    assert!(
+        picture.starts_with('/') && picture.contains("metator-icons/w1.png?"),
+        "{picture}"
+    );
     let file = picture.split('?').next().unwrap().to_owned();
     assert_eq!(&std::fs::read(&file).unwrap()[1..4], b"PNG", "written as a PNG");
-    let letters: Vec<Value> = (0..3).filter_map(|i| last_value(&stage, &format!("sw.{i}.letter"))).collect();
-    assert!(letters.iter().any(|v| *v == Value::Text(v.name().to_owned(), "Z".into())), "{letters:?}");
+    let letters: Vec<Value> = (0..3)
+        .filter_map(|i| last_value(&stage, &format!("sw.{i}.letter")))
+        .collect();
+    assert!(
+        letters
+            .iter()
+            .any(|v| *v == Value::Text(v.name().to_owned(), "Z".into())),
+        "{letters:?}"
+    );
     // Closed: its picture's file goes.
     h.close("w1");
     h.update();
@@ -735,9 +854,17 @@ fn a_bell_flashes_the_frame_and_asks_for_attention() {
     let w1 = h.window("w1");
     h.manager().bell(Some(&w1));
     let log = h.update();
-    assert!(stage.log.lock().unwrap().emitted.contains(&(scene, "bell".into())), "the frame flashes");
     assert!(
-        stage.log.lock().unwrap().values.contains(&(scene, Value::fact("frame.urgent", true))),
+        stage.log.lock().unwrap().emitted.contains(&(scene, "bell".into())),
+        "the frame flashes"
+    );
+    assert!(
+        stage
+            .log
+            .lock()
+            .unwrap()
+            .values
+            .contains(&(scene, Value::fact("frame.urgent", true))),
         "and stays marked until it has focus: {log:?}"
     );
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);

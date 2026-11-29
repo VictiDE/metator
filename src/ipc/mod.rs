@@ -465,7 +465,11 @@ mod tests {
         assert_eq!(after.attention[0].window.as_deref(), Some("w1"));
         assert_eq!(after.attention[0].workspace, Some(1));
         let changed = events(Some(&before), &after);
-        assert!(changed.iter().any(|e| e["event"] == "attention" && e["attention"][0]["window"] == "w1"));
+        assert!(
+            changed
+                .iter()
+                .any(|e| e["event"] == "attention" && e["attention"][0]["window"] == "w1")
+        );
         assert!(after.outputs[0].workspaces[0].urgent);
         // The focused window's bell asks nothing; focusing 1 clears it.
         model.apply(Input::Bell { id: WindowId(2) });

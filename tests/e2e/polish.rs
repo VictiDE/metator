@@ -85,7 +85,14 @@ fn a_new_window_never_shows_without_its_frame() {
     );
     s.stub(
         "bg",
-        &["--layer", "bg=203040", "--layer-layer", "background", "--layer-anchor", "top,left,right,bottom"],
+        &[
+            "--layer",
+            "bg=203040",
+            "--layer-layer",
+            "background",
+            "--layer-anchor",
+            "top,left,right,bottom",
+        ],
     );
     s.settle();
     let border = expected(Look::Border);
@@ -119,14 +126,20 @@ fn a_new_window_never_shows_without_its_frame() {
                 if let (Some(x), Some(y)) = (x, y)
                     && p.at(x, y) == BACKGROUND
                 {
-                    apart.push(format!("{} (window {x0},{y0}..{x1},{y1}: bare at {x},{y})", path.display()));
+                    apart.push(format!(
+                        "{} (window {x0},{y0}..{x1},{y1}: bare at {x},{y})",
+                        path.display()
+                    ));
                     break;
                 }
             }
         }
         s.close_stub(app);
     }
-    eprintln!("{checked} recorded frames showed a new window; {} without its frame", apart.len());
+    eprintln!(
+        "{checked} recorded frames showed a new window; {} without its frame",
+        apart.len()
+    );
     assert!(checked > 0, "no recorded frame showed the windows");
     assert!(apart.is_empty(), "a window showed without its frame: {apart:#?}");
 }
@@ -153,7 +166,11 @@ fn a_scene_whose_render_fails_is_started_again() {
             files: &[],
             env: &[(
                 "METATOR_TEST_BREAK",
-                if super::gpu_hardware() { "overview" } else { "frame,overview" },
+                if super::gpu_hardware() {
+                    "overview"
+                } else {
+                    "frame,overview"
+                },
             )],
         },
     );
@@ -161,14 +178,24 @@ fn a_scene_whose_render_fails_is_started_again() {
     let border = expected(Look::Border);
     s.wait_for("a framed again", |st| frame_of(st, "a") == Some(border));
     s.ipc().request("action toggle-overview");
-    let st = s.wait_for("the overview, backdrop and overlay", |st| shells(st) == 2 && shells_shown(st));
+    let st = s.wait_for("the overview, backdrop and overlay", |st| {
+        shells(st) == 2 && shells_shown(st)
+    });
     s.picture("revived-overview");
     let log = std::fs::read_to_string(s.out.join("metator.log")).unwrap();
     // (The error goes on over several lines.)
     let stopped = log.lines().filter(|l| l.contains("chrome: the scene of the")).count();
-    let frame_broke = log.lines().any(|l| l.contains("chrome: the scene of the frame of window"));
-    assert!(frame_broke || super::gpu_hardware(), "the frame broke on lavapipe:\n{log}");
-    assert!(stopped > usize::from(frame_broke), "each break was started again: {stopped}\n{log}");
+    let frame_broke = log
+        .lines()
+        .any(|l| l.contains("chrome: the scene of the frame of window"));
+    assert!(
+        frame_broke || super::gpu_hardware(),
+        "the frame broke on lavapipe:\n{log}"
+    );
+    assert!(
+        stopped > usize::from(frame_broke),
+        "each break was started again: {stopped}\n{log}"
+    );
     assert!(log.contains("chrome: the scene of the overview's backdrop"), "{log}");
     assert_eq!(st["shells"].as_array().map(Vec::len), Some(2));
 }

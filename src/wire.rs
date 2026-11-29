@@ -515,12 +515,12 @@ impl Wm {
                     use crate::inbox::OutputRequest;
                     let id = |name: &str| self.model.outputs().iter().find(|o| o.key == name).map(|o| o.id);
                     let command = match &request {
-                        OutputRequest::FocusWorkspace { workspace, output } => id(output).map(|output| {
-                            crate::model::Command::FocusWorkspaceOn {
+                        OutputRequest::FocusWorkspace { workspace, output } => {
+                            id(output).map(|output| crate::model::Command::FocusWorkspaceOn {
                                 output,
                                 workspace: *workspace,
-                            }
-                        }),
+                            })
+                        }
                         OutputRequest::Focus(output) => id(output).map(crate::model::Command::FocusOutputId),
                     };
                     match command {
@@ -571,4 +571,3 @@ impl Dispatch<LimenNodeV1, ()> for Wm {
         }
     }
 }
-

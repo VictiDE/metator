@@ -22,7 +22,10 @@ fn layout_with(n: u64) -> Box<dyn Layout> {
 fn one_window_fills_the_first_column() {
     let layout = layout_with(1);
     let mut scroll = 0.0;
-    assert_eq!(arrange(&*layout, SCREEN, &mut scroll), [(w(1), IRect::new(8, 8, 948, 1064))]);
+    assert_eq!(
+        arrange(&*layout, SCREEN, &mut scroll),
+        [(w(1), IRect::new(8, 8, 948, 1064))]
+    );
     assert_eq!(scroll, 0.0);
 }
 
@@ -32,7 +35,10 @@ fn two_windows_fill_the_screen_with_gaps() {
     let mut scroll = 0.0;
     assert_eq!(
         arrange(&*layout, SCREEN, &mut scroll),
-        [(w(1), IRect::new(8, 8, 948, 1064)), (w(2), IRect::new(964, 8, 948, 1064))]
+        [
+            (w(1), IRect::new(8, 8, 948, 1064)),
+            (w(2), IRect::new(964, 8, 948, 1064))
+        ]
     );
     // 8 between the columns and 8 to the right edge.
     assert_eq!(964 - (8 + 948), 8);
@@ -132,7 +138,10 @@ fn windows_share_a_column_vertically() {
     assert!(layout.message(Message::ExpelFromColumn));
     assert_eq!(
         arrange(&*layout, SCREEN, &mut scroll),
-        [(w(1), IRect::new(8, 8, 948, 1064)), (w(2), IRect::new(964, 8, 948, 1064))]
+        [
+            (w(1), IRect::new(8, 8, 948, 1064)),
+            (w(2), IRect::new(964, 8, 948, 1064))
+        ]
     );
 }
 
@@ -147,13 +156,19 @@ fn removing_a_window_closes_its_column_and_focus_goes_left() {
     // The strip no longer needs to scroll: two columns fit.
     assert_eq!(
         arrange(&*layout, SCREEN, &mut scroll),
-        [(w(1), IRect::new(8, 8, 948, 1064)), (w(2), IRect::new(964, 8, 948, 1064))]
+        [
+            (w(1), IRect::new(8, 8, 948, 1064)),
+            (w(2), IRect::new(964, 8, 948, 1064))
+        ]
     );
     assert_eq!(scroll, 0.0);
 
     assert!(layout.remove(w(1)));
     assert_eq!(layout.active(), Some(w(2)));
-    assert_eq!(arrange(&*layout, SCREEN, &mut scroll), [(w(2), IRect::new(8, 8, 948, 1064))]);
+    assert_eq!(
+        arrange(&*layout, SCREEN, &mut scroll),
+        [(w(2), IRect::new(8, 8, 948, 1064))]
+    );
 
     assert!(layout.remove(w(2)));
     assert_eq!(layout.active(), None);
@@ -170,7 +185,10 @@ fn removing_from_a_shared_column_keeps_the_column() {
     let mut scroll = 0.0;
     assert_eq!(
         arrange(&*layout, SCREEN, &mut scroll),
-        [(w(1), IRect::new(8, 8, 948, 1064)), (w(2), IRect::new(964, 8, 948, 1064))]
+        [
+            (w(1), IRect::new(8, 8, 948, 1064)),
+            (w(2), IRect::new(964, 8, 948, 1064))
+        ]
     );
 }
 

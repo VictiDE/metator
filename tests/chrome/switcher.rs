@@ -19,7 +19,10 @@ fn entries(ids: &[u64]) -> Vec<Entry> {
 fn the_list_is_in_focus_history_order() {
     let w = |i| WindowId(i);
     // History has the most recent last; never focused ones come after.
-    assert_eq!(order(&[w(1), w(3), w(2)], &[w(1), w(2), w(3), w(4)]), [w(2), w(3), w(1), w(4)]);
+    assert_eq!(
+        order(&[w(1), w(3), w(2)], &[w(1), w(2), w(3), w(4)]),
+        [w(2), w(3), w(1), w(4)]
+    );
     // Windows that left the workspace are not listed.
     assert_eq!(order(&[w(9), w(1)], &[w(1)]), [w(1)]);
 }
@@ -120,11 +123,24 @@ fn windows_that_close_leave_the_list() {
 fn the_menu_offers_what_applies() {
     assert_eq!(
         menu::items(false, false, true, false, true),
-        [Item::Minimize, Item::Maximize, Item::Fullscreen, Item::Float, Item::WorkspaceDown, Item::Close]
+        [
+            Item::Minimize,
+            Item::Maximize,
+            Item::Fullscreen,
+            Item::Float,
+            Item::WorkspaceDown,
+            Item::Close
+        ]
     );
     assert_eq!(
         menu::items(true, true, false, true, false),
-        [Item::Minimize, Item::Restore, Item::Fullscreen, Item::WorkspaceUp, Item::Close]
+        [
+            Item::Minimize,
+            Item::Restore,
+            Item::Fullscreen,
+            Item::WorkspaceUp,
+            Item::Close
+        ]
     );
     assert!(Item::Close.danger());
 }

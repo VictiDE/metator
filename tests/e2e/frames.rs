@@ -104,7 +104,9 @@ pub(super) fn views_shown(state: &Value) -> usize {
 
 /// Every shell surface has a frame on screen.
 pub(super) fn shells_shown(state: &Value) -> bool {
-    state["shells"].as_array().is_some_and(|s| s.iter().all(|s| s["visible"] == true))
+    state["shells"]
+        .as_array()
+        .is_some_and(|s| s.iter().all(|s| s["visible"] == true))
 }
 
 impl Session {
@@ -198,7 +200,11 @@ fn frames_under_limen() {
         frame_of(st, "a") == Some(border) && frame_of(st, "b") == Some(border)
     });
     assert!(focused(&st, "b") && !focused(&st, "a"));
-    assert_eq!(rect(&st, "a"), [10, 10, 624, 700], "columns of 636 less the borders: {st}");
+    assert_eq!(
+        rect(&st, "a"),
+        [10, 10, 624, 700],
+        "columns of 636 less the borders: {st}"
+    );
     s.picture("tiled");
 
     // Stacking: a title bar with the buttons; the frame is part of the box
@@ -239,14 +245,19 @@ fn frames_under_limen() {
             sizes.insert(content(&st, "b"));
             if extra != full.1 {
                 let b = window(&st, "b").unwrap();
-                apart.push(format!("content {} frame {}", b["content"], b["decorations"][0]["size"]));
+                apart.push(format!(
+                    "content {} frame {}",
+                    b["content"], b["decorations"][0]["size"]
+                ));
             }
         }
     }
     s.debug(&format!("button {BTN_RIGHT} release"));
     s.key(KEY_LEFTMETA, false);
     // A frame that missed its update catches up at the next one.
-    s.wait_for("the frame at the window's size", |st| frame_of(st, "b").unwrap().1 == full.1);
+    s.wait_for("the frame at the window's size", |st| {
+        frame_of(st, "b").unwrap().1 == full.1
+    });
     let st = s.settle();
     let late = s.late_frames() - late_before;
     eprintln!(
@@ -258,7 +269,10 @@ fn frames_under_limen() {
     // A frame can only be out of step if it missed its update (metator logs
     // it): limen shows a window's held buffer after 300 ms anyway. On
     // software rendering under this load that happens; on a GPU it must not.
-    assert!(apart.is_empty() || late > 0, "frame and window apart with no late frame: {apart:?}");
+    assert!(
+        apart.is_empty() || late > 0,
+        "frame and window apart with no late frame: {apart:?}"
+    );
     assert!(sizes.len() >= 5, "the window was resized: {sizes:?}");
     let resized = rect(&st, "b");
 
@@ -266,14 +280,19 @@ fn frames_under_limen() {
     let t = title(&st, "b");
     s.drag(BTN_LEFT, t, (t.0 - 120.0, t.1 + 50.0), 12);
     let st = s.settle();
-    assert_eq!(rect(&st, "b"), [resized[0] - 120, resized[1] + 50, resized[2], resized[3]]);
+    assert_eq!(
+        rect(&st, "b"),
+        [resized[0] - 120, resized[1] + 50, resized[2], resized[3]]
+    );
 
     // The frame's left edge has the resize cursor (cursor shapes on the
     // window manager's socket); the title bar the arrow.
     let [x, y, w, h] = rect(&st, "b");
     let edge = ((x - 4) as f64, (y + h / 2) as f64);
     s.debug(&format!("pointer {} {}", edge.0, edge.1));
-    let cursor = s.wait_for("the resize cursor", |st| st["cursor"].as_str().is_some_and(|c| c.contains("resize")));
+    let cursor = s.wait_for("the resize cursor", |st| {
+        st["cursor"].as_str().is_some_and(|c| c.contains("resize"))
+    });
     eprintln!("cursor on the left edge: {}", cursor["cursor"]);
     // A drag on the frame's left edge resizes from there.
     s.drag(BTN_LEFT, edge, (edge.0 - 40.0, edge.1), 8);
@@ -301,7 +320,9 @@ fn frames_under_limen() {
     s.picture("menu");
     s.key(KEY_ESC, true);
     s.key(KEY_ESC, false);
-    s.wait_for("the menu to close", |st| menu_popup(st, "b").is_none() && focused(st, "b"));
+    s.wait_for("the menu to close", |st| {
+        menu_popup(st, "b").is_none() && focused(st, "b")
+    });
     let st = s.settle();
     s.click(title(&st, "b"), BTN_RIGHT);
     let st = s.wait_for("the window menu again", |st| menu_popup(st, "b").is_some());
@@ -314,19 +335,29 @@ fn frames_under_limen() {
             p.0 < x as f64 - m || p.0 > (x + w) as f64 + m || p.1 < y as f64 - m || p.1 > (y + h) as f64 + m
         })
     };
-    let desktop = [(1270.0, 710.0), (1270.0, 10.0), (10.0, 710.0), (640.0, 712.0), (10.0, 10.0)]
-        .into_iter()
-        .find(clear)
-        .expect("some of the desktop is bare");
+    let desktop = [
+        (1270.0, 710.0),
+        (1270.0, 10.0),
+        (10.0, 710.0),
+        (640.0, 712.0),
+        (10.0, 10.0),
+    ]
+    .into_iter()
+    .find(clear)
+    .expect("some of the desktop is bare");
     s.click(desktop, BTN_LEFT);
-    s.wait_for("the menu dismissed", |st| menu_popup(st, "b").is_none() && focused(st, "b"));
+    s.wait_for("the menu dismissed", |st| {
+        menu_popup(st, "b").is_none() && focused(st, "b")
+    });
 
     // Alt+Tab: the switcher lists the windows, releasing Alt focuses a.
     s.key(KEY_LEFTALT, true);
     s.key(KEY_TAB, true);
     s.key(KEY_TAB, false);
     // Each row with a live thumbnail of its window.
-    s.wait_for("the switcher", |st| shells(st) == 1 && shells_shown(st) && views_shown(st) == 2);
+    s.wait_for("the switcher", |st| {
+        shells(st) == 1 && shells_shown(st) && views_shown(st) == 2
+    });
     s.picture("switcher");
     s.key(KEY_LEFTALT, false);
     s.wait_for("a focused by the switcher", |st| shells(st) == 0 && focused(st, "a"));
@@ -360,7 +391,9 @@ fn frames_under_limen() {
 fn shells_inside(state: &Value, area: [i64; 4]) -> bool {
     state["shells"].as_array().is_some_and(|shells| {
         shells.iter().all(|s| {
-            let r: Vec<i64> = (0..4).map(|i| s["rect"][i].as_f64().unwrap_or(-1.0).round() as i64).collect();
+            let r: Vec<i64> = (0..4)
+                .map(|i| s["rect"][i].as_f64().unwrap_or(-1.0).round() as i64)
+                .collect();
             r[0] >= area[0] && r[1] >= area[1] && r[0] + r[2] <= area[0] + area[2] && r[1] + r[3] <= area[1] + area[3]
         })
     })
@@ -401,7 +434,10 @@ fn frames_switcher_and_overview_on_two_outputs() {
         let [x, y, w, h] = rect(st, app);
         x >= area[0] && x + w <= area[0] + area[2] && y >= area[1] && y + h <= area[1] + area[3]
     };
-    assert!(inside(&st, "a", LEFT) && inside(&st, "b", RIGHT) && inside(&st, "c", RIGHT), "{st}");
+    assert!(
+        inside(&st, "a", LEFT) && inside(&st, "b", RIGHT) && inside(&st, "c", RIGHT),
+        "{st}"
+    );
     s.picture("frames");
     let layout = s.out.join("frames-layout.png");
     s.debug(&format!("screenshot-layout {} 1", layout.display()));
@@ -412,9 +448,18 @@ fn frames_switcher_and_overview_on_two_outputs() {
     s.key(KEY_LEFTALT, true);
     s.key(KEY_TAB, true);
     s.key(KEY_TAB, false);
-    let st = s.wait_for("the switcher", |st| shells(st) == 1 && shells_shown(st) && views_shown(st) == 2);
-    assert!(shells_inside(&st, RIGHT), "the switcher is not on HEADLESS-2: {}", st["shells"]);
-    s.debug(&format!("screenshot {} HEADLESS-2", s.out.join("switcher-HEADLESS-2.png").display()));
+    let st = s.wait_for("the switcher", |st| {
+        shells(st) == 1 && shells_shown(st) && views_shown(st) == 2
+    });
+    assert!(
+        shells_inside(&st, RIGHT),
+        "the switcher is not on HEADLESS-2: {}",
+        st["shells"]
+    );
+    s.debug(&format!(
+        "screenshot {} HEADLESS-2",
+        s.out.join("switcher-HEADLESS-2.png").display()
+    ));
     s.key(KEY_LEFTALT, false);
     s.wait_for("the switcher gone", |st| shells(st) == 0);
 
@@ -422,10 +467,17 @@ fn frames_switcher_and_overview_on_two_outputs() {
     let before = rect(&st, "a");
     ipc.request("action toggle-overview");
     let st = s.wait_for("the overview", |st| shells(st) == 2 && shells_shown(st));
-    assert!(shells_inside(&st, RIGHT), "the overview is not on HEADLESS-2: {}", st["shells"]);
+    assert!(
+        shells_inside(&st, RIGHT),
+        "the overview is not on HEADLESS-2: {}",
+        st["shells"]
+    );
     assert!(inside(&st, "b", RIGHT) && inside(&st, "c", RIGHT));
     assert_eq!(rect(&st, "a"), before, "HEADLESS-1's window moved");
-    s.debug(&format!("screenshot {} HEADLESS-2", s.out.join("overview-HEADLESS-2.png").display()));
+    s.debug(&format!(
+        "screenshot {} HEADLESS-2",
+        s.out.join("overview-HEADLESS-2.png").display()
+    ));
     ipc.request("action toggle-overview");
     s.wait_for("the overview gone", |st| shells(st) == 0);
 }

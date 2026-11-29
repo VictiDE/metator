@@ -51,7 +51,11 @@ impl From<&victi_config::PointerBinding> for PointerBinding {
 /// The default pointer bindings (victi-config's): Super + left drag moves,
 /// Super + right drag resizes.
 pub fn default_pointer_bindings() -> Vec<PointerBinding> {
-    MetatorConfig::default().pointer_bindings.iter().map(Into::into).collect()
+    MetatorConfig::default()
+        .pointer_bindings
+        .iter()
+        .map(Into::into)
+        .collect()
 }
 
 /// Everything metator takes from settings beyond layout and key bindings.
@@ -128,12 +132,21 @@ mod tests {
 
     #[test]
     fn the_default_policy_is_the_default_configuration() {
-        assert_eq!(Policy::from_config(&MetatorConfig::default()).unwrap(), Policy::default());
+        assert_eq!(
+            Policy::from_config(&MetatorConfig::default()).unwrap(),
+            Policy::default()
+        );
         let pointer = default_pointer_bindings();
         assert_eq!(pointer.len(), 2);
-        assert_eq!((pointer[0].button, pointer[0].modifiers), (button::LEFT, Modifiers::SUPER));
+        assert_eq!(
+            (pointer[0].button, pointer[0].modifiers),
+            (button::LEFT, Modifiers::SUPER)
+        );
         assert_eq!(pointer[0].action, PointerAction::Move);
-        assert_eq!((pointer[1].button, pointer[1].modifiers), (button::RIGHT, Modifiers::SUPER));
+        assert_eq!(
+            (pointer[1].button, pointer[1].modifiers),
+            (button::RIGHT, Modifiers::SUPER)
+        );
         assert_eq!(pointer[1].action, PointerAction::Resize);
     }
 
@@ -189,7 +202,10 @@ mod tests {
         assert_eq!(r.workspace, Some(2));
         assert_eq!(r.output.as_deref(), Some("DP-1"));
         assert_eq!(r.column_width, Some(0.4));
-        assert_eq!((r.fullscreen, r.maximized, r.focus), (Some(false), Some(true), Some(false)));
+        assert_eq!(
+            (r.fullscreen, r.maximized, r.focus),
+            (Some(false), Some(true), Some(false))
+        );
         assert_eq!(r.opacity, Some(0.5));
         assert_eq!(rules[1].position, Some(Position::Centre));
         assert_eq!(rules[1].app_id, None);

@@ -42,7 +42,11 @@ impl Item {
 
 /// What the menu offers for a window in this state.
 pub fn items(maximized: bool, floating: bool, tiling: bool, above: bool, below: bool) -> Vec<Item> {
-    let mut out = vec![Item::Minimize, if maximized { Item::Restore } else { Item::Maximize }, Item::Fullscreen];
+    let mut out = vec![
+        Item::Minimize,
+        if maximized { Item::Restore } else { Item::Maximize },
+        Item::Fullscreen,
+    ];
     if tiling {
         out.push(if floating { Item::Tile } else { Item::Float });
     }

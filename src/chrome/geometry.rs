@@ -207,7 +207,10 @@ impl Insets {
 
     /// The outer box around content at `inner`.
     pub fn outer_rect(&self, inner: IRect) -> IRect {
-        IRect::from_parts(Point::new(inner.x - self.left, inner.y - self.top), self.outer(inner.size()))
+        IRect::from_parts(
+            Point::new(inner.x - self.left, inner.y - self.top),
+            self.outer(inner.size()),
+        )
     }
 
     /// Size hints of the content as size hints of the outer box (0, no
@@ -452,7 +455,14 @@ pub fn hit(look: Look, m: &Metrics, layout: &ButtonLayout, inner: Size, x: f64, 
     let near_top = y < c;
     let near_bottom = y >= h - c;
     let side = f64::from(reach + insets.left.max(1));
-    let top_band = f64::from(reach + if look == Look::Full { TOP_GRIP } else { insets.top.max(1) });
+    let top_band = f64::from(
+        reach
+            + if look == Look::Full {
+                TOP_GRIP
+            } else {
+                insets.top.max(1)
+            },
+    );
     let bottom_band = f64::from(reach + insets.bottom.max(1));
     let on_left = x < side;
     let on_right = x >= w - side;
@@ -498,10 +508,13 @@ pub fn button_centre(look: Look, m: &Metrics, layout: &ButtonLayout, inner: Size
     let insets = Insets::of(look, m);
     let reach = reach(look, m);
     let outer = insets.outer(inner);
-    buttons(look, m, layout, outer.w).into_iter().find(|(b, _)| *b == which).map(|(_, r)| {
-        (
-            f64::from(r.x - reach - insets.left) + f64::from(r.w) / 2.0,
-            f64::from(r.y - reach - insets.top) + f64::from(r.h) / 2.0,
-        )
-    })
+    buttons(look, m, layout, outer.w)
+        .into_iter()
+        .find(|(b, _)| *b == which)
+        .map(|(_, r)| {
+            (
+                f64::from(r.x - reach - insets.left) + f64::from(r.w) / 2.0,
+                f64::from(r.y - reach - insets.top) + f64::from(r.h) / 2.0,
+            )
+        })
 }

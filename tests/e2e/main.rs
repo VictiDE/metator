@@ -25,8 +25,8 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 mod frames;
-mod polish;
 mod outputs;
+mod polish;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const LAVAPIPE_ICD: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";
@@ -79,7 +79,10 @@ fn command(program: &Path, runtime: &Path) -> Command {
         .env_remove("WAYLAND_SOCKET")
         .env_remove("DISPLAY")
         .env_remove("METATOR_SOCKET")
-        .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}/no-bus", runtime.display()))
+        .env(
+            "DBUS_SESSION_BUS_ADDRESS",
+            format!("unix:path={}/no-bus", runtime.display()),
+        )
         .stdin(Stdio::null());
     if !gpu_hardware() {
         command.env("VK_ICD_FILENAMES", LAVAPIPE_ICD);
@@ -152,7 +155,10 @@ impl Session {
             // limen keeps a window's new buffer held until its synced frame
             // is ready, so explicit sync stays on.
             .args(std::env::var("E2E_LIMEN_ARGS").unwrap_or_default().split_whitespace())
-            .env("RUST_LOG", std::env::var("E2E_LIMEN_LOG").unwrap_or_else(|_| "info".into()))
+            .env(
+                "RUST_LOG",
+                std::env::var("E2E_LIMEN_LOG").unwrap_or_else(|_| "info".into()),
+            )
             .stdout(stdout)
             .stderr(stderr)
             .spawn()
@@ -163,7 +169,11 @@ impl Session {
                 stream.set_read_timeout(Some(TIMEOUT)).unwrap();
                 break BufReader::new(stream);
             }
-            assert!(Instant::now() < deadline, "limen's debug socket never appeared; see {}", out.display());
+            assert!(
+                Instant::now() < deadline,
+                "limen's debug socket never appeared; see {}",
+                out.display()
+            );
             std::thread::sleep(Duration::from_millis(50));
         };
         let mut session = Session {
@@ -186,7 +196,10 @@ impl Session {
             .env("WAYLAND_DISPLAY", format!("{SOCKET}-wm"))
             // As the session launcher sets it.
             .env("LIMEN_WM_DISPLAY", format!("{SOCKET}-wm"))
-            .env("METATOR_LOG", std::env::var("E2E_METATOR_LOG").unwrap_or_else(|_| "debug".into()))
+            .env(
+                "METATOR_LOG",
+                std::env::var("E2E_METATOR_LOG").unwrap_or_else(|_| "debug".into()),
+            )
             .env("PLEAMAR_NO_PORTAL", "1")
             .envs(setup.env.iter().copied())
             .arg("--config-dir")
@@ -350,7 +363,10 @@ impl Ipc {
             if matches(&event) {
                 return event;
             }
-            assert!(event["event"].is_string(), "not an event while waiting for {what}: {event}");
+            assert!(
+                event["event"].is_string(),
+                "not an event while waiting for {what}: {event}"
+            );
         }
     }
 }
@@ -408,7 +424,10 @@ fn metator_under_limen() {
     let state = &ipc.request("state")["state"];
     assert_eq!(state["mode"], "tiling");
     assert_eq!(state["focus"]["app_id"], "b");
-    assert_eq!(state["outputs"][0]["usable_area"], serde_json::json!([0, 32, 1280, 688]));
+    assert_eq!(
+        state["outputs"][0]["usable_area"],
+        serde_json::json!([0, 32, 1280, 688])
+    );
     assert_eq!(state["outputs"][0]["workspaces"][0]["windows"], 2);
     let mut events = s.ipc();
     events.request("subscribe");
@@ -462,7 +481,10 @@ fn metator_under_limen() {
     // The bar learns about focus changes.
     ipc.request("action focus-right");
     let focus = events.until("focus on a", |e| e["event"] == "focus" && e["focus"]["app_id"] == "a");
-    assert_eq!(focus["focus"]["output"], ipc.request("state")["state"]["outputs"][0]["name"]);
+    assert_eq!(
+        focus["focus"]["output"],
+        ipc.request("state")["state"]["outputs"][0]["name"]
+    );
 }
 
 /// Kills the process whose pid is in a file, when dropped.

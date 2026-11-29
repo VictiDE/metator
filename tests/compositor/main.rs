@@ -21,10 +21,10 @@ use limen_protocols::window_management::server::{
     limen_window_manager_v1::LimenWindowManagerV1,
     limen_window_v1::LimenWindowV1,
 };
-use wayland_server::backend::GlobalId;
-use wayland_server::protocol::wl_output::WlOutput;
 use metator::{Exit, Options};
 use victi_config::{Binding, ConfigEvent, MetatorConfig};
+use wayland_server::backend::GlobalId;
+use wayland_server::protocol::wl_output::WlOutput;
 use wayland_server::{Client, Display, DisplayHandle, Resource};
 
 use fake::{Fake, LayerData, OutputGlobal, Req, WindowData, WindowState};
@@ -200,12 +200,9 @@ impl Harness {
     /// (what `limen_output_v1.wl_output` sends) and its id. An output added
     /// with that name reports the connector with `limen_output_v1.name`.
     fn add_wl_output(&mut self, connector: &str) -> (u32, GlobalId) {
-        let id = self.handle.create_global::<Fake, WlOutput, OutputGlobal>(
-            4,
-            OutputGlobal {
-                name: connector.into(),
-            },
-        );
+        let id = self
+            .handle
+            .create_global::<Fake, WlOutput, OutputGlobal>(4, OutputGlobal { name: connector.into() });
         self.globals += 1;
         self.connectors.insert(self.globals, connector.into());
         (self.globals, id)
@@ -289,7 +286,9 @@ impl Harness {
         window.identifier(name.into());
         window.app_id(Some("foot".into()));
         window.title(Some(format!("{name} - foot")));
-        window.decoration_hint(limen_protocols::window_management::server::limen_window_v1::DecorationHint::PrefersServer);
+        window.decoration_hint(
+            limen_protocols::window_management::server::limen_window_v1::DecorationHint::PrefersServer,
+        );
         self.fake.windows.insert(
             name.into(),
             WindowState {
@@ -335,7 +334,11 @@ impl Harness {
         self.pump_until("update_finish", |f| f.updates_finished > finished);
         let log = self.fake.log[start..].to_vec();
         assert_eq!(log.last(), Some(&Req::UpdateFinish));
-        assert!(self.fake.violations.is_empty(), "violations: {:?}", self.fake.violations);
+        assert!(
+            self.fake.violations.is_empty(),
+            "violations: {:?}",
+            self.fake.violations
+        );
         log
     }
 
@@ -343,7 +346,9 @@ impl Harness {
     fn finish(&mut self) -> Exit {
         self.between_updates();
         self.manager().finished();
-        self.pump_until("metator to destroy the manager", |f| f.log.contains(&Req::ManagerDestroyed));
+        self.pump_until("metator to destroy the manager", |f| {
+            f.log.contains(&Req::ManagerDestroyed)
+        });
         let wm = self.wm.take().unwrap();
         let deadline = Instant::now() + Duration::from_secs(10);
         while !wm.is_finished() {
@@ -428,7 +433,11 @@ fn metator_lays_out_windows_and_follows_bindings() {
     assert!(log.contains(&Req::NodeDestroyed(s("w1"))));
     assert!(log.contains(&Req::WindowDestroyed(s("w1"))));
     assert_eq!(position(&log, "w2"), Some((8, 48)));
-    assert_eq!(count(&log, |r| matches!(r, Req::Propose(..) | Req::Focus(_))), 0, "{log:#?}");
+    assert_eq!(
+        count(&log, |r| matches!(r, Req::Propose(..) | Req::Focus(_))),
+        0,
+        "{log:#?}"
+    );
 
     // Two more windows open to the right; the strip scrolls so the newest
     // is fully visible, which pushes w2 off the left edge.
@@ -450,7 +459,11 @@ fn metator_lays_out_windows_and_follows_bindings() {
     for name in ["w2", "w3", "w4"] {
         assert!(log.contains(&Req::States(s(name), 0)), "{name} is no longer tiled");
     }
-    assert_eq!(count(&log, |r| matches!(r, Req::Propose(..) | Req::PlaceTop(_))), 0, "{log:#?}");
+    assert_eq!(
+        count(&log, |r| matches!(r, Req::Propose(..) | Req::PlaceTop(_))),
+        0,
+        "{log:#?}"
+    );
 
     // Super+Space again: back to the slots.
     h.press(KEY_SPACE, SUPER);
@@ -576,7 +589,14 @@ fn a_restarted_metator_rebuilds_its_state_from_what_is_announced() {
     assert!(second.contains(&Req::GetNode(s("w1"))) && second.contains(&Req::GetNode(s("w2"))));
     assert_eq!(position(&second, "w1"), None, "{second:#?}");
     assert_eq!(position(&second, "w2"), None, "{second:#?}");
-    assert_eq!(count(&second, |r| matches!(r, Req::PlaceTop(_) | Req::Focus(_) | Req::Show(_))), 0, "{second:#?}");
+    assert_eq!(
+        count(&second, |r| matches!(
+            r,
+            Req::PlaceTop(_) | Req::Focus(_) | Req::Show(_)
+        )),
+        0,
+        "{second:#?}"
+    );
     // The focus it adopted is the model's: a new window takes it from w1.
     h.add_window("w3");
     let third = h.update();
@@ -600,7 +620,11 @@ fn a_restarted_metator_moves_what_is_not_where_it_belongs() {
     assert_eq!(position(&log, "w1"), Some((8, 48)), "{log:#?}");
     assert!(log.contains(&Req::Hide(s("w2"))), "{log:#?}");
     // The stacking is already the model's.
-    assert_eq!(count(&log, |r| matches!(r, Req::PlaceTop(_) | Req::Show(_))), 0, "{log:#?}");
+    assert_eq!(
+        count(&log, |r| matches!(r, Req::PlaceTop(_) | Req::Show(_))),
+        0,
+        "{log:#?}"
+    );
     // Nothing had focus: the model's choice, the newest window, is sent.
     assert!(log.contains(&Req::Focus(s("w1"))));
     assert_eq!(h.finish(), Exit::Finished);
@@ -617,12 +641,21 @@ fn windows_carry_where_they_are_to_the_next_metator() {
     desktop(&mut h);
     h.add_window("w1");
     let log = h.update();
-    assert!(log.contains(&Req::Tag(s("w1"), s("metator ws=wl_output-30:0"))), "{log:#?}");
+    assert!(
+        log.contains(&Req::Tag(s("w1"), s("metator ws=wl_output-30:0"))),
+        "{log:#?}"
+    );
     // Only a change is sent again.
     h.add_window("w2");
     let log = h.update();
-    assert!(log.contains(&Req::Tag(s("w2"), s("metator ws=wl_output-30:0"))), "{log:#?}");
-    assert!(!log.iter().any(|r| matches!(r, Req::Tag(w, _) if w == "w1")), "{log:#?}");
+    assert!(
+        log.contains(&Req::Tag(s("w2"), s("metator ws=wl_output-30:0"))),
+        "{log:#?}"
+    );
+    assert!(
+        !log.iter().any(|r| matches!(r, Req::Tag(w, _) if w == "w1")),
+        "{log:#?}"
+    );
     assert_eq!(h.finish(), Exit::Finished);
 
     // The next metator: w1 was on the second workspace, w2 on the shown
@@ -635,9 +668,15 @@ fn windows_carry_where_they_are_to_the_next_metator() {
     h.window("w2").tag(s("metator ws=wl_output-30:0"));
     h.focused(Some("w2"));
     let log = h.update();
-    assert!(log.contains(&Req::Hide(s("w1"))), "w1 is on a workspace not shown: {log:#?}");
+    assert!(
+        log.contains(&Req::Hide(s("w1"))),
+        "w1 is on a workspace not shown: {log:#?}"
+    );
     assert!(!log.contains(&Req::Hide(s("w2"))), "{log:#?}");
-    assert!(!log.iter().any(|r| matches!(r, Req::Tag(..))), "the tags say where they are: {log:#?}");
+    assert!(
+        !log.iter().any(|r| matches!(r, Req::Tag(..))),
+        "the tags say where they are: {log:#?}"
+    );
     assert_eq!(h.finish(), Exit::Finished);
 }
 
@@ -658,7 +697,11 @@ fn activation_and_urgency_from_limen_reach_the_model() {
     // w2 asks for attention; nothing moves, nothing is focused.
     h.window("w2").urgent(1);
     let log = h.update();
-    assert_eq!(count(&log, |r| matches!(r, Req::Focus(_) | Req::Position(..))), 0, "{log:#?}");
+    assert_eq!(
+        count(&log, |r| matches!(r, Req::Focus(_) | Req::Position(..))),
+        0,
+        "{log:#?}"
+    );
     assert_eq!(h.finish(), Exit::Finished);
 }
 
@@ -674,7 +717,10 @@ fn metator_exits_cleanly_when_the_connection_closes() {
     drop(h);
     let deadline = Instant::now() + Duration::from_secs(10);
     while !wm.is_finished() {
-        assert!(Instant::now() < deadline, "metator did not notice the closed connection");
+        assert!(
+            Instant::now() < deadline,
+            "metator did not notice the closed connection"
+        );
         thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(wm.join().unwrap().unwrap(), Exit::Disconnected);
@@ -796,7 +842,10 @@ mod strictness {
             },
         );
         assert_eq!(code, 1, "sequence_order");
-        assert!(h.fake.log.contains(&Req::GetNode(s("w1"))), "get_node is allowed at any time");
+        assert!(
+            h.fake.log.contains(&Req::GetNode(s("w1"))),
+            "get_node is allowed at any time"
+        );
         assert!(h.fake.errors[0].contains("SetPosition"), "{:?}", h.fake.errors);
     }
 }

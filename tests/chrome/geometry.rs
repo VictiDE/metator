@@ -28,7 +28,11 @@ fn looks_follow_the_window_state() {
     assert_eq!(look(tiled, TiledLook::Border), Look::Border);
     assert_eq!(look(tiled, TiledLook::Title), Look::Full);
     assert_eq!(look(tiled, TiledLook::None), Look::None);
-    assert_eq!(look(maximized, TiledLook::Title), Look::None, "maximized windows have no frame");
+    assert_eq!(
+        look(maximized, TiledLook::Title),
+        Look::None,
+        "maximized windows have no frame"
+    );
     assert_eq!(look(fullscreen, TiledLook::Title), Look::None);
 }
 
@@ -36,8 +40,24 @@ fn looks_follow_the_window_state() {
 fn insets_make_the_outer_box() {
     let m = m();
     let full = Insets::of(Look::Full, &m);
-    assert_eq!(full, Insets { left: 2, top: 32, right: 2, bottom: 2 });
-    assert_eq!(Insets::of(Look::Border, &m), Insets { left: 2, top: 2, right: 2, bottom: 2 });
+    assert_eq!(
+        full,
+        Insets {
+            left: 2,
+            top: 32,
+            right: 2,
+            bottom: 2
+        }
+    );
+    assert_eq!(
+        Insets::of(Look::Border, &m),
+        Insets {
+            left: 2,
+            top: 2,
+            right: 2,
+            bottom: 2
+        }
+    );
     assert_eq!(Insets::of(Look::None, &m), Insets::NONE);
 
     // Layouts place the outer box; the client gets the inner size.
@@ -82,7 +102,11 @@ fn the_clip_is_concentric_with_the_frame() {
     let m = m();
     let c = clip(Look::Full, &m, Size::new(400, 300)).unwrap();
     assert_eq!(c.size, Size::new(400, 300));
-    assert_eq!(c.radii, [0.0, 0.0, 10.0, 10.0], "square under the title bar, rounded below");
+    assert_eq!(
+        c.radii,
+        [0.0, 0.0, 10.0, 10.0],
+        "square under the title bar, rounded below"
+    );
     let b = clip(Look::Border, &m, Size::new(400, 300)).unwrap();
     assert_eq!(b.radii, [10.0; 4]);
     assert!(clip(Look::None, &m, Size::new(400, 300)).is_none());
@@ -90,7 +114,10 @@ fn the_clip_is_concentric_with_the_frame() {
 
 #[test]
 fn button_layouts_parse() {
-    assert_eq!(ButtonLayout::parse(":minimize,maximize,close").unwrap(), ButtonLayout::default());
+    assert_eq!(
+        ButtonLayout::parse(":minimize,maximize,close").unwrap(),
+        ButtonLayout::default()
+    );
     let l = ButtonLayout::parse("close:maximize").unwrap();
     assert_eq!(l.left, [Button::Close]);
     assert_eq!(l.right, [Button::Maximize]);

@@ -99,7 +99,6 @@ impl KeyBindings {
             r.proxy.destroy();
         }
     }
-
 }
 
 impl Dispatch<LimenKeyBindingV1, ()> for Wm {

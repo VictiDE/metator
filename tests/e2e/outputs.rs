@@ -80,7 +80,10 @@ fn wait_outputs(
         if ready(&outputs) {
             return outputs;
         }
-        assert!(std::time::Instant::now() < deadline, "timed out waiting for {what}: {outputs:?}");
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}: {outputs:?}"
+        );
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
 }
@@ -159,7 +162,10 @@ fn windows_and_workspaces_live_on_their_outputs() {
     s.wait_for("DP-7 gone", |st| st["outputs"].as_array().unwrap().len() == 1);
     s.debug("output-add 1920x1080@1.5:name=DP-7:make=Acme:model=Wide:serial=B2");
     let st = s.wait_for("the other monitor", |st| st["outputs"].as_array().unwrap().len() == 2);
-    assert!(!(visible(&st, "b") && inside(&st, "b", RIGHT)), "another monitor took b's workspace");
+    assert!(
+        !(visible(&st, "b") && inside(&st, "b", RIGHT)),
+        "another monitor took b's workspace"
+    );
 }
 
 /// Three outputs of different sizes and scales: focus walks across them;
@@ -199,7 +205,11 @@ fn windows_are_dragged_across_outputs() {
     let [x, y, w, h] = rect(&st, "a");
     let from = ((x + w / 2) as f64, (y + h / 2) as f64);
     let st = s.super_drag(BTN_LEFT, from, (1900.0, 360.0));
-    assert!(inside(&st, "a", RIGHT), "a did not land on HEADLESS-2: {:?}", rect(&st, "a"));
+    assert!(
+        inside(&st, "a", RIGHT),
+        "a did not land on HEADLESS-2: {:?}",
+        rect(&st, "a")
+    );
     assert!(inside(&st, "b", LEFT));
     wait_outputs(&mut s, "a on HEADLESS-2", |o| (o[0].1, o[1].1, o[2].1) == (1, 1, 1));
 

@@ -19,7 +19,9 @@ fn every_default_binding_has_a_keysym_and_a_model_command_or_spawn() {
         ("Super+Tab", Action::ToggleOverview),
     ] {
         assert!(
-            defaults.iter().any(|b| b.chord.to_string() == chord && b.action == action),
+            defaults
+                .iter()
+                .any(|b| b.chord.to_string() == chord && b.action == action),
             "{chord} is not bound to {action:?} by default"
         );
     }
@@ -28,10 +30,7 @@ fn every_default_binding_has_a_keysym_and_a_model_command_or_spawn() {
         match (&binding.action, dispatch(&binding.action)) {
             (Action::Spawn { .. }, Dispatch::Spawn(_)) => {}
             (_, Dispatch::Model(_)) => {}
-            (
-                Action::SwitcherNext | Action::SwitcherPrevious | Action::ToggleOverview,
-                Dispatch::Chrome(_),
-            ) => {}
+            (Action::SwitcherNext | Action::SwitcherPrevious | Action::ToggleOverview, Dispatch::Chrome(_)) => {}
             (action, other) => panic!("{action:?} dispatches to {other:?}"),
         }
     }
@@ -42,7 +41,10 @@ fn chords_become_keysyms_and_protocol_masks() {
     assert_eq!(keys::chord(&chord("Super+Q")), Some((0x71, keys::mask::MOD4)));
     assert_eq!(
         keys::chord(&chord("Super+Shift+Ctrl+Alt+Return")),
-        Some((0xff0d, keys::mask::MOD4 | keys::mask::SHIFT | keys::mask::CTRL | keys::mask::MOD1))
+        Some((
+            0xff0d,
+            keys::mask::MOD4 | keys::mask::SHIFT | keys::mask::CTRL | keys::mask::MOD1
+        ))
     );
     assert_eq!(keys::chord(&chord("F12")), Some((0xffc9, 0)));
 }
@@ -61,17 +63,29 @@ fn the_new_actions_map_to_commands() {
         command(Action::ConsumeIntoColumnRight),
         Command::Layout(Message::ConsumeIntoColumn(Horizontal::Right))
     );
-    assert_eq!(command(Action::ExpelFromColumn), Command::Layout(Message::ExpelFromColumn));
+    assert_eq!(
+        command(Action::ExpelFromColumn),
+        Command::Layout(Message::ExpelFromColumn)
+    );
     let (Command::Layout(Message::ResizeColumn(grow)), Command::Layout(Message::ResizeColumn(shrink))) =
         (command(Action::GrowColumn), command(Action::ShrinkColumn))
     else {
         panic!("resize commands");
     };
     assert!(grow > 0.0 && shrink == -grow);
-    assert_eq!(command(Action::MoveWindowToWorkspaceUp), Command::MoveWindowToWorkspace(Vertical::Up));
-    assert_eq!(command(Action::MoveWindowToWorkspaceDown), Command::MoveWindowToWorkspace(Vertical::Down));
+    assert_eq!(
+        command(Action::MoveWindowToWorkspaceUp),
+        Command::MoveWindowToWorkspace(Vertical::Up)
+    );
+    assert_eq!(
+        command(Action::MoveWindowToWorkspaceDown),
+        Command::MoveWindowToWorkspace(Vertical::Down)
+    );
     assert_eq!(command(Action::FocusOutputLeft), Command::FocusOutput(Horizontal::Left));
-    assert_eq!(command(Action::FocusOutputRight), Command::FocusOutput(Horizontal::Right));
+    assert_eq!(
+        command(Action::FocusOutputRight),
+        Command::FocusOutput(Horizontal::Right)
+    );
 }
 
 #[test]
@@ -82,9 +96,18 @@ fn the_new_actions_dispatch_to_model_commands() {
     };
     assert_eq!(command(Action::ToggleMaximize), Command::ToggleMaximize);
     assert_eq!(command(Action::ToggleFullscreen), Command::ToggleFullscreen);
-    assert_eq!(command(Action::MoveWindowToOutputLeft), Command::MoveWindowToOutput(Horizontal::Left));
-    assert_eq!(command(Action::MoveWindowToOutputRight), Command::MoveWindowToOutput(Horizontal::Right));
-    assert_eq!(command(Action::FocusWorkspace { workspace: 4 }), Command::FocusWorkspace(4));
+    assert_eq!(
+        command(Action::MoveWindowToOutputLeft),
+        Command::MoveWindowToOutput(Horizontal::Left)
+    );
+    assert_eq!(
+        command(Action::MoveWindowToOutputRight),
+        Command::MoveWindowToOutput(Horizontal::Right)
+    );
+    assert_eq!(
+        command(Action::FocusWorkspace { workspace: 4 }),
+        Command::FocusWorkspace(4)
+    );
 }
 
 #[test]

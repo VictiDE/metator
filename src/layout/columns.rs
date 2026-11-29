@@ -419,7 +419,9 @@ impl Layout for Columns {
         let dragged = self.find(window);
         // The dragged window's column vanishes when it held only that
         // window: indices to its right shift by one.
-        let alone = dragged.filter(|&(c, _)| self.columns[c].windows.len() == 1).map(|(c, _)| c);
+        let alone = dragged
+            .filter(|&(c, _)| self.columns[c].windows.len() == 1)
+            .map(|(c, _)| c);
         let rest_index = |c: usize| match alone {
             Some(d) if c > d => c - 1,
             _ => c,
