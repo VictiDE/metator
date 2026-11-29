@@ -19,7 +19,7 @@ metator/
     lib.rs
     conn.rs            the Wayland connection and the update sequence
     wire.rs            the connection's side of everything newer: feeding the
-                       model, extra targets, effects, node and wl_output events
+                       model, extra targets, effects, node events
     mirror/            what the compositor reports
       window.rs  output.rs  seat.rs  layer.rs
     model/             metator's own state; no Wayland types in here
@@ -185,7 +185,7 @@ The actions victi-config would need for the new commands, so they can be bound t
 
 ## Outputs
 
-Outputs are keyed by a name that survives unplugging. limen names the wl_output global of each output (`limen_output_v1.wl_output`); metator binds that wl_output (version 4) to learn its connector name (`DP-1`) and gives it to the model as the output's key (`Input::OutputKey`). Until the name arrives (one roundtrip; metator asks for an update when it does) and on compositors without `wl_output.name`, the key is `wl_output-N`. A key that changes pulls back the workspaces that came from an output with that key.
+Outputs are keyed by a name that survives unplugging: the connector name (`DP-1`) that limen sends with each output (`limen_output_v1.name`), which is the key the model gets the output with (`MirrorOutput::key`); a name that changes later goes in as `Input::OutputKey`. Without a name (another compositor) the key is `wl_output-N`. A key that changes pulls back the workspaces that came from an output with that key. The monitor's make, model and serial number (`identity`) are kept in the mirror, not used yet.
 
 When an output goes away, its workspaces move to the focused output (before its empty workspace, not shown), remembering where they came from; free geometry moves along (the same offset from the usable area's corner, kept inside it) and the original geometry is saved. When an output with that key appears again, its workspaces come back (except one the user is looking at on the other output), with the free geometry they had there, and an output that shows nothing shows the first of them. `move-window-to-output-left/right` and dropping a dragged window on another output move single windows; focus follows.
 
@@ -218,7 +218,7 @@ The bar needs the list of workspaces, the focused window and the mode. metator s
 ## Tests
 
 - `layout` and `model` are tested as pure code (`tests/layout`, `tests/model`).
-- `tests/compositor` runs the whole of metator against a fake compositor in the test process, over a socketpair. The fake is strict about the update sequence (`sequence_order` for update state outside an update) and direct mode (`direct_state`), records every request, and can serve wl_output globals with connector names; the tests script outputs, windows, layers, key and pointer bindings, pointer operations and window requests, and check what metator sends and what the shell's socket says.
+- `tests/compositor` runs the whole of metator against a fake compositor in the test process, over a socketpair. The fake is strict about the update sequence (`sequence_order` for update state outside an update) and direct mode (`direct_state`), records every request, and reports outputs with connector names; the tests script outputs, windows, layers, key and pointer bindings, pointer operations and window requests, and check what metator sends and what the shell's socket says.
 - `tests/e2e` runs metator against the real headless limen with stub clients, driven through limen's debug socket: the shell's state and events, a rule-floated window, a tiled window dragged to another column, a free window moved and resized with Super + drag, fullscreen hiding the bar, maximize. It takes `VICTI_LIMEN` and `VICTI_STUB_CLIENT` from the environment and skips (with the reason printed) without them. limen's headless backend has one output, so several outputs are tested against the fake only.
 - Wider scenarios run against headless `limen` in `limen/tests` and `victi-session/tests`.
 
@@ -230,15 +230,14 @@ Built so far: all of that except the frame scene, plus more than one workspace a
 
 Bindings: `keys.rs` takes the keysym of a chord from victi-config (`Chord::keysym`, one table shared by everyone) and only turns `Modifiers` into the protocol's mask. `actions.rs` maps each `Action` to a model `Command`; `grow-column` and `shrink-column` change the active column's width by 0.1 of the usable width. Moving a window to another workspace takes it out of the old layout (a floating window stays floating), puts it next to the active column of the new one, shows that workspace and focuses the window; the workspace it leaves goes away if it is now empty. Focusing an output picks the nearest one whose left edge lies left or right of the current one; with no window there, focus is empty and new windows open on that output. The frame will be created where a window's node is created (`create_node` in `conn.rs`).
 
-## What the protocol lacks
+## Protocol support that is not used yet
 
-Each item is built on metator's side as far as it can be and tested against the fake compositor or in the model.
+The protocol revision of 2026-11-29 added what metator asked for; metator receives it, and the logic that uses it is wired step by step.
 
-- **Pointer focus changes start no update.** Focus follows mouse acts only when something else starts an update. Proposed: `limen_seat_v1.set_pointer_tracking(uint mode)` (update state; `none` (default), `windows`): with `windows`, the compositor starts an update when the window under the pointer changes and sends, before it, a new event `pointer_window(object<limen_window_v1> window, allow-null)` with the window under the pointer.
-- **A pointer binding does not say what was under the pointer.** metator hit-tests the targets it set, which differ from what is drawn while a window is still moving. Proposed: `limen_pointer_binding_v1.pressed` gains `window` (`object`, `limen_window_v1`, allow-null) and `x`, `y` (`fixed`, the pointer position), or a v2 event `pressed_on` with them.
-- **Activation and urgency are not reported.** Proposed: `limen_window_v1.activation_requested(object<limen_seat_v1> seat, allow-null)` — "the window asked to be activated, for example with an xdg_activation_v1 token; the compositor checked the token; the window manager may focus it, mark it urgent or ignore it" — and `limen_window_v1.urgent(uint urgent)` — "the window asks for attention (1) or no longer does (0), for example the X11 urgency hint or a token without a valid serial".
-- **Output identity beyond the connector.** The connector name (through `wl_output.name`) tells monitors apart only by port: two monitors swapped between ports are confused, and a dock that renumbers ports loses them. Proposed: `limen_output_v1.identity(string make, string model, string serial)` (sent once, before the first update; empty strings when unknown, from the EDID). The connector name could also be sent directly, `limen_output_v1.name(string name)`, so the window manager need not bind wl_output.
-- **A pointer operation started after the button is already up never ends by itself.** The window manager can only end it on the binding's `released` (which metator does); for `move_requested` / `resize_requested` there is no binding. Proposed: `start_pointer_op` sends `pointer_op_release` at once if no button is held.
+- **Focus follows mouse.** `limen_seat_v1.set_pointer_tracking(windows)` makes limen start an update with `pointer_window` when the window under the pointer changes. The mirror keeps `pointer_window` per seat; metator does not switch tracking on yet, so focus follows mouse still acts only when something else starts an update.
+- **What is under a pointer binding.** `limen_pointer_binding_v1.pressed` carries the window under the pointer and the position, as drawn; metator still hit-tests its own targets.
+- **Activation and urgency.** `activation_requested` and `urgent` on `limen_window_v1` go to the model as `Input::Activation` and `Input::Urgent`.
+- **Pointer operations started after the button is up** get `pointer_op_release` at once from limen, so a `move_requested` whose button is already up ends.
 - **Minimize** has no meaning in metator yet (`minimize_requested` is ignored); it would need a place to show minimized windows (the overview).
 
 ## Open

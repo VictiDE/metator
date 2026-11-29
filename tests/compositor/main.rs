@@ -243,7 +243,7 @@ impl Harness {
             .fake
             .pointer_binding(button, modifiers)
             .unwrap_or_else(|| panic!("no enabled pointer binding for {button:#x} + {modifiers}"));
-        binding.resource.pressed();
+        binding.resource.pressed(None, 0.0, 0.0);
     }
 
     /// The pointer moved by this much since the pointer operation began.
@@ -593,6 +593,27 @@ fn a_restarted_metator_moves_what_is_not_where_it_belongs() {
     assert_eq!(count(&log, |r| matches!(r, Req::PlaceTop(_) | Req::Show(_))), 0, "{log:#?}");
     // Nothing had focus: the model's choice, the newest window, is sent.
     assert!(log.contains(&Req::Focus(s("w1"))));
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+#[test]
+fn activation_and_urgency_from_limen_reach_the_model() {
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), None);
+    desktop(&mut h);
+    h.add_window("w1");
+    h.add_window("w2");
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("w2"))));
+    // limen accepted w1's activation request: on the focused output, it is
+    // focused (the default policy).
+    h.window("w1").activation_requested(None);
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("w1"))), "{log:#?}");
+    // w2 asks for attention; nothing moves, nothing is focused.
+    h.window("w2").urgent(1);
+    let log = h.update();
+    assert_eq!(count(&log, |r| matches!(r, Req::Focus(_) | Req::Position(..))), 0, "{log:#?}");
     assert_eq!(h.finish(), Exit::Finished);
 }
 

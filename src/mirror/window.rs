@@ -181,6 +181,13 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
                     WEnum::Unknown(_) => None,
                 };
             }
+            // xdg-activation, as limen judged it: the model decides.
+            Event::ActivationRequested { .. } => {
+                wm.pending.push(Pending::Input(Input::Activation { id }));
+            }
+            Event::Urgent { urgent } => {
+                wm.pending.push(Pending::Input(Input::Urgent { id, urgent: urgent != 0 }));
+            }
             Event::CurrentNode {
                 x,
                 y,
