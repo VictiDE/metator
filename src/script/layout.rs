@@ -57,6 +57,22 @@ struct Arranged {
     tabs: Vec<Vec<usize>>,
 }
 
+/// Everything an arrangement depends on: the same input, the same
+/// result, without asking the script again.
+#[derive(Debug, Clone, PartialEq)]
+struct Input {
+    generation: u64,
+    spec: bool,
+    order: Vec<WindowId>,
+    active: Option<usize>,
+    area: Rect,
+    facts: Vec<Option<WindowFacts>>,
+    maximized: Vec<bool>,
+    state: Value,
+    window_state: Vec<Option<Value>>,
+    params: LayoutParams,
+}
+
 /// A scripted layout of one workspace.
 pub struct Scripted {
     name: &'static str,
@@ -73,7 +89,7 @@ pub struct Scripted {
     params: LayoutParams,
     /// The last calls' inputs and what they came to (the arrangement and
     /// a drag's preview), the newest last.
-    memo: RefCell<Vec<(Value, Arranged)>>,
+    memo: RefCell<Vec<(Input, Arranged)>>,
     /// The area and tiles of the last arrangement: neighbours, shares.
     last: RefCell<(Rect, Vec<Tile>, Arranged)>,
 }
@@ -243,14 +259,24 @@ impl Scripted {
     /// applied.
     fn compute(&self, order: &[WindowId], active: Option<usize>, area: Rect) -> Arranged {
         let n = order.len();
-        let inner = self.inner(area);
-        let fallback = fallback_rects(self.fallback(), n, active.unwrap_or(0), inner, &self.params);
-        let ctx = self.ctx(order, active, area);
-        let generation = self.scripts.as_ref().map_or(0, Scripts::generation);
-        let key = json!([generation, ctx]);
+        let key = Input {
+            generation: self.scripts.as_ref().map_or(0, Scripts::generation),
+            spec: self.spec.is_some(),
+            order: order.to_vec(),
+            active,
+            area,
+            facts: order.iter().map(|w| self.facts.get(w).cloned()).collect(),
+            maximized: order.iter().map(|w| self.maximized.contains(w)).collect(),
+            state: self.state.clone(),
+            window_state: order.iter().map(|w| self.window_state.get(w).cloned()).collect(),
+            params: self.params,
+        };
         if let Some((_, a)) = self.memo.borrow().iter().find(|(k, _)| *k == key) {
             return a.clone();
         }
+        let inner = self.inner(area);
+        let fallback = fallback_rects(self.fallback(), n, active.unwrap_or(0), inner, &self.params);
+        let ctx = self.ctx(order, active, area);
         let ids: Vec<u64> = order.iter().map(|w| w.0).collect();
         let result = if self.spec.is_some() {
             self.call("arrange", vec![ctx])

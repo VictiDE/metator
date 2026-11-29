@@ -116,27 +116,44 @@ pub fn to_lua(lua: &Lua, value: &Value, frozen: bool) -> mlua::Result<Lua_> {
         Value::Bool(b) => Lua_::Boolean(*b),
         Value::Number(n) => Lua_::Number(n.as_f64().unwrap_or(0.0)),
         Value::String(s) => Lua_::String(lua.create_string(s)?),
+        Value::Array(_) | Value::Object(_) => Lua_::Table(table_of(lua, value, frozen)?),
+    })
+}
+
+/// A table for a list or an object. Plain values are pushed as they are
+/// (a number, a string), not held as Lua values first: what a layout's
+/// `ctx` costs is mostly this.
+fn table_of(lua: &Lua, value: &Value, frozen: bool) -> mlua::Result<Table> {
+    fn set<K: mlua::IntoLua>(lua: &Lua, t: &Table, k: K, v: &Value, frozen: bool) -> mlua::Result<()> {
+        match v {
+            Value::Null => Ok(()),
+            Value::Bool(b) => t.raw_set(k, *b),
+            Value::Number(n) => t.raw_set(k, n.as_f64().unwrap_or(0.0)),
+            Value::String(s) => t.raw_set(k, s.as_str()),
+            Value::Array(_) | Value::Object(_) => t.raw_set(k, table_of(lua, v, frozen)?),
+        }
+    }
+    let t = match value {
         Value::Array(list) => {
             let t = lua.create_table_with_capacity(list.len(), 0)?;
             for (i, v) in list.iter().enumerate() {
-                t.raw_set(i + 1, to_lua(lua, v, frozen)?)?;
+                set(lua, &t, i + 1, v, frozen)?;
             }
-            if frozen {
-                t.set_readonly(true);
-            }
-            Lua_::Table(t)
+            t
         }
         Value::Object(map) => {
             let t = lua.create_table_with_capacity(0, map.len())?;
             for (k, v) in map {
-                t.raw_set(k.as_str(), to_lua(lua, v, frozen)?)?;
+                set(lua, &t, k.as_str(), v, frozen)?;
             }
-            if frozen {
-                t.set_readonly(true);
-            }
-            Lua_::Table(t)
+            t
         }
-    })
+        _ => lua.create_table()?,
+    };
+    if frozen {
+        t.set_readonly(true);
+    }
+    Ok(t)
 }
 
 /// A value read as a list: a JSON list, an empty object (an empty table),

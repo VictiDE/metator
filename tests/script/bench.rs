@@ -49,3 +49,20 @@ fn cost_of_arranging_twenty_windows() {
     }
     println!("{}", report.join("\n"));
 }
+
+#[test]
+#[ignore]
+fn cost_of_a_call() {
+    let s = scripts(&[("nop", "metator.layout('nop', function(ctx) return {} end)")]);
+    let window = serde_json::json!({"id": 1, "app_id": "foot", "title": "a title", "min": {"w": 0, "h": 0},
+        "max": {"w": 0, "h": 0}, "fixed": false, "focused": false, "urgent": false, "active": false,
+        "maximized": false, "index": 1, "state": {}});
+    for n in [0, 20] {
+        let ctx = serde_json::json!({"area": {"x": 0, "y": 0, "w": 1, "h": 1}, "windows": vec![window.clone(); n]});
+        let t0 = Instant::now();
+        for _ in 0..1000 {
+            s.layout_call("nop", "arrange", vec![ctx.clone()]);
+        }
+        println!("a call with {n} windows: {:?}", t0.elapsed() / 1000);
+    }
+}
