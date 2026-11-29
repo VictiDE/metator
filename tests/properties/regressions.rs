@@ -58,3 +58,33 @@ fn shown_workspace(model: &Model, output: usize) -> Vec<WindowId> {
         .unwrap_or_default()
 }
 
+/// follows mouse), even when the large one is kept on top.
+#[test]
+fn the_window_under_the_pointer_is_the_one_drawn_there() {
+    let mut model = model(Mode::Tiling);
+    open(&mut model, 1);
+    commit(&mut model, 1, 3000, 2000);
+    command(&mut model, Command::ToggleOnTop);
+    open(&mut model, 2);
+    model.targets();
+    // The second column: 324..632.
+    assert_eq!(model.window_at(PointF::new(400.0, 200.0)), Some(w(2)));
+}
+
+/// A tab behind the shown one is not under the pointer.
+#[test]
+fn a_hidden_tab_is_not_under_the_pointer() {
+    let mut model = model(Mode::Tiling);
+    open(&mut model, 1);
+    open(&mut model, 2);
+    command(
+        &mut model,
+        Command::Layout(Message::ConsumeIntoColumn(layout::Horizontal::Left)),
+    );
+    command(&mut model, Command::Layout(Message::ToggleTabbed));
+    command(&mut model, Command::Focus(Direction::Up));
+    model.targets();
+    // w1 is the shown tab, w2 (above it in the stack) is hidden.
+    assert!(!model.is_shown(w(2)));
+    assert_eq!(model.window_at(PointF::new(100.0, 200.0)), Some(w(1)));
+}

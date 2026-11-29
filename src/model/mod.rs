@@ -756,13 +756,15 @@ impl Model {
                 .is_none_or(|ws| !self.covered(ws, window))
     }
 
-    /// The topmost shown window under a point.
+    /// The topmost shown window under a point: where it is drawn (a tiled
+    /// window larger than its slot only over its slot), not hidden by its
+    /// layout.
     pub fn window_at(&self, at: PointF) -> Option<WindowId> {
         self.stacking()
             .into_iter()
             .rev()
-            .filter(|&id| self.is_visible(id))
-            .find(|&id| self.shown_rect(id).is_some_and(|r| r.contains(at)))
+            .filter(|&id| self.is_shown(id))
+            .find(|&id| self.drawn_rect(id).is_some_and(|r| r.contains(at)))
     }
 
     /// The stacking order, bottom to top: in tiling mode tiled windows
