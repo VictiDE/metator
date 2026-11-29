@@ -16,7 +16,7 @@ mod open;
 pub mod window;
 pub mod workspace;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::geom::{IRect, Point, PointF, Size};
 use crate::layout::{self, Direction, Horizontal, Insertion, LayoutParams, Message};
@@ -81,6 +81,13 @@ pub enum Input {
     OutputRemoved { id: OutputId },
     /// The whole area of an output, which fullscreen windows cover.
     OutputGeometry { id: OutputId, rect: IRect },
+    /// What monitor an output is (make, model and serial number, joined),
+    /// when the compositor says it with a serial number; `None` when it
+    /// cannot tell monitors apart. May come before the output's
+    /// [`Input::OutputAdded`]. A known identity beats the key when
+    /// workspaces come back: they follow the monitor to another connector,
+    /// and do not go to another monitor on their old one.
+    OutputIdentity { id: OutputId, identity: Option<String> },
     /// A better key for an output became known (its connector name, which
     /// the connection learns some time after the output appeared).
     /// Workspaces that came from an output with that key come back.
@@ -261,6 +268,8 @@ pub struct Model {
     /// Workspaces made again for windows a previous window manager left
     /// ([`Input::Restore`]): by output key and the index they had there.
     restored: BTreeMap<(String, usize), WorkspaceId>,
+    /// Outputs' identities ([`Input::OutputIdentity`]).
+    identities: BTreeMap<OutputId, String>,
 }
 
 impl Model {
@@ -282,6 +291,7 @@ impl Model {
             grab: None,
             saved_free: BTreeMap::new(),
             restored: BTreeMap::new(),
+            identities: BTreeMap::new(),
         }
     }
 
@@ -367,6 +377,7 @@ impl Model {
                 }
             }
             Input::OutputKey { id, key } => self.rekey_output(id, key),
+            Input::OutputIdentity { id, identity } => self.set_output_identity(id, identity),
             Input::WindowAdded { id } => self.open_window(id, WindowInfo::default()),
             Input::WindowOpened { id, info } => self.open_window(id, info),
             Input::WindowInfo { id, info } => {
@@ -588,9 +599,17 @@ impl Model {
     /// its key) from the other outputs (unless shown there) and from the
     /// homeless ones, with the free geometry their windows had on it.
     fn reclaim(&mut self, index: usize) {
-        let key = self.outputs[index].key.clone();
         let area = self.outputs[index].area;
         let mut restored = Vec::new();
+        // Which workspaces come back, decided before any moves.
+        let returning: BTreeSet<WorkspaceId> = self
+            .outputs
+            .iter()
+            .flat_map(|o| o.workspaces.iter())
+            .chain(self.homeless.iter())
+            .filter(|w| self.comes_back(w, index))
+            .map(|w| w.id)
+            .collect();
         for (o, other) in self.outputs.iter_mut().enumerate() {
             if o == index {
                 continue;
@@ -598,7 +617,7 @@ impl Model {
             let active = other.workspaces.get(other.active).map(|w| w.id);
             let (back, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut other.workspaces)
                 .into_iter()
-                .partition(|w| w.origin.as_deref() == Some(key.as_str()) && Some(w.id) != active);
+                .partition(|w| returning.contains(&w.id) && Some(w.id) != active);
             other.workspaces = stay;
             other.active = active
                 .and_then(|id| other.workspaces.iter().position(|w| w.id == id))
@@ -607,7 +626,7 @@ impl Model {
         }
         let (back, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.homeless)
             .into_iter()
-            .partition(|w| w.origin.as_deref() == Some(key.as_str()));
+            .partition(|w| returning.contains(&w.id));
         self.homeless = rest;
         restored.extend(back.into_iter().map(|w| {
             let from = w.free_area;
@@ -633,6 +652,7 @@ impl Model {
                 }
             }
             ws.origin = None;
+            ws.origin_identity = None;
             ws.free_area = None;
             list.push(ws);
         }
@@ -649,6 +669,38 @@ impl Model {
         output.active = active
             .and_then(|id| output.workspaces.iter().position(|w| w.id == id))
             .unwrap_or(0);
+    }
+
+    fn set_output_identity(&mut self, id: OutputId, identity: Option<String>) {
+        let old = match identity {
+            Some(identity) => self.identities.insert(id, identity),
+            None => self.identities.remove(&id),
+        };
+        if old.as_ref() == self.identities.get(&id) {
+            return;
+        }
+        let Some(index) = self.outputs.iter().position(|o| o.id == id) else {
+            return;
+        };
+        self.reclaim(index);
+        self.normalize_all();
+        if self.focus.is_none_or(|f| !self.is_visible(f)) {
+            self.focus_workspace_of_output(self.focused_output);
+        }
+    }
+
+    /// Whether a workspace that left an output goes to the output at
+    /// `index`: the same monitor (by identity, on any connector), or, where
+    /// either identity is not known, the same key (connector name).
+    fn comes_back(&self, ws: &Workspace, index: usize) -> bool {
+        let output = &self.outputs[index];
+        let Some(origin) = &ws.origin else {
+            return false;
+        };
+        match (&ws.origin_identity, self.identities.get(&output.id)) {
+            (Some(was), Some(is)) => was == is,
+            _ => origin == &output.key,
+        }
     }
 
     fn rekey_output(&mut self, id: OutputId, key: String) {
@@ -676,6 +728,7 @@ impl Model {
             self.cancel_grab();
         }
         let output = self.outputs.remove(index);
+        let identity = self.identities.remove(&id);
         let moved: Vec<Workspace> = output
             .workspaces
             .into_iter()
@@ -683,6 +736,7 @@ impl Model {
             .map(|mut w| {
                 if w.origin.is_none() {
                     w.origin = Some(output.key.clone());
+                    w.origin_identity = identity.clone();
                     // Remembered as they were on their own output.
                     for id in &w.windows {
                         if let Some(free) = self.windows.get(id).and_then(|win| win.free) {

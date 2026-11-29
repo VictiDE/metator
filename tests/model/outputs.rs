@@ -177,3 +177,52 @@ fn the_shell_sees_outputs_workspaces_focus_and_mode() {
     assert!(state.focus.is_none());
     assert!(state.outputs[0].workspaces[1].active);
 }
+
+#[test]
+fn a_monitor_is_recognised_by_its_identity_on_another_connector() {
+    let mut model = model(Mode::Tiling);
+    model.apply(Input::OutputIdentity {
+        id: OutputId(2),
+        identity: Some("Acme|Wide|A1".into()),
+    });
+    with_right(&mut model, 2, "DP-2");
+    command(&mut model, Command::FocusOutput(Horizontal::Right));
+    add(&mut model, 1);
+    model.apply(Input::OutputRemoved { id: OutputId(2) });
+    assert!(!visible(&model.targets(), 1));
+
+    // Another monitor on DP-2 does not take the workspace...
+    model.apply(Input::OutputIdentity {
+        id: OutputId(3),
+        identity: Some("Acme|Wide|B2".into()),
+    });
+    with_right(&mut model, 3, "DP-2");
+    assert!(!visible(&model.targets(), 1));
+    model.apply(Input::OutputRemoved { id: OutputId(3) });
+
+    // ...the same monitor on DP-3 does.
+    model.apply(Input::OutputIdentity {
+        id: OutputId(4),
+        identity: Some("Acme|Wide|A1".into()),
+    });
+    with_right(&mut model, 4, "DP-3");
+    let targets = model.targets();
+    assert!(visible(&targets, 1));
+    assert_eq!(rect(&targets, 1), IRect::new(1928, 8, 628, 1008));
+}
+
+#[test]
+fn without_identities_the_connector_name_decides() {
+    let mut model = model(Mode::Tiling);
+    with_right(&mut model, 2, "DP-2");
+    command(&mut model, Command::FocusOutput(Horizontal::Right));
+    add(&mut model, 1);
+    model.apply(Input::OutputRemoved { id: OutputId(2) });
+    // An identity on the new output, none on the old one: by name.
+    model.apply(Input::OutputIdentity {
+        id: OutputId(3),
+        identity: Some("Acme|Wide|A1".into()),
+    });
+    with_right(&mut model, 3, "DP-2");
+    assert!(visible(&model.targets(), 1));
+}
