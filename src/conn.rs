@@ -353,6 +353,14 @@ impl Wm {
                     })),
                 None => tracing::info!("focus-workspace {name}: no workspace of that name"),
             },
+            actions::Dispatch::KeyboardLayout(choice) => {
+                // Update state: sent in this update (`sync_more`), or in
+                // the next one when this runs after it.
+                self.wire.switch_layout = Some(choice);
+                if !self.in_update {
+                    self.manager.update_dirty();
+                }
+            }
         }
     }
 

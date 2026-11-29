@@ -38,7 +38,7 @@ $ metator msg subscribe
 
 ### Actions
 
-Every action victi-config can bind, by the name `metator.toml` uses (the same names; the actions with arguments take them as words): `close-window`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `move-column-left`, `move-column-right`, `toggle-mode`, `toggle-floating`, `switch-workspace-up`, `switch-workspace-down`, `consume-into-column-left`, `consume-into-column-right`, `expel-from-column`, `grow-column`, `shrink-column`, `move-window-to-workspace-up`, `move-window-to-workspace-down`, `focus-output-left`, `focus-output-right`, `toggle-maximize`, `toggle-fullscreen`, `move-window-to-output-left`, `move-window-to-output-right`, `switcher-next`, `switcher-previous`, `toggle-overview`, `focus-workspace N` and `spawn PROGRAM [ARGS...]`; and three that only the socket has: for outputs by name, `focus-workspace N OUTPUT` and `focus-output OUTPUT`, and for the keyboard, `switch-layout next|N`. `toggle-maximize` and the ones after it do this:
+Every action victi-config can bind, by the name `metator.toml` uses (the same names; the actions with arguments take them as words): `close-window`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `move-column-left`, `move-column-right`, `toggle-mode`, `toggle-floating`, `switch-workspace-up`, `switch-workspace-down`, `consume-into-column-left`, `consume-into-column-right`, `expel-from-column`, `grow-column`, `shrink-column`, `move-window-to-workspace-up`, `move-window-to-workspace-down`, `focus-output-left`, `focus-output-right`, `toggle-maximize`, `toggle-fullscreen`, `move-window-to-output-left`, `move-window-to-output-right`, `switcher-next`, `switcher-previous`, `toggle-overview`, `focus-workspace N`, `spawn PROGRAM [ARGS...]` and `switch-layout [next|N]` (a binding's `keyboard_layout`); and two that only the socket has, for outputs by name: `focus-workspace N OUTPUT` and `focus-output OUTPUT`. `toggle-maximize` and the ones after it do this:
 
 | Action | What it does |
 |---|---|
@@ -48,7 +48,7 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
 | `focus-workspace N` | shows workspace N (from 1) of the focused output; past the last, the empty one at the end |
 | `focus-workspace N OUTPUT` | the same on the output with that connector name (`DP-1`, as `outputs[].name` says), which takes focus; an unknown name does nothing |
 | `focus-output OUTPUT` | focuses the output with that connector name and what had focus on its shown workspace |
-| `switch-layout next` / `switch-layout N` | the keyboard's next layout (after the last, the first), or layout N (from 0, as `keyboard.layout` counts; one past the last is ignored), for every client (`limen_seat_v1.set_keyboard_layout`) |
+| `switch-layout next` / `switch-layout N` | the keyboard's next layout (after the last, the first; also `switch-layout` alone), or layout N (from 0, as `keyboard.layout` counts; one past the last is ignored), for every client (`limen_seat_v1.set_keyboard_layout`) |
 | `switcher-next`, `switcher-previous` | opens the window switcher, or moves its selection; from the socket no modifier is held, so it stays open until Return, Escape or a click |
 | `toggle-overview` | opens or leaves the overview of the focused output |
 

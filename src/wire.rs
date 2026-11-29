@@ -586,12 +586,6 @@ impl Wm {
                             })
                         }
                         OutputRequest::Focus(output) => id(output).map(crate::model::Command::FocusOutputId),
-                        OutputRequest::SwitchLayout(choice) => {
-                            // Sent in the next update (it is update state).
-                            self.wire.switch_layout = Some(*choice);
-                            self.manager.update_dirty();
-                            continue;
-                        }
                     };
                     match command {
                         Some(command) => {

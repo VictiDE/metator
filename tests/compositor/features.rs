@@ -881,6 +881,48 @@ fn the_shell_sees_and_switches_the_keyboard_layout() {
     let log = h.update();
     assert!(log.contains(&Req::KeyboardLayout(0)), "{log:#?}");
     assert_eq!(ipc.request("action switch-layout sideways")["ok"], false);
+    assert_eq!(ipc.request("action switch-layout 1 2")["ok"], false);
     assert_eq!(h.finish(), Exit::Finished);
     let _ = std::fs::remove_file(&path);
+}
+
+/// `switch-layout` bound to keys in `metator.toml`: the next layout (round
+/// to the first after the last), or one by number, in the same update.
+#[test]
+fn a_binding_switches_the_keyboard_layout() {
+    use metator::bindings::keys::mask::MOD4;
+    const KEY_SPACE: u32 = 0x20;
+    const KEY_1: u32 = 0x31;
+    let config = victi_config::load_str::<MetatorConfig>(
+        Path::new("metator.toml"),
+        "[[bindings]]\nchord = \"Super+Space\"\naction = \"switch-layout\"\n\n\
+         [[bindings]]\nchord = \"Super+1\"\naction = \"switch-layout\"\nkeyboard_layout = 1\n",
+    )
+    .unwrap();
+    let mut h = Harness::new();
+    h.connect(config, None);
+    desktop(&mut h);
+    let seat = h.seat();
+    seat.keyboard_layouts(3);
+    for (i, name) in ["English (US)", "German", "Russian"].into_iter().enumerate() {
+        seat.keyboard_layout_name(i as u32, name.into());
+    }
+    seat.keyboard_layout(2);
+    h.update();
+
+    h.press(KEY_SPACE, MOD4);
+    let log = h.update();
+    assert!(
+        log.contains(&Req::KeyboardLayout(0)),
+        "after the last, the first: {log:#?}"
+    );
+    h.seat().keyboard_layout(0);
+    h.update();
+    h.press(KEY_SPACE, MOD4);
+    let log = h.update();
+    assert!(log.contains(&Req::KeyboardLayout(1)), "{log:#?}");
+    h.press(KEY_1, MOD4);
+    let log = h.update();
+    assert!(log.contains(&Req::KeyboardLayout(1)), "{log:#?}");
+    assert_eq!(h.finish(), Exit::Finished);
 }

@@ -163,19 +163,6 @@ pub fn parse(line: &str) -> Result<Request, String> {
                     };
                 }
                 ("focus-output", [output]) => return Ok(Request::OnOutput(OutputRequest::Focus(output.clone()))),
-                ("switch-layout", [which]) => {
-                    use crate::inbox::LayoutChoice;
-                    let choice = match which.as_str() {
-                        "next" => LayoutChoice::Next,
-                        n => LayoutChoice::Index(n.parse().map_err(|_| {
-                            format!("switch-layout wants next or a layout's number from 0, got \"{n}\"")
-                        })?),
-                    };
-                    return Ok(Request::OnOutput(OutputRequest::SwitchLayout(choice)));
-                }
-                ("switch-layout", _) => {
-                    return Err("action \"switch-layout\" needs next or a number: switch-layout next|N".into());
-                }
                 ("focus-output", _) => {
                     return Err("action \"focus-output\" needs an output name: focus-output NAME".into());
                 }

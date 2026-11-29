@@ -4,7 +4,9 @@
 use std::ffi::{OsStr, OsString};
 use std::process::{Command as Process, Stdio};
 
-use victi_config::Action;
+use victi_config::{Action, KeyboardLayout};
+
+use crate::inbox::LayoutChoice;
 
 use crate::layout::{Direction, Horizontal, Kind, Message};
 use crate::model::{Command, Vertical};
@@ -21,6 +23,10 @@ pub fn dispatch(action: &Action) -> Dispatch {
         Action::SwitcherNext => Dispatch::Chrome(crate::chrome::settings::ChromeAction::SwitcherNext),
         Action::SwitcherPrevious => Dispatch::Chrome(crate::chrome::settings::ChromeAction::SwitcherPrevious),
         Action::ToggleOverview => Dispatch::Chrome(crate::chrome::settings::ChromeAction::ToggleOverview),
+        Action::SwitchKeyboardLayout { to } => Dispatch::KeyboardLayout(match to {
+            KeyboardLayout::Next => LayoutChoice::Next,
+            KeyboardLayout::Index(n) => LayoutChoice::Index(*n),
+        }),
         action => Dispatch::Model(model_command(action)),
     }
 }
@@ -86,7 +92,8 @@ fn model_command(action: &Action) -> Command {
         | Action::Spawn { .. }
         | Action::SwitcherNext
         | Action::SwitcherPrevious
-        | Action::ToggleOverview => unreachable!("dispatched by their own variants"),
+        | Action::ToggleOverview
+        | Action::SwitchKeyboardLayout { .. } => unreachable!("dispatched by their own variants"),
     }
 }
 
@@ -101,6 +108,9 @@ pub enum Dispatch {
     Chrome(crate::chrome::settings::ChromeAction),
     /// Show the workspace with this name.
     Named(String),
+    /// Switch the keyboard's layout (`limen_seat_v1.set_keyboard_layout`,
+    /// sent with the update).
+    KeyboardLayout(LayoutChoice),
 }
 
 /// The actions without arguments, by the names `metator.toml` uses.
@@ -165,7 +175,7 @@ pub const SIMPLE_ACTIONS: &[(&str, Action)] = &[
 /// Every action name the IPC accepts: all the actions victi-config can bind.
 pub fn names() -> Vec<&'static str> {
     let mut names: Vec<&str> = SIMPLE_ACTIONS.iter().map(|(n, _)| *n).collect();
-    names.extend(["focus-workspace", "spawn", "set-layout"]);
+    names.extend(["focus-workspace", "spawn", "set-layout", "switch-layout"]);
     names
 }
 
@@ -175,6 +185,7 @@ pub fn name(action: &Action) -> &'static str {
         Action::FocusWorkspace { .. } | Action::FocusWorkspaceNamed { .. } => "focus-workspace",
         Action::Spawn { .. } => "spawn",
         Action::SetLayout { .. } => "set-layout",
+        Action::SwitchKeyboardLayout { .. } => "switch-layout",
         other => SIMPLE_ACTIONS
             .iter()
             .find(|(_, a)| a == other)
@@ -184,7 +195,8 @@ pub fn name(action: &Action) -> &'static str {
 
 /// Parses an action name and its arguments, as the IPC gets them:
 /// `spawn PROGRAM ARGS...`, `focus-workspace N` (from 1) or `focus-workspace
-/// NAME`, `set-layout NAME`, every other action without arguments.
+/// NAME`, `set-layout NAME`, `switch-layout [next|N]` (N from 0; without an
+/// argument the next layout), every other action without arguments.
 pub fn parse(name: &str, args: &[String]) -> Result<Action, String> {
     if let Some((_, action)) = SIMPLE_ACTIONS.iter().find(|(n, _)| *n == name) {
         return if args.is_empty() {
@@ -222,6 +234,21 @@ pub fn parse(name: &str, args: &[String]) -> Result<Action, String> {
                 "action \"set-layout\" needs a layout: set-layout {}",
                 Kind::names().join("|")
             )),
+        },
+        "switch-layout" => match args {
+            [] => Ok(Action::SwitchKeyboardLayout {
+                to: KeyboardLayout::Next,
+            }),
+            [which] if which == "next" => Ok(Action::SwitchKeyboardLayout {
+                to: KeyboardLayout::Next,
+            }),
+            [n] => n
+                .parse::<u32>()
+                .map(|n| Action::SwitchKeyboardLayout {
+                    to: KeyboardLayout::Index(n),
+                })
+                .map_err(|_| format!("switch-layout wants next or a layout's number from 0, got \"{n}\"")),
+            _ => Err("action \"switch-layout\" takes next or a number: switch-layout [next|N]".into()),
         },
         _ => Err(format!("unknown action \"{name}\"")),
     }
