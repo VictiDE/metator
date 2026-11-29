@@ -17,7 +17,12 @@ path = "src/main.rs"
 [dependencies]
 limen-protocols = { path = "../limen-protocols", features = ["client"] }
 victi-config = { path = "../victi-config" }
+# scaena's library keeps its upstream name; it draws frames, the switcher and
+# the overview on metator's own connection (victi/library.md in scaena).
+pleamar = { package = "scaena", path = "../scaena" }
 wayland-client = "0.31.10"
+# Cursor shapes on metator's own surfaces (wp_cursor_shape_v1, staging).
+wayland-protocols = { version = "0.32", features = ["client", "staging"] }
 rustix = { version = "1", features = ["event"] }
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 serde = { version = "1", features = ["derive"] }
@@ -42,5 +47,15 @@ name = "compositor"
 path = "tests/compositor/main.rs"
 
 [[test]]
+name = "chrome"
+path = "tests/chrome/main.rs"
+
+[[test]]
 name = "e2e"
 path = "tests/e2e/main.rs"
+
+# scaena draws the frames inside metator, in step with the windows (a frame
+# redrawn at a new size must be committed within an update, 200 ms at most):
+# its renderer and wgpu are built optimized even in debug builds and tests.
+[profile.dev.package."*"]
+opt-level = 2

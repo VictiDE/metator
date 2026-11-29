@@ -63,6 +63,8 @@ pub enum Request {
     Version,
     Subscribe,
     Action(victi_config::Action),
+    /// One of metator's own actions (the switcher, the overview).
+    Chrome(crate::chrome::settings::ChromeAction),
 }
 
 /// Splits a line into words: spaces separate, double quotes group (with
@@ -128,6 +130,13 @@ pub fn parse(line: &str) -> Result<Request, String> {
                     actions::names().join(", ")
                 ));
             };
+            if let Some(action) = crate::chrome::settings::ChromeAction::parse(name) {
+                return if args.is_empty() {
+                    Ok(Request::Chrome(action))
+                } else {
+                    Err(format!("action \"{name}\" takes no arguments"))
+                };
+            }
             actions::parse(name, args).map(Request::Action)
         }
         other => Err(format!(
@@ -288,6 +297,16 @@ fn serve(stream: UnixStream, shared: &Shared) {
             Ok(Request::Subscribe) => {
                 subscribe(out, shared);
                 return;
+            }
+            Ok(Request::Chrome(action)) => {
+                if shared
+                    .inbox
+                    .send(Inbound::Chrome(crate::chrome::ChromeMessage::Action(action)))
+                {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
             }
             Ok(Request::Action(action)) => {
                 if shared.inbox.send(Inbound::Action(action)) {

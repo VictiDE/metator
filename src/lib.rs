@@ -9,11 +9,14 @@
 //!   sequence on any `wayland_client::Connection` and turns the model's
 //!   targets into requests.
 //! - [`bindings`] maps key bindings from `metator.toml` to actions.
+//! - [`chrome`] draws window frames, the window menu, the drop hint, the
+//!   switcher and the overview with scaena scenes on metator's surfaces.
 //!
 //! The binary (`src/main.rs`) only parses arguments, starts logging and the
 //! configuration watcher, and calls [`conn::run`].
 
 pub mod bindings;
+pub mod chrome;
 pub mod config;
 pub mod conn;
 pub mod geom;

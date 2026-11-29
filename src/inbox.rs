@@ -1,4 +1,5 @@
-//! Messages from other threads to the main loop: actions from the IPC.
+//! Messages from other threads to the main loop: actions from the IPC,
+//! changes of the chrome's settings and theme.
 //! Each send also writes a byte to a
 //! socket the main loop polls, so it wakes up.
 
@@ -14,6 +15,9 @@ use victi_config::Action;
 pub enum Inbound {
     /// Run an action (from the IPC).
     Action(Action),
+    /// For what metator draws: its settings and theme changed, or one of
+    /// its actions (switcher, overview) from the IPC.
+    Chrome(crate::chrome::ChromeMessage),
 }
 
 /// The receiving end, owned by the main loop.

@@ -46,6 +46,7 @@ use wayland_client::backend::WaylandError;
 use wayland_client::{Connection, DispatchError, QueueHandle};
 
 use crate::bindings::{KeyBindings, actions};
+use crate::chrome::{Chrome, ChromeOptions};
 use crate::config;
 use crate::mirror::{Mirror, MirrorWindow};
 use crate::model::{Input, Model, Targets};
@@ -67,6 +68,9 @@ pub struct Options {
     /// Where the shell's socket listens (`crate::ipc::socket_path`); none
     /// without it.
     pub ipc_socket: Option<PathBuf>,
+    /// Frames, the switcher and the overview (`crate::chrome`); nothing is
+    /// drawn without a scene runtime.
+    pub chrome: ChromeOptions,
 }
 
 impl Options {
@@ -78,6 +82,7 @@ impl Options {
             config_events: None,
             spawn: Box::new(actions::spawn),
             ipc_socket: None,
+            chrome: ChromeOptions::default(),
         }
     }
 }
@@ -133,6 +138,8 @@ pub struct Wm {
     pub(crate) pending: Vec<Pending>,
     /// Everything newer than the first milestone (`wire.rs`).
     pub(crate) wire: Wire,
+    /// What metator draws: frames, menu, switcher, overview (`chrome/`).
+    pub(crate) chrome: Chrome,
     config: MetatorConfig,
     pending_config: Option<MetatorConfig>,
     spawn: Spawner,
@@ -150,6 +157,7 @@ impl Wm {
         manager: LimenWindowManagerV1,
         config: MetatorConfig,
         spawn: Spawner,
+        chrome: Chrome,
         wire: impl FnOnce(&mut Model) -> io::Result<Wire>,
     ) -> io::Result<Wm> {
         let mut model = Model::new(config::start_mode(&config), config::layout_params(&config.columns));
@@ -161,6 +169,7 @@ impl Wm {
             bindings: KeyBindings::new(config.bindings.clone()),
             pending: Vec::new(),
             wire,
+            chrome,
             config,
             pending_config: None,
             spawn,
@@ -231,7 +240,9 @@ impl Wm {
             }
         }
 
+        // Outer boxes (frames included) become what the clients are told.
         let targets = self.model.targets();
+        let targets = self.chrome_prepare(targets);
         self.sync_windows(&targets, qh);
         self.sync_stack(&targets);
         self.sync_focus(&targets);
@@ -339,6 +350,7 @@ impl Wm {
 
     /// Destroys every object, after `finished`.
     fn teardown(&mut self) {
+        self.chrome_teardown();
         self.bindings.destroy_all();
         self.wire_teardown();
         let windows: Vec<_> = self.mirror.windows.keys().copied().collect();
@@ -366,11 +378,8 @@ fn create_node(window: &MirrorWindow, qh: &QueueHandle<Wm>) -> LimenNodeV1 {
     let node = window.proxy.get_node(qh, ());
     let spring = motion::WINDOW;
     node.set_motion_spring(Property::Position | Property::Size, spring.stiffness, spring.damping_ratio);
-    // Decorations: this is where the window's frame will be created once
-    // `ui/frames.rs` exists, as a scaena surface attached with
-    // `window.proxy.get_decoration(surface, Placement::Below)` (and
-    // `set_decoration_mode(Server)` for windows that allow it). Not built in
-    // this step: windows draw their own decorations.
+    // The window's frame, if it gets one, is made in the same update by
+    // `chrome::sync_frames`, once the node exists.
     node
 }
 
@@ -495,10 +504,12 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
         policy,
         ipc_socket: options.ipc_socket,
     };
-    let mut wm = Wm::new(manager, options.config, options.spawn, |model| {
+    let chrome = Chrome::new(&globals, &qh, &conn, options.chrome);
+    let mut wm = Wm::new(manager, options.config, options.spawn, chrome, |model| {
         Wire::new(globals, wire_options, model)
     })
     .map_err(Error::Io)?;
+    wm.chrome_start_watchers();
     let mut feed = options.config_events.map(feed).transpose().map_err(Error::Io)?;
 
     loop {
@@ -521,7 +532,7 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
         let Some(guard) = queue.prepare_read() else {
             continue;
         };
-        let (wayland_ready, wake_ready, inbox_ready) = {
+        let (wayland_ready, wake_ready, inbox_ready, chrome_ready) = {
             let mut flags = PollFlags::IN;
             if want_write {
                 flags |= PollFlags::OUT;
@@ -530,9 +541,14 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
                 PollFd::from_borrowed_fd(guard.connection_fd(), flags),
                 PollFd::from_borrowed_fd(wm.wire.inbox_fd(), PollFlags::IN),
             ];
-            if let Some(feed) = &feed {
+            let chrome_at = wm.chrome.fd().map(|fd| {
+                fds.push(PollFd::from_borrowed_fd(fd, PollFlags::IN));
+                fds.len() - 1
+            });
+            let feed_at = feed.as_ref().map(|feed| {
                 fds.push(PollFd::from_borrowed_fd(feed.wake.as_fd(), PollFlags::IN));
-            }
+                fds.len() - 1
+            });
             match poll(&mut fds, None) {
                 Ok(_) => {}
                 Err(rustix::io::Errno::INTR) => continue,
@@ -540,11 +556,13 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
             }
             let wayland = fds[0].revents();
             let inbox = !fds[1].revents().is_empty();
-            let wake = fds.get(2).is_some_and(|fd| !fd.revents().is_empty());
+            let wake = feed_at.is_some_and(|i| !fds[i].revents().is_empty());
+            let chrome = chrome_at.is_some_and(|i| !fds[i].revents().is_empty());
             (
                 wayland.intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP),
                 wake,
                 inbox,
+                chrome,
             )
         };
 
@@ -560,6 +578,9 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
 
         if inbox_ready {
             wm.wake();
+        }
+        if chrome_ready {
+            wm.chrome_wake();
         }
 
         if wake_ready && let Some(current) = &feed {

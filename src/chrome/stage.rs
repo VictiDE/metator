@@ -1,0 +1,186 @@
+//! What metator needs from a scene runtime, as a trait: [`Stage`].
+//!
+//! The real one is scaena embedded as a library ([`super::scaena`]); the
+//! fake-compositor tests use one that draws nothing and commits the
+//! surfaces itself. Each started scene is one instance of one scene file
+//! shown on one or more of metator's surfaces ("sheets", in the order they
+//! were given).
+
+use std::os::fd::BorrowedFd;
+use std::time::Duration;
+
+use wayland_client::protocol::wl_surface::WlSurface;
+
+/// A running scene, named by the stage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SceneId(pub u64);
+
+/// Which scene file (under victi-shell's `wm/`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Kind {
+    Frame,
+    Menu,
+    Switcher,
+    Overview,
+    Hint,
+}
+
+impl Kind {
+    /// The scene's path relative to the scene root (victi-shell).
+    pub fn path(self) -> &'static str {
+        match self {
+            Kind::Frame => "wm/frame/frame.scn",
+            Kind::Menu => "wm/menu/menu.scn",
+            Kind::Switcher => "wm/switcher/switcher.scn",
+            Kind::Overview => "wm/overview/overview.scn",
+            Kind::Hint => "wm/hint/hint.scn",
+        }
+    }
+}
+
+/// A fact or a live text, as `scaena --say` writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Value {
+    Fact(String, String),
+    Text(String, String),
+}
+
+impl Value {
+    pub fn fact(name: impl Into<String>, value: impl ToString) -> Value {
+        Value::Fact(name.into(), value.to_string())
+    }
+
+    pub fn text(name: impl Into<String>, text: impl Into<String>) -> Value {
+        Value::Text(name.into(), text.into())
+    }
+
+    pub fn name(&self) -> &str {
+        match self {
+            Value::Fact(n, _) | Value::Text(n, _) => n,
+        }
+    }
+}
+
+/// One surface to show a scene on.
+pub struct View {
+    pub surface: WlSurface,
+    /// Which of the scene's `surface` declarations it shows (0 unless the
+    /// scene declares several).
+    pub index: usize,
+    pub size: (u32, u32),
+    pub scale: f64,
+}
+
+/// Pointer input on one sheet, surface-local.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Pointer {
+    Enter(f64, f64),
+    Motion(f64, f64),
+    Leave,
+    /// A Linux button code, pressed or released.
+    Button(u32, bool),
+    /// Wheel notches, positive is up.
+    Wheel(f32),
+}
+
+/// Modifiers held with a key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Mods {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub logo: bool,
+}
+
+/// What a scene asks of the window manager.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StageEvent {
+    Close,
+    Maximize,
+    Minimize,
+    Fullscreen,
+    /// A press on the title bar: a move, once the pointer moves.
+    Move,
+    /// A press on a resize edge (`limen_window_v1.edges` bits).
+    Resize(u32),
+    Menu,
+    /// Any other event the scene emits.
+    Emitted(String, Option<f32>),
+    /// The cursor the scene wants over a sheet (a CSS / xcursor name and the
+    /// `wp_cursor_shape_device_v1` shape).
+    Cursor(&'static str, u32),
+    /// The scene stopped (its render failed, or the connection is gone).
+    Lost(String),
+}
+
+/// How a redraw at a new size went.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Committed {
+    /// Committed with the `before_commit` closure run before it.
+    Synced,
+    /// Nothing to commit (same size): the closure did not run.
+    Unchanged,
+    /// Not in time; the closure did not run and never will.
+    TimedOut,
+    /// The closure ran but the present was late; the surface was committed
+    /// without a buffer, so the update may finish.
+    Late,
+    /// Another change or a detach came first; the closure did not run.
+    Dropped,
+}
+
+/// A redraw in flight.
+pub trait Ticket: Send {
+    /// Waits for it at most `timeout`. Whatever it says, finishing the
+    /// update afterwards is safe.
+    fn wait(&mut self, timeout: Duration) -> Committed;
+}
+
+/// Runs code right before the surface's commit, on the thread that
+/// commits (`limen_decoration_v1.sync_next_commit`).
+pub type BeforeCommit = Box<dyn FnOnce() + Send + 'static>;
+
+/// A scene runtime on metator's connection.
+pub trait Stage {
+    /// Starts a scene on these surfaces with these values set from the first
+    /// frame on.
+    fn start(&mut self, kind: Kind, views: Vec<View>, values: &[Value]) -> Result<SceneId, String>;
+
+    /// Changes facts and texts (in one frame).
+    fn set(&mut self, id: SceneId, values: &[Value]);
+
+    /// Redraws one sheet at a new size with these values, and runs
+    /// `before_commit` right before that frame's commit.
+    fn resize(
+        &mut self,
+        id: SceneId,
+        sheet: usize,
+        size: (u32, u32),
+        scale: f64,
+        values: &[Value],
+        before_commit: Option<BeforeCommit>,
+    ) -> Box<dyn Ticket>;
+
+    fn pointer(&mut self, id: SceneId, sheet: usize, event: Pointer);
+
+    /// A key, by its xkb keysym, with the Linux code it came from.
+    fn key(&mut self, id: SceneId, keysym: u32, mods: Mods, code: u32, pressed: bool);
+
+    fn keyboard_focus(&mut self, id: SceneId, sheet: usize, focused: bool);
+
+    /// Fires an event of the scene.
+    fn emit(&mut self, id: SceneId, event: &str, value: Option<f32>);
+
+    /// Stops the scene and lets go of its surfaces (they may be destroyed
+    /// once this returns).
+    fn stop(&mut self, id: SceneId);
+
+    /// Whether a sheet has shown a frame yet.
+    fn presented(&self, id: SceneId, sheet: usize) -> bool;
+
+    /// What the scenes asked for since the last call.
+    fn drain(&mut self) -> Vec<(SceneId, StageEvent)>;
+
+    /// Readable while [`Stage::drain`] has something.
+    fn fd(&self) -> Option<BorrowedFd<'_>>;
+}

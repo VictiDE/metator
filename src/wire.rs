@@ -124,6 +124,11 @@ impl Wire {
         self.inbox.fd()
     }
 
+    /// A sending end of the inbox, for another thread.
+    pub fn inbox_sender(&self) -> std::io::Result<crate::inbox::InboxSender> {
+        self.inbox.sender()
+    }
+
     pub fn ipc_path(&self) -> Option<&std::path::Path> {
         self.ipc.as_ref().map(|s| s.path())
     }
@@ -139,6 +144,15 @@ fn info_of(window: &MirrorWindow) -> WindowInfo {
         min_size: window.size_hints.min,
         max_size: window.size_hints.max,
     }
+}
+
+/// What the mirror knows about a window, with its size hints for the outer
+/// box (the frame's insets added).
+fn framed_info(chrome: &crate::chrome::Chrome, id: WindowId, window: &MirrorWindow) -> WindowInfo {
+    let mut info = info_of(window);
+    info.min_size = chrome.outer_hint(id, info.min_size);
+    info.max_size = chrome.outer_hint(id, info.max_size);
+    info
 }
 
 /// The states to tell a window.
@@ -213,6 +227,9 @@ impl Wm {
     /// At the start of an update, before the queue: a new policy, output
     /// geometry and identity, changed window properties.
     pub(crate) fn feed(&mut self, qh: &QueueHandle<Wm>) {
+        // Frames, the switcher and the overview first: what they ask for
+        // goes into the model like everything else (`chrome/`).
+        self.chrome_feed(qh);
         if let Some(policy) = self.wire.pending_policy.take() {
             if policy.rules != self.wire.policy.rules {
                 self.model.apply(Input::Rules(policy.rules.clone()));
@@ -290,7 +307,7 @@ impl Wm {
             if self.model.window(id).is_none() {
                 continue;
             }
-            let info = info_of(window);
+            let info = framed_info(&self.chrome, id, window);
             if self.wire.fed_info.get(&id) != Some(&info) {
                 self.model.apply(Input::WindowInfo { id, info: info.clone() });
                 self.wire.fed_info.insert(id, info);
@@ -304,7 +321,7 @@ impl Wm {
         match input {
             Input::WindowAdded { id } => match self.mirror.windows.get(&id) {
                 Some(window) => {
-                    let info = info_of(window);
+                    let info = framed_info(&self.chrome, id, window);
                     self.wire.fed_info.insert(id, info.clone());
                     Input::WindowOpened { id, info }
                 }
@@ -314,6 +331,17 @@ impl Wm {
                 self.wire.fed_info.remove(&id);
                 self.wire.sent_opacity.remove(&id);
                 self.wire.direct.remove(&id);
+                self.chrome_forget(id);
+                input
+            }
+            // The model works in outer boxes: a committed content size gets
+            // the frame's insets.
+            Input::WindowResized { id, size } => Input::WindowResized {
+                id,
+                size: self.chrome.outer_size(id, size),
+            },
+            Input::WindowClicked { .. } => {
+                self.chrome_window_clicked();
                 input
             }
             input => input,
@@ -353,6 +381,8 @@ impl Wm {
         }
         let layers = &self.mirror.layers;
         self.wire.hidden_layers.retain(|id| layers.contains_key(id));
+
+        self.chrome_sync(targets, qh);
     }
 
     /// One of the model's effects other than closing a window.
@@ -391,7 +421,9 @@ impl Wm {
                 if let Some(node) = node(self, id)
                     && self.wire.direct.contains(&id)
                 {
-                    node.set_direct_position(at.x, at.y);
+                    // The model places the outer box; the node is the content.
+                    let (dx, dy) = self.chrome.content_offset(id);
+                    node.set_direct_position(at.x + dx, at.y + dy);
                 }
             }
             Effect::EndDirect(id, velocity) => {
@@ -421,6 +453,7 @@ impl Wm {
                     self.pending.push(Pending::Action(action));
                     dirty = true;
                 }
+                Inbound::Chrome(message) => self.chrome_message(message),
             }
         }
         if dirty {
@@ -456,9 +489,10 @@ impl Dispatch<LimenNodeV1, ()> for Wm {
                 .find(|(_, w)| w.node.as_ref().is_some_and(|n| n.id() == proxy.id()))
                 .map(|(id, _)| *id);
             if let Some(id) = window {
+                let (dx, dy) = wm.chrome.content_offset(id);
                 wm.pending.push(Pending::Input(Input::DirectStarted {
                     id,
-                    at: PointF::new(x, y),
+                    at: PointF::new(x - dx, y - dy),
                 }));
             }
         }

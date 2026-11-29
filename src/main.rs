@@ -10,14 +10,20 @@ use std::process::ExitCode;
 use metator::policy::Policy;
 use metator::{Exit, Options};
 use tracing_subscriber::EnvFilter;
-use victi_config::MetatorConfig;
+use metator::chrome::settings::ChromeConfig;
+use victi_config::{MetatorConfig, SharedConfig};
 use wayland_client::Connection;
 
-const USAGE: &str = "usage: metator [--config-dir DIR]
+const USAGE: &str = "usage: metator [--config-dir DIR] [--scenes DIR | --no-scenes]
        metator msg REQUEST...
 
-  --config-dir DIR   read metator.toml from DIR
-                     (default: $XDG_CONFIG_HOME/victi or ~/.config/victi)
+  --config-dir DIR   read metator.toml, metator-extra.toml and victi.toml
+                     from DIR (default: $XDG_CONFIG_HOME/victi or ~/.config/victi)
+  --scenes DIR       draw frames, the switcher and the overview with the
+                     scenes of the victi-shell at DIR (its wm/ folder); default
+                     METATOR_SCENES, else $XDG_DATA_HOME/victi-shell or
+                     /usr/share/victi-shell if they have wm/frame/frame.scn
+  --no-scenes        draw nothing: windows keep their own decorations
   -h, --help         show this help
   -V, --version      show the version
   msg REQUEST...     send a request to the running metator (`metator msg --help`)
@@ -27,11 +33,24 @@ $XDG_RUNTIME_DIR/metator-<display>.sock (the display without a trailing -wm).
 Logging goes to stderr; set METATOR_LOG (for example METATOR_LOG=debug) to
 change how much.";
 
-fn parse_args() -> Result<Option<PathBuf>, String> {
+struct Args {
+    dir: Option<PathBuf>,
+    scenes: Option<PathBuf>,
+    no_scenes: bool,
+}
+
+fn parse_args() -> Result<Args, String> {
     let mut args = std::env::args_os().skip(1);
     let mut dir = None;
+    let mut scenes = None;
+    let mut no_scenes = false;
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--scenes") => {
+                let value = args.next().ok_or("--scenes needs a directory")?;
+                scenes = Some(PathBuf::from(value));
+            }
+            Some("--no-scenes") => no_scenes = true,
             Some("--config-dir") => {
                 let value = args.next().ok_or("--config-dir needs a directory")?;
                 dir = Some(PathBuf::from(value));
@@ -50,7 +69,26 @@ fn parse_args() -> Result<Option<PathBuf>, String> {
             _ => return Err(format!("unknown argument {}\n\n{USAGE}", arg.to_string_lossy())),
         }
     }
-    Ok(dir)
+    Ok(Args { dir, scenes, no_scenes })
+}
+
+/// Where the scenes are: the argument, `METATOR_SCENES`, or an installed
+/// victi-shell.
+fn scene_root(args: &Args) -> Option<PathBuf> {
+    if args.no_scenes {
+        return None;
+    }
+    if let Some(dir) = args.scenes.clone().or_else(|| std::env::var_os("METATOR_SCENES").map(PathBuf::from)) {
+        return Some(dir);
+    }
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
+    data_home
+        .map(|d| d.join("victi-shell"))
+        .into_iter()
+        .chain([PathBuf::from("/usr/share/victi-shell")])
+        .find(|d| d.join("wm/frame/frame.scn").is_file())
 }
 
 fn main() -> ExitCode {
@@ -64,19 +102,22 @@ fn main() -> ExitCode {
         .with_env_filter(EnvFilter::try_from_env("METATOR_LOG").unwrap_or_else(|_| EnvFilter::new("info")))
         .init();
 
-    let dir = match parse_args() {
-        Ok(Some(dir)) => dir,
-        Ok(None) => match metator::config::default_dir() {
+    let args = match parse_args() {
+        Ok(args) => args,
+        Err(message) => {
+            eprintln!("metator: {message}");
+            return ExitCode::from(2);
+        }
+    };
+    let dir = match args.dir.clone() {
+        Some(dir) => dir,
+        None => match metator::config::default_dir() {
             Some(dir) => dir,
             None => {
                 tracing::error!("no configuration directory: set XDG_CONFIG_HOME or HOME, or pass --config-dir");
                 return ExitCode::FAILURE;
             }
         },
-        Err(message) => {
-            eprintln!("metator: {message}");
-            return ExitCode::from(2);
-        }
     };
 
     let config = match victi_config::load_dir::<MetatorConfig>(&dir) {
@@ -101,6 +142,43 @@ fn main() -> ExitCode {
         }
         Err(e) => {
             tracing::warn!("configuration changes will not apply live: {e}");
+            None
+        }
+    };
+
+    // What metator draws: the scenes, the seam's settings and the theme.
+    match scene_root(&args) {
+        Some(root) => {
+            tracing::info!("scenes from {}", root.display());
+            options.chrome.stage = Some(metator::chrome::scaena(root));
+        }
+        None => tracing::info!("no scenes: windows keep their own decorations"),
+    }
+    match victi_config::load_dir::<ChromeConfig>(&dir).map_err(|e| e.to_string()).and_then(|c| c.settings()) {
+        Ok(settings) => options.chrome.settings = settings,
+        Err(e) => tracing::warn!("ignoring metator-extra.toml: {e}"),
+    }
+    let _watch_extra = match victi_config::watch_channel::<ChromeConfig>(&dir) {
+        Ok((handle, events)) => {
+            options.chrome.settings_events = Some(events);
+            Some(handle)
+        }
+        Err(e) => {
+            tracing::warn!("changes to metator-extra.toml will not apply live: {e}");
+            None
+        }
+    };
+    match victi_config::load_dir::<SharedConfig>(&dir) {
+        Ok(shared) => options.chrome.appearance = shared.appearance,
+        Err(e) => tracing::warn!("ignoring victi.toml: {e}"),
+    }
+    let _watch_theme = match victi_config::watch_channel::<SharedConfig>(&dir) {
+        Ok((handle, events)) => {
+            options.chrome.appearance_events = Some(events);
+            Some(handle)
+        }
+        Err(e) => {
+            tracing::warn!("changes to victi.toml will not apply live: {e}");
             None
         }
     };
