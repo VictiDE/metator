@@ -133,7 +133,10 @@ fn a_new_window_never_shows_without_its_frame() {
 /// The first frame's scene and the overview's first backdrop are broken on
 /// purpose (`METATOR_TEST_BREAK`, their render fails as it did under load
 /// on software Vulkan): both are started again, the frame drawn, the
-/// backdrop shown.
+/// backdrop shown. On the GPU only the backdrop is broken: a frame paints
+/// into dmabufs of its own there, and the impossible size would reach limen
+/// as a buffer it cannot import (a protocol error that ends metator's
+/// connection) instead of failing in the render.
 #[test]
 fn a_scene_whose_render_fails_is_started_again() {
     let Some((bin, scenes)) = setup() else {
@@ -146,7 +149,10 @@ fn a_scene_whose_render_fails_is_started_again() {
             config: "",
             scenes: Some(&scenes),
             files: &[],
-            env: &[("METATOR_TEST_BREAK", "frame,overview")],
+            env: &[(
+                "METATOR_TEST_BREAK",
+                if super::gpu_hardware() { "overview" } else { "frame,overview" },
+            )],
         },
     );
     s.open_window("a", "c84040");
@@ -158,9 +164,10 @@ fn a_scene_whose_render_fails_is_started_again() {
     let log = std::fs::read_to_string(s.out.join("metator.log")).unwrap();
     // (The error goes on over several lines.)
     let stopped = log.lines().filter(|l| l.contains("chrome: the scene of the")).count();
-    assert!(stopped >= 2, "both broke and were started again: {stopped}\n{log}");
-    assert!(log.contains("frame of window"), "{log}");
-    assert!(log.contains("overview's backdrop"), "{log}");
+    let frame_broke = log.lines().any(|l| l.contains("chrome: the scene of the frame of window"));
+    assert!(frame_broke || super::gpu_hardware(), "the frame broke on lavapipe:\n{log}");
+    assert!(stopped > usize::from(frame_broke), "each break was started again: {stopped}\n{log}");
+    assert!(log.contains("chrome: the scene of the overview's backdrop"), "{log}");
     assert_eq!(st["shells"].as_array().map(Vec::len), Some(2));
 }
 

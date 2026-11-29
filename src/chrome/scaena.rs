@@ -43,7 +43,10 @@ pub struct ScaenaStage {
 /// only. The first instance of each kind named is broken right after it
 /// starts: it is asked for a size no card draws (40000 × 1), its render
 /// fails as it would by itself (scaena reports `Event::Failed`), and
-/// metator has to start that part again. Each kind is broken once.
+/// metator has to start that part again. Each kind is broken once. Only
+/// for what draws through a swapchain: a scene that paints into dmabufs of
+/// its own (a frame on a GPU limen imports from) would hand limen a buffer
+/// it cannot import, a protocol error that ends the connection.
 pub const TEST_BREAK_VAR: &str = "METATOR_TEST_BREAK";
 
 fn kinds_to_break() -> Vec<Kind> {
