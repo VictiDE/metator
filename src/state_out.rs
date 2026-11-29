@@ -1,0 +1,130 @@
+//! What the shell needs to know, as plain data: outputs with their
+//! workspaces (shown, occupied, urgent), the focused window and the mode.
+//!
+//! [`snapshot`] reads it off the model after every update; the IPC
+//! (`crate::ipc`) serves it as JSON and sends the parts that changed to
+//! subscribers. The JSON shape is documented in `docs/ipc.md`.
+
+use serde::Serialize;
+
+use crate::model::{Mode, Model};
+
+/// The version of the IPC and of this state's shape.
+pub const VERSION: u32 = 1;
+
+/// Everything at once.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct State {
+    pub version: u32,
+    pub mode: &'static str,
+    /// The layout of tiled workspaces.
+    pub layout: &'static str,
+    pub outputs: Vec<OutputState>,
+    pub focus: Option<FocusState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct OutputState {
+    /// The connector name when the compositor tells it (`DP-1`), else a
+    /// name of metator's own (`wl_output-NN`).
+    pub name: String,
+    /// The output new windows open on and keyboard focus is on.
+    pub focused: bool,
+    /// x, y, width, height in global logical pixels.
+    pub rect: [i32; 4],
+    pub usable_area: [i32; 4],
+    pub workspaces: Vec<WorkspaceState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct WorkspaceState {
+    /// From 1, top to bottom; what `focus-workspace N` takes.
+    pub index: usize,
+    /// Stable while the workspace exists (it is not reused).
+    pub id: u64,
+    /// Shown on its output.
+    pub active: bool,
+    /// Has windows. The last workspace of an output is always empty.
+    pub occupied: bool,
+    /// A window on it asks for attention.
+    pub urgent: bool,
+    /// Holds the focused window.
+    pub focused: bool,
+    pub windows: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FocusState {
+    /// The compositor's identifier of the window.
+    pub window: Option<String>,
+    pub app_id: Option<String>,
+    pub title: Option<String>,
+    pub output: Option<String>,
+    /// The workspace's index on its output, from 1.
+    pub workspace: Option<usize>,
+    pub floating: bool,
+    pub maximized: bool,
+    pub fullscreen: bool,
+}
+
+/// The state of a model.
+pub fn snapshot(model: &Model) -> State {
+    let focus = model.focus().and_then(|id| model.window(id));
+    let focused_ws = focus.map(|w| w.workspace);
+    let outputs = model
+        .outputs()
+        .iter()
+        .map(|output| OutputState {
+            name: output.key.clone(),
+            focused: model.focused_output() == Some(output.id),
+            rect: rect(output.geometry),
+            usable_area: rect(output.area),
+            workspaces: output
+                .workspaces
+                .iter()
+                .enumerate()
+                .map(|(i, ws)| WorkspaceState {
+                    index: i + 1,
+                    id: ws.id.0,
+                    active: i == output.active,
+                    occupied: !ws.is_empty(),
+                    urgent: ws.windows.iter().any(|w| model.window(*w).is_some_and(|w| w.urgent)),
+                    focused: focused_ws == Some(ws.id),
+                    windows: ws.windows.len(),
+                })
+                .collect(),
+        })
+        .collect();
+    let focus = focus.map(|window| {
+        let output = model.output_of(window.workspace);
+        FocusState {
+            window: window.info.identifier.clone(),
+            app_id: window.info.app_id.clone(),
+            title: window.info.title.clone(),
+            output: output.map(|o| o.key.clone()),
+            workspace: output.and_then(|o| {
+                o.workspaces
+                    .iter()
+                    .position(|w| w.id == window.workspace)
+                    .map(|i| i + 1)
+            }),
+            floating: window.floating,
+            maximized: window.maximized,
+            fullscreen: window.fullscreen,
+        }
+    });
+    State {
+        version: VERSION,
+        mode: match model.mode() {
+            Mode::Tiling => "tiling",
+            Mode::Stacking => "stacking",
+        },
+        layout: "columns",
+        outputs,
+        focus,
+    }
+}
+
+fn rect(r: crate::geom::IRect) -> [i32; 4] {
+    [r.x, r.y, r.w, r.h]
+}

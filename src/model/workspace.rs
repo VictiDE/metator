@@ -22,8 +22,15 @@ pub struct Workspace {
     /// The window that had focus here last, to give it back when the
     /// workspace is shown again.
     pub focus: Option<WindowId>,
+    /// Windows of this workspace in the order they last had focus, the most
+    /// recent last. When the focused window closes, the one before it takes
+    /// focus.
+    pub history: Vec<WindowId>,
     /// The key of the output this workspace was moved away from, if it was.
     pub origin: Option<String>,
+    /// The usable area its windows' free geometry was laid out in, while it
+    /// has no output; free geometry moves along when it finds one.
+    pub free_area: Option<IRect>,
     pub(crate) layout: Box<dyn Layout>,
 }
 
@@ -34,9 +41,32 @@ impl Workspace {
             windows: Vec::new(),
             scroll: 0.0,
             focus: None,
+            history: Vec::new(),
             origin: None,
+            free_area: None,
             layout,
         }
+    }
+
+    /// Records that a window of this workspace got focus.
+    pub(crate) fn focused(&mut self, id: WindowId) {
+        self.focus = Some(id);
+        self.history.retain(|&w| w != id);
+        self.history.push(id);
+    }
+
+    /// Forgets a window that left the workspace.
+    pub(crate) fn forget(&mut self, id: WindowId) {
+        self.windows.retain(|&w| w != id);
+        self.history.retain(|&w| w != id);
+        if self.focus == Some(id) {
+            self.focus = None;
+        }
+    }
+
+    /// The most recently focused window still here.
+    pub fn last_focused(&self) -> Option<WindowId> {
+        self.history.last().copied()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -57,6 +87,9 @@ pub struct Output {
     pub key: String,
     /// The usable area: where windows are laid out.
     pub area: IRect,
+    /// The whole output, which fullscreen windows cover. The usable area
+    /// until the compositor reports it.
+    pub geometry: IRect,
     pub workspaces: Vec<Workspace>,
     /// Index of the shown workspace.
     pub active: usize,
@@ -68,6 +101,7 @@ impl Output {
             id,
             key,
             area,
+            geometry: area,
             workspaces: Vec::new(),
             active: 0,
         }

@@ -21,7 +21,9 @@ pub mod layout;
 pub mod mirror;
 pub mod model;
 pub mod motion;
+pub mod rules;
 pub mod stack;
+pub mod state_out;
 pub mod transition;
 
 pub use conn::{Error, Exit, Options, run};

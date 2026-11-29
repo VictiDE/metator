@@ -4,21 +4,31 @@
 //! [`Model::apply`] at the start of an update; [`Model::targets`] then says
 //! where every window should be. Given the same inputs, the model always
 //! produces the same targets.
+//!
+//! - `open.rs`: where a new window goes (window rules, dialogs).
+//! - `grab.rs`: moving and resizing with the pointer.
+//! - `focus.rs`: focus policy and focus by direction.
 
 pub mod focus;
+pub mod grab;
 pub mod mode;
+mod open;
 pub mod window;
 pub mod workspace;
 
 use std::collections::BTreeMap;
 
-use crate::geom::{IRect, Point};
-use crate::layout::{self, Direction, Horizontal, LayoutParams, Message};
+use crate::geom::{IRect, Point, PointF, Size};
+use crate::layout::{self, Direction, Horizontal, Insertion, LayoutParams, Message};
+use crate::rules::Rule;
+use crate::stack::interact::Edges;
 use crate::stack::place;
 use crate::transition;
 
+pub use focus::{Activation, FocusPolicy};
+pub use grab::{DropHint, Grab, GrabKind, PointerAction};
 pub use mode::Mode;
-pub use window::Window;
+pub use window::{Window, WindowInfo};
 pub use workspace::{Output, Workspace};
 
 /// A window, named by the connection.
@@ -33,11 +43,31 @@ pub struct OutputId(pub u64);
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct WorkspaceId(pub u64);
 
+/// A seat, named by the connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct SeatId(pub u64);
+
 /// Up or down the list of workspaces.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Vertical {
     Up,
     Down,
+}
+
+/// What a window asked for itself.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Request {
+    /// An interactive move (xdg_toplevel.move).
+    Move { seat: SeatId },
+    /// An interactive resize from these edges (xdg_toplevel.resize).
+    Resize { seat: SeatId, edges: Edges },
+    Maximize,
+    Unmaximize,
+    /// Fullscreen, on the given output if it has a preference.
+    Fullscreen { output: Option<OutputId> },
+    ExitFullscreen,
+    /// Ignored: there is no minimized state yet.
+    Minimize,
 }
 
 /// Something that happened, as far as the model is concerned.
@@ -49,18 +79,52 @@ pub enum Input {
     /// An output's usable area changed.
     OutputChanged { id: OutputId, area: IRect },
     OutputRemoved { id: OutputId },
+    /// The whole area of an output, which fullscreen windows cover.
+    OutputGeometry { id: OutputId, rect: IRect },
+    /// A better key for an output became known (its connector name, which
+    /// the connection learns some time after the output appeared).
+    /// Workspaces that came from an output with that key come back.
+    OutputKey { id: OutputId, key: String },
+    /// A window appeared and nothing is known about it.
     WindowAdded { id: WindowId },
+    /// A window appeared with what it says about itself; window rules
+    /// apply.
+    WindowOpened { id: WindowId, info: WindowInfo },
+    /// What a window says about itself changed.
+    WindowInfo { id: WindowId, info: WindowInfo },
     /// A window committed content of a new size.
-    WindowResized { id: WindowId, size: crate::geom::Size },
+    WindowResized { id: WindowId, size: Size },
     WindowClosed { id: WindowId },
     /// The user clicked or touched a window.
     WindowClicked { id: WindowId },
+    /// A window asked for something.
+    Request { id: WindowId, request: Request },
+    /// Where the pointer is (reported with an update when it moved).
+    PointerMoved { seat: SeatId, at: PointF },
+    /// A pointer binding was pressed.
+    PointerBinding { seat: SeatId, action: PointerAction },
+    /// A pointer binding's button was released.
+    PointerBindingReleased { seat: SeatId },
+    /// The pointer's total motion since the pointer operation started.
+    PointerOpMotion { seat: SeatId, delta: PointF },
+    /// Every button was released during a pointer operation.
+    PointerOpReleased { seat: SeatId, velocity: PointF },
+    /// A window's node entered direct mode at this position.
+    DirectStarted { id: WindowId, at: PointF },
+    /// A window asked to be activated (xdg-activation).
+    Activation { id: WindowId },
+    /// A window asks for attention, or no longer does.
+    Urgent { id: WindowId, urgent: bool },
     Command(Command),
     /// New layout parameters from the configuration.
     Params(LayoutParams),
+    /// New window rules.
+    Rules(Vec<Rule>),
+    /// A new focus policy.
+    Focus(FocusPolicy),
 }
 
-/// What the user asked for through a binding.
+/// What the user asked for through a binding or the shell.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
     CloseWindow,
@@ -75,27 +139,52 @@ pub enum Command {
     /// Focus the nearest output to the left or right (by position on the
     /// desktop).
     FocusOutput(Horizontal),
+    /// Move the focused window to the shown workspace of the nearest output
+    /// to the left or right; focus follows it.
+    MoveWindowToOutput(Horizontal),
+    /// Show a workspace of the focused output, counted from 1; past the
+    /// last one, the empty one at the end.
+    FocusWorkspace(usize),
+    ToggleMaximize,
+    ToggleFullscreen,
     /// Any other layout message.
     Layout(Message),
 }
 
 /// What the model wants done that is not a target.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Effect {
     /// Ask the window to close.
     Close(WindowId),
+    /// Start a pointer operation on the seat.
+    StartPointerOp(SeatId),
+    /// End the pointer operation on the seat.
+    EndPointerOp(SeatId),
+    /// Put the window's node position in direct mode.
+    BeginDirect(WindowId),
+    /// Put the node at this position now (direct mode).
+    DirectPosition(WindowId, PointF),
+    /// Leave direct mode with this velocity, in pixels per second.
+    EndDirect(WindowId, PointF),
 }
 
 /// Where one window should be.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct WindowTarget {
     /// Position and proposed size. `None` while the window has nowhere to be
-    /// (no output yet).
+    /// (no output yet). While a window is resized from its left or top
+    /// edge, the position follows the size it commits (in direct mode), so
+    /// the origin and the size here need not belong together.
     pub rect: Option<IRect>,
     /// Shown or hidden (on a workspace that is not shown).
     pub visible: bool,
     /// In the tiled layout (as opposed to free geometry).
     pub tiled: bool,
+    pub maximized: bool,
+    pub fullscreen: bool,
+    /// Being resized with the pointer.
+    pub resizing: bool,
+    pub opacity: f64,
 }
 
 /// Where everything should be after an update.
@@ -105,6 +194,9 @@ pub struct Targets {
     /// Every window, bottom to top.
     pub stack: Vec<WindowId>,
     pub focus: Option<WindowId>,
+    /// Outputs that show a fullscreen window: the bar's layer (the top
+    /// layer) on them is hidden.
+    pub cover: Vec<OutputId>,
 }
 
 /// Where a workspace is kept.
@@ -133,6 +225,14 @@ pub struct Model {
     stack: Vec<WindowId>,
     next_workspace: u64,
     effects: Vec<Effect>,
+    rules: Vec<Rule>,
+    focus_policy: FocusPolicy,
+    /// The last pointer position reported.
+    pointer: Option<PointF>,
+    grab: Option<Grab>,
+    /// Free geometry of windows whose workspace was moved off its output,
+    /// as it was there: given back when the workspace returns.
+    saved_free: BTreeMap<WindowId, IRect>,
 }
 
 impl Model {
@@ -148,6 +248,11 @@ impl Model {
             stack: Vec::new(),
             next_workspace: 0,
             effects: Vec::new(),
+            rules: Vec::new(),
+            focus_policy: FocusPolicy::default(),
+            pointer: None,
+            grab: None,
+            saved_free: BTreeMap::new(),
         }
     }
 
@@ -161,6 +266,10 @@ impl Model {
 
     pub fn focus(&self) -> Option<WindowId> {
         self.focus
+    }
+
+    pub fn focused_output(&self) -> Option<OutputId> {
+        self.focused_output
     }
 
     pub fn window(&self, id: WindowId) -> Option<&Window> {
@@ -179,11 +288,32 @@ impl Model {
         &self.homeless
     }
 
+    pub fn rules(&self) -> &[Rule] {
+        &self.rules
+    }
+
+    pub fn focus_policy(&self) -> FocusPolicy {
+        self.focus_policy
+    }
+
+    /// The pointer operation in progress, if any.
+    pub fn grab(&self) -> Option<&Grab> {
+        self.grab.as_ref()
+    }
+
     /// The workspace a window is on.
     pub fn workspace(&self, id: WorkspaceId) -> Option<&Workspace> {
         match self.locate(id)? {
             Place::Output(o, w) => Some(&self.outputs[o].workspaces[w]),
             Place::Homeless(h) => Some(&self.homeless[h]),
+        }
+    }
+
+    /// The output a workspace is on.
+    pub fn output_of(&self, ws: WorkspaceId) -> Option<&Output> {
+        match self.locate(ws)? {
+            Place::Output(o, _) => Some(&self.outputs[o]),
+            Place::Homeless(_) => None,
         }
     }
 
@@ -202,25 +332,38 @@ impl Model {
                 }
             }
             Input::OutputRemoved { id } => self.remove_output(id),
-            Input::WindowAdded { id } => self.add_window(id),
-            Input::WindowResized { id, size } => {
-                let mode = self.mode;
-                if let Some(window) = self.windows.get_mut(&id) {
-                    window.size = Some(size);
-                    // Free windows take the size they chose; tiled ones keep
-                    // their slot.
-                    if (mode == Mode::Stacking || window.floating)
-                        && let Some(free) = &mut window.free
-                    {
-                        free.w = size.w;
-                        free.h = size.h;
-                    }
+            Input::OutputGeometry { id, rect } => {
+                if let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) {
+                    output.geometry = rect;
                 }
             }
+            Input::OutputKey { id, key } => self.rekey_output(id, key),
+            Input::WindowAdded { id } => self.open_window(id, WindowInfo::default()),
+            Input::WindowOpened { id, info } => self.open_window(id, info),
+            Input::WindowInfo { id, info } => {
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.info = info;
+                }
+            }
+            Input::WindowResized { id, size } => self.window_resized(id, size),
             Input::WindowClosed { id } => self.remove_window(id),
             Input::WindowClicked { id } => {
                 if self.is_visible(id) {
                     self.set_focus(id);
+                }
+            }
+            Input::Request { id, request } => self.request(id, request),
+            Input::PointerMoved { seat: _, at } => self.pointer_moved(at),
+            Input::PointerBinding { seat, action } => self.pointer_binding(seat, action),
+            Input::PointerBindingReleased { seat } => self.grab_release(seat, PointF::default()),
+            Input::PointerOpMotion { seat, delta } => self.grab_motion(seat, delta),
+            Input::PointerOpReleased { seat, velocity } => self.grab_release(seat, velocity),
+            Input::DirectStarted { id, at } => self.direct_started(id, at),
+            Input::Activation { id } => self.activation(id),
+            Input::Urgent { id, urgent } => {
+                let focused = self.focus == Some(id);
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.urgent = urgent && !focused;
                 }
             }
             Input::Command(command) => self.command(command),
@@ -230,6 +373,8 @@ impl Model {
                     ws.layout.set_params(&params);
                 }
             }
+            Input::Rules(rules) => self.rules = rules,
+            Input::Focus(policy) => self.focus_policy = policy,
         }
     }
 
@@ -244,45 +389,122 @@ impl Model {
         };
         for output in &self.outputs {
             for (i, ws) in output.workspaces.iter().enumerate() {
+                let shown = i == output.active;
                 for id in &ws.windows {
                     let window = &self.windows[id];
-                    let free = self.uses_free(window);
-                    targets.windows.insert(
-                        *id,
-                        WindowTarget {
-                            rect: if free { window.free } else { window.slot },
-                            visible: i == output.active,
-                            tiled: !free,
-                        },
-                    );
+                    targets.windows.insert(*id, self.window_target(window, Some(output), shown));
+                    if shown && window.fullscreen && !targets.cover.contains(&output.id) {
+                        targets.cover.push(output.id);
+                    }
                 }
             }
         }
         for ws in &self.homeless {
             for id in &ws.windows {
-                let window = &self.windows[id];
-                let free = self.uses_free(window);
-                targets.windows.insert(
-                    *id,
-                    WindowTarget {
-                        rect: if free { window.free } else { window.slot },
-                        visible: false,
-                        tiled: !free,
-                    },
-                );
+                targets.windows.insert(*id, self.window_target(&self.windows[id], None, false));
             }
         }
+        targets.stack = self.stacking();
+        self.grab_effects();
+        targets
+    }
 
-        targets.stack = match self.mode {
-            // Tiled windows below, floating ones above them.
+    fn window_target(&self, window: &Window, output: Option<&Output>, visible: bool) -> WindowTarget {
+        let free = self.uses_free(window);
+        let mut rect = self.target_rect(window, output);
+        let resizing = self.grab.as_ref().is_some_and(|g| g.window == window.id && g.is_resize());
+        if resizing
+            && free
+            && let (Some(r), Some(grab)) = (&mut rect, &self.grab)
+        {
+            // Propose the size the drag asks for.
+            r.w = grab.size.w;
+            r.h = grab.size.h;
+        }
+        WindowTarget {
+            rect,
+            visible,
+            tiled: !free && !window.fullscreen,
+            maximized: window.maximized && !window.fullscreen,
+            fullscreen: window.fullscreen,
+            resizing,
+            opacity: window.opacity,
+        }
+    }
+
+    /// Where a window should be: the whole output when fullscreen, the
+    /// usable area when maximized and free, its free geometry or its slot.
+    fn target_rect(&self, window: &Window, output: Option<&Output>) -> Option<IRect> {
+        let free = self.uses_free(window);
+        match output {
+            Some(output) if window.fullscreen => Some(output.geometry),
+            Some(output) if window.maximized && free => Some(output.area),
+            _ if free => window.free,
+            _ => window.slot,
+        }
+    }
+
+    /// Where a window is drawn, as far as the model knows: its target
+    /// position with the size it committed.
+    pub fn shown_rect(&self, id: WindowId) -> Option<IRect> {
+        let window = self.windows.get(&id)?;
+        let output = self.output_of(window.workspace);
+        let mut rect = self.target_rect(window, output)?;
+        if let Some(size) = window.size {
+            rect.w = size.w;
+            rect.h = size.h;
+        }
+        Some(rect)
+    }
+
+    /// The topmost shown window under a point.
+    pub fn window_at(&self, at: PointF) -> Option<WindowId> {
+        self.stacking()
+            .into_iter()
+            .rev()
+            .filter(|&id| self.is_visible(id))
+            .find(|&id| self.shown_rect(id).is_some_and(|r| r.contains(at)))
+    }
+
+    /// The stacking order, bottom to top: in tiling mode tiled windows
+    /// below floating ones; dialogs above their parents; fullscreen windows
+    /// that are shown above everything, with their dialogs.
+    pub fn stacking(&self) -> Vec<WindowId> {
+        let mut order: Vec<WindowId> = match self.mode {
             Mode::Tiling => {
-                let (floating, tiled): (Vec<_>, Vec<_>) =
-                    self.stack.iter().partition(|id| self.windows[*id].floating);
+                let (floating, tiled): (Vec<_>, Vec<_>) = self.stack.iter().partition(|id| self.windows[*id].floating);
                 tiled.into_iter().chain(floating).collect()
             }
             Mode::Stacking => self.stack.clone(),
         };
-        targets
+        self.lift_children(&mut order);
+        let (fullscreen, rest): (Vec<_>, Vec<_>) = order
+            .into_iter()
+            .partition(|id| self.windows[id].fullscreen && self.is_visible(*id));
+        let mut order: Vec<WindowId> = rest.into_iter().chain(fullscreen).collect();
+        self.lift_children(&mut order);
+        order
+    }
+
+    /// Moves every window with a parent to just above its parent, if it is
+    /// below it.
+    fn lift_children(&self, order: &mut Vec<WindowId>) {
+        let mut i = 0;
+        // Parents form no loops; the bound only guards against a bug.
+        let mut moves = order.len() * order.len();
+        while i < order.len() && moves > 0 {
+            let id = order[i];
+            let parent = self.windows[&id].info.parent;
+            if let Some(p) = parent.and_then(|p| order.iter().position(|&w| w == p))
+                && p > i
+            {
+                order.remove(i);
+                order.insert(p, id);
+                moves -= 1;
+                continue;
+            }
+            i += 1;
+        }
     }
 
     // Outputs ----------------------------------------------------------------
@@ -292,33 +514,27 @@ impl Model {
             self.apply(Input::OutputChanged { id, area });
             return;
         }
-        let mut output = Output::new(id, key.clone(), area);
-
-        // Workspaces that came from this output go back to it; workspaces
-        // without any output come along too.
-        let mut restored = Vec::new();
-        for other in &mut self.outputs {
-            let active = other.workspaces.get(other.active).map(|w| w.id);
-            let (back, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut other.workspaces)
-                .into_iter()
-                .partition(|w| w.origin.as_deref() == Some(key.as_str()) && Some(w.id) != active);
-            other.workspaces = stay;
-            other.active = active
-                .and_then(|id| other.workspaces.iter().position(|w| w.id == id))
-                .unwrap_or(0);
-            restored.extend(back);
-        }
-        let (back, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.homeless)
-            .into_iter()
-            .partition(|w| w.origin.as_deref() == Some(key.as_str()));
-        restored.extend(back);
-        for ws in &mut restored {
-            ws.origin = None;
-        }
-        restored.extend(rest.into_iter().filter(|w| !w.is_empty()));
-        output.workspaces = restored;
-        output.active = 0;
+        let output = Output::new(id, key, area);
         self.outputs.push(output);
+        let index = self.outputs.len() - 1;
+        self.reclaim(index);
+
+        // Workspaces without any output come along too.
+        let rest: Vec<Workspace> = std::mem::take(&mut self.homeless)
+            .into_iter()
+            .filter(|w| !w.is_empty())
+            .collect();
+        for ws in &rest {
+            if let Some(from) = ws.free_area {
+                self.carry_free(&ws.windows.clone(), from, area);
+            }
+        }
+        let output = &mut self.outputs[index];
+        output.workspaces.extend(rest.into_iter().map(|mut w| {
+            w.free_area = None;
+            w
+        }));
+        output.active = 0;
 
         self.normalize_all();
         if self.focused_output.is_none() {
@@ -329,17 +545,112 @@ impl Model {
         }
     }
 
+    /// Takes back the workspaces that came from the output at `index` (by
+    /// its key) from the other outputs (unless shown there) and from the
+    /// homeless ones, with the free geometry their windows had on it.
+    fn reclaim(&mut self, index: usize) {
+        let key = self.outputs[index].key.clone();
+        let area = self.outputs[index].area;
+        let mut restored = Vec::new();
+        for (o, other) in self.outputs.iter_mut().enumerate() {
+            if o == index {
+                continue;
+            }
+            let active = other.workspaces.get(other.active).map(|w| w.id);
+            let (back, stay): (Vec<_>, Vec<_>) = std::mem::take(&mut other.workspaces)
+                .into_iter()
+                .partition(|w| w.origin.as_deref() == Some(key.as_str()) && Some(w.id) != active);
+            other.workspaces = stay;
+            other.active = active
+                .and_then(|id| other.workspaces.iter().position(|w| w.id == id))
+                .unwrap_or(0);
+            restored.extend(back.into_iter().map(|w| (w, Some(other.area))));
+        }
+        let (back, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.homeless)
+            .into_iter()
+            .partition(|w| w.origin.as_deref() == Some(key.as_str()));
+        self.homeless = rest;
+        restored.extend(back.into_iter().map(|w| {
+            let from = w.free_area;
+            (w, from)
+        }));
+        if restored.is_empty() {
+            return;
+        }
+        let mut list = Vec::new();
+        for (mut ws, from) in restored {
+            for id in ws.windows.clone() {
+                match self.saved_free.remove(&id) {
+                    Some(free) => {
+                        if let Some(window) = self.windows.get_mut(&id) {
+                            window.free = Some(free);
+                        }
+                    }
+                    None => {
+                        if let Some(from) = from {
+                            self.carry_free(&[id], from, area);
+                        }
+                    }
+                }
+            }
+            ws.origin = None;
+            ws.free_area = None;
+            list.push(ws);
+        }
+        let output = &mut self.outputs[index];
+        let at = output.workspaces.iter().rposition(|w| !w.is_empty()).map_or(0, |i| i + 1);
+        // An output showing nothing shows what came back.
+        let active = output
+            .workspaces
+            .get(output.active)
+            .filter(|w| !w.is_empty())
+            .map(|w| w.id)
+            .or_else(|| list.first().map(|w| w.id));
+        output.workspaces.splice(at..at, list);
+        output.active = active
+            .and_then(|id| output.workspaces.iter().position(|w| w.id == id))
+            .unwrap_or(0);
+    }
+
+    fn rekey_output(&mut self, id: OutputId, key: String) {
+        let Some(index) = self.outputs.iter().position(|o| o.id == id) else {
+            return;
+        };
+        if self.outputs[index].key == key {
+            return;
+        }
+        self.outputs[index].key = key;
+        self.reclaim(index);
+        self.normalize_all();
+        if self.focus.is_none_or(|f| !self.is_visible(f)) {
+            self.focus_workspace_of_output(self.focused_output);
+        }
+    }
+
     fn remove_output(&mut self, id: OutputId) {
         let Some(index) = self.outputs.iter().position(|o| o.id == id) else {
             return;
         };
+        if let Some(grab) = &self.grab
+            && self.windows.get(&grab.window).and_then(|w| self.output_of(w.workspace)).map(|o| o.id) == Some(id)
+        {
+            self.cancel_grab();
+        }
         let output = self.outputs.remove(index);
         let moved: Vec<Workspace> = output
             .workspaces
             .into_iter()
             .filter(|w| !w.is_empty())
             .map(|mut w| {
-                w.origin.get_or_insert_with(|| output.key.clone());
+                if w.origin.is_none() {
+                    w.origin = Some(output.key.clone());
+                    // Remembered as they were on their own output.
+                    for id in &w.windows {
+                        if let Some(free) = self.windows.get(id).and_then(|win| win.free) {
+                            self.saved_free.insert(*id, free);
+                        }
+                    }
+                }
                 w
             })
             .collect();
@@ -350,8 +661,17 @@ impl Model {
             .and_then(|f| self.outputs.iter().position(|o| o.id == f))
             .or_else(|| (!self.outputs.is_empty()).then_some(0));
         match target {
-            Some(t) => self.outputs[t].adopt(moved),
-            None => self.homeless.extend(moved),
+            Some(t) => {
+                let to = self.outputs[t].area;
+                for ws in &moved {
+                    self.carry_free(&ws.windows.clone(), output.area, to);
+                }
+                self.outputs[t].adopt(moved);
+            }
+            None => self.homeless.extend(moved.into_iter().map(|mut w| {
+                w.free_area = Some(output.area);
+                w
+            })),
         }
         if self.focused_output == Some(id) {
             self.focused_output = target.map(|t| self.outputs[t].id);
@@ -363,59 +683,109 @@ impl Model {
         }
     }
 
-    // Windows ----------------------------------------------------------------
-
-    fn add_window(&mut self, id: WindowId) {
-        if self.windows.contains_key(&id) {
+    /// Moves the free geometry of windows from one usable area to another:
+    /// the same offset from the area's corner, then kept inside it.
+    fn carry_free(&mut self, windows: &[WindowId], from: IRect, to: IRect) {
+        if from == to {
             return;
         }
-        let ws_id = self.workspace_for_new_window();
-        let ws = self.workspace_mut(ws_id).expect("workspace for a new window exists");
-        ws.windows.push(id);
-        // New windows open next to the layout's active window, in both
-        // modes, so that they have a slot when the mode switches.
-        ws.layout.insert(id);
-        self.windows.insert(id, Window::new(id, ws_id));
-        self.stack.push(id);
-        self.normalize_all();
-        self.set_focus(id);
+        for id in windows {
+            if let Some(free) = self.windows.get_mut(id).and_then(|w| w.free.as_mut()) {
+                *free = free.translated(to.x - from.x, to.y - from.y).clamped_into(to);
+            }
+        }
+    }
+
+    // Windows ----------------------------------------------------------------
+
+    fn window_resized(&mut self, id: WindowId, size: Size) {
+        let free = self.windows.get(&id).is_some_and(|w| self.uses_free(w));
+        let Some(window) = self.windows.get_mut(&id) else {
+            return;
+        };
+        window.size = Some(size);
+        if window.centre_on_commit {
+            window.centre_on_commit = false;
+            self.centre(id, size);
+        } else if free
+            && !window.maximized
+            && !window.fullscreen
+            && let Some(rect) = &mut window.free
+        {
+            // Free windows take the size they chose; tiled ones keep their
+            // slot.
+            rect.w = size.w;
+            rect.h = size.h;
+        }
+        if let Some(grab) = &mut self.grab
+            && grab.window == id
+        {
+            grab.mark_dirty();
+        }
+    }
+
+    /// Centres a window of `size` over its parent (or its usable area) and
+    /// keeps it inside the usable area.
+    fn centre(&mut self, id: WindowId, size: Size) {
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        let Some(area) = self.area_of(window.workspace) else {
+            return;
+        };
+        let over = window
+            .info
+            .parent
+            .filter(|&p| self.windows.get(&p).is_some_and(|pw| pw.workspace == window.workspace))
+            .and_then(|p| self.shown_rect(p))
+            .unwrap_or(area);
+        let rect = over.centred(size).clamped_into(area);
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.free = Some(rect);
+        }
     }
 
     fn remove_window(&mut self, id: WindowId) {
+        if self.grab.as_ref().is_some_and(|g| g.window == id) {
+            // The node is gone with the window: only the operation ends.
+            let grab = self.grab.take().expect("checked");
+            self.effects.push(Effect::EndPointerOp(grab.seat));
+        }
         let Some(window) = self.windows.remove(&id) else {
             return;
         };
         self.stack.retain(|&w| w != id);
+        self.saved_free.remove(&id);
+        for other in self.windows.values_mut() {
+            if other.info.parent == Some(id) {
+                other.info.parent = None;
+            }
+        }
         let mode = self.mode;
         let mut next_focus = None;
+        let mut last_focused = None;
         if let Some(ws) = self.workspace_mut(window.workspace) {
-            ws.windows.retain(|&w| w != id);
+            ws.forget(id);
             ws.layout.remove(id);
-            if ws.focus == Some(id) {
-                ws.focus = None;
-            }
             next_focus = ws.layout.active();
+            last_focused = ws.last_focused();
         }
         if self.focus == Some(id) {
             self.focus = None;
-            // In tiling mode a closed tiled window hands focus to its
-            // neighbour in the layout; otherwise the top free window on the
-            // workspace takes it.
-            let top_free = self
-                .stack
-                .iter()
-                .rev()
-                .copied()
-                .find(|w| {
-                    let other = &self.windows[w];
-                    other.workspace == window.workspace && (mode == Mode::Stacking || other.floating)
-                });
-            let choice = if mode == Mode::Tiling && !window.floating {
+            // The window that had focus before it on this workspace takes
+            // it back. Without one: in tiling mode a closed tiled window
+            // hands focus to its neighbour in the layout; otherwise the top
+            // free window on the workspace takes it.
+            let top_free = self.stack.iter().rev().copied().find(|w| {
+                let other = &self.windows[w];
+                other.workspace == window.workspace && (mode == Mode::Stacking || other.floating)
+            });
+            let fallback = if mode == Mode::Tiling && !window.floating {
                 next_focus.or(top_free)
             } else {
                 top_free.or(next_focus)
             };
-            if let Some(next) = choice {
+            if let Some(next) = last_focused.or(fallback) {
                 self.set_focus(next);
             }
         }
@@ -423,10 +793,7 @@ impl Model {
     }
 
     fn workspace_for_new_window(&mut self) -> WorkspaceId {
-        let output = self
-            .focused_output
-            .and_then(|f| self.outputs.iter().position(|o| o.id == f))
-            .or_else(|| (!self.outputs.is_empty()).then_some(0));
+        let output = self.focused_output_index();
         match output {
             Some(o) => {
                 let output = &self.outputs[o];
@@ -439,6 +806,93 @@ impl Model {
                 }
                 self.homeless[0].id
             }
+        }
+    }
+
+    fn request(&mut self, id: WindowId, request: Request) {
+        if !self.windows.contains_key(&id) {
+            return;
+        }
+        match request {
+            Request::Move { seat } => self.start_grab(seat, id, PointerAction::Move, None),
+            Request::Resize { seat, edges } => self.start_grab(seat, id, PointerAction::Resize, Some(edges)),
+            Request::Maximize => self.set_maximized(id, true),
+            Request::Unmaximize => self.set_maximized(id, false),
+            Request::Fullscreen { output } => {
+                if let Some(output) = output {
+                    self.move_window_to_output_id(id, output);
+                }
+                self.set_fullscreen(id, true);
+            }
+            Request::ExitFullscreen => self.set_fullscreen(id, false),
+            Request::Minimize => {}
+        }
+    }
+
+    fn set_maximized(&mut self, id: WindowId, on: bool) {
+        if let Some(window) = self.windows.get_mut(&id) {
+            window.maximized = on;
+        }
+    }
+
+    fn set_fullscreen(&mut self, id: WindowId, on: bool) {
+        if self.grab.as_ref().is_some_and(|g| g.window == id) {
+            self.cancel_grab();
+        }
+        let Some(window) = self.windows.get_mut(&id) else {
+            return;
+        };
+        window.fullscreen = on;
+        if on && self.is_visible(id) {
+            self.set_focus(id);
+        }
+    }
+
+    fn activation(&mut self, id: WindowId) {
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        if self.focus == Some(id) {
+            return;
+        }
+        let on_focused_output = self.output_of(window.workspace).map(|o| o.id) == self.focused_output;
+        let focus = match self.focus_policy.on_activation {
+            Activation::Focus => true,
+            Activation::Smart => self.is_visible(id) && on_focused_output,
+            Activation::Urgent => false,
+        };
+        if !focus {
+            self.windows.get_mut(&id).expect("checked").urgent = true;
+            return;
+        }
+        if let Some(Place::Output(o, w)) = self.locate(window.workspace) {
+            self.outputs[o].active = w;
+            self.focused_output = Some(self.outputs[o].id);
+            self.normalize_all();
+        }
+        self.set_focus(id);
+    }
+
+    fn pointer_moved(&mut self, at: PointF) {
+        self.pointer = Some(at);
+        if !self.focus_policy.follows_mouse || self.grab.is_some() {
+            return;
+        }
+        let Some(id) = self.window_at(at) else {
+            return;
+        };
+        if self.focus == Some(id) {
+            return;
+        }
+        // Only windows wholly on their output: focusing a window the strip
+        // shows in part would scroll it under the pointer.
+        let window = &self.windows[&id];
+        let whole = self
+            .output_of(window.workspace)
+            .zip(self.shown_rect(id))
+            .is_some_and(|(o, r)| o.geometry.contains_rect(r));
+        if whole {
+            self.focus_window(id, false);
         }
     }
 
@@ -459,6 +913,20 @@ impl Model {
             Command::SwitchWorkspace(direction) => self.switch_workspace(direction),
             Command::MoveWindowToWorkspace(direction) => self.move_window_to_workspace(direction),
             Command::FocusOutput(side) => self.focus_output(side),
+            Command::MoveWindowToOutput(side) => self.move_window_to_output(side),
+            Command::FocusWorkspace(n) => self.focus_workspace(n),
+            Command::ToggleMaximize => {
+                if let Some(focus) = self.focus {
+                    let on = !self.windows[&focus].maximized;
+                    self.set_maximized(focus, on);
+                }
+            }
+            Command::ToggleFullscreen => {
+                if let Some(focus) = self.focus {
+                    let on = !self.windows[&focus].fullscreen;
+                    self.set_fullscreen(focus, on);
+                }
+            }
         }
     }
 
@@ -507,6 +975,7 @@ impl Model {
     }
 
     fn toggle_mode(&mut self) {
+        self.cancel_grab();
         // Slots must be current before windows leave them.
         self.arrange();
         self.mode = self.mode.toggled();
@@ -534,6 +1003,9 @@ impl Model {
         let Some(focus) = self.focus else {
             return;
         };
+        if self.grab.as_ref().is_some_and(|g| g.window == focus) {
+            self.cancel_grab();
+        }
         self.arrange();
         let ws_id = self.windows[&focus].workspace;
         let area = self.area_of(ws_id);
@@ -559,10 +1031,7 @@ impl Model {
     }
 
     fn switch_workspace(&mut self, direction: Vertical) {
-        let Some(o) = self
-            .focused_output
-            .and_then(|f| self.outputs.iter().position(|o| o.id == f))
-        else {
+        let Some(o) = self.focused_output_index() else {
             return;
         };
         let output = &mut self.outputs[o];
@@ -577,6 +1046,21 @@ impl Model {
         self.focus_workspace_of_output(self.focused_output);
     }
 
+    fn focus_workspace(&mut self, n: usize) {
+        let Some(o) = self.focused_output_index() else {
+            return;
+        };
+        let output = &mut self.outputs[o];
+        let to = n.max(1).min(output.workspaces.len()) - 1;
+        if to == output.active {
+            return;
+        }
+        output.active = to;
+        self.normalize_all();
+        self.focus = None;
+        self.focus_workspace_of_output(self.focused_output);
+    }
+
     fn move_window_to_workspace(&mut self, direction: Vertical) {
         let Some(focus) = self.focus else {
             return;
@@ -585,6 +1069,9 @@ impl Model {
         let Some(Place::Output(o, from)) = self.locate(from_id) else {
             return;
         };
+        if self.grab.as_ref().is_some_and(|g| g.window == focus) {
+            self.cancel_grab();
+        }
         let output = &mut self.outputs[o];
         let to = match direction {
             Vertical::Up if from > 0 => from - 1,
@@ -594,10 +1081,7 @@ impl Model {
         let to_id = output.workspaces[to].id;
 
         let source = &mut output.workspaces[from];
-        source.windows.retain(|&w| w != focus);
-        if source.focus == Some(focus) {
-            source.focus = None;
-        }
+        source.forget(focus);
         // Floating windows are not in the tiled layout and stay out of it.
         let tiled = source.layout.remove(focus);
         let target = &mut output.workspaces[to];
@@ -606,6 +1090,7 @@ impl Model {
             target.layout.insert(focus);
         }
         self.windows.get_mut(&focus).expect("focused window exists").workspace = to_id;
+        self.saved_free.remove(&focus);
 
         // Show the new workspace; the old one goes away if it is now empty.
         output.active = to;
@@ -613,51 +1098,116 @@ impl Model {
         self.set_focus(focus);
     }
 
-    fn focus_output(&mut self, side: Horizontal) {
-        let Some(current) = self
-            .focused_output
-            .and_then(|f| self.outputs.iter().find(|o| o.id == f))
-        else {
-            return;
-        };
-        let x = current.area.x;
+    /// The nearest output whose left edge lies left or right of the given
+    /// output's.
+    fn output_beside(&self, of: OutputId, side: Horizontal) -> Option<OutputId> {
+        let x = self.outputs.iter().find(|o| o.id == of)?.area.x;
         let next = match side {
             Horizontal::Left => self
                 .outputs
                 .iter()
                 .filter(|o| o.area.x < x)
                 .max_by_key(|o| (o.area.x, std::cmp::Reverse(o.id))),
-            Horizontal::Right => self
-                .outputs
-                .iter()
-                .filter(|o| o.area.x > x)
-                .min_by_key(|o| (o.area.x, o.id)),
+            Horizontal::Right => self.outputs.iter().filter(|o| o.area.x > x).min_by_key(|o| (o.area.x, o.id)),
         };
-        let Some(next) = next.map(|o| o.id) else {
+        next.map(|o| o.id)
+    }
+
+    fn focus_output(&mut self, side: Horizontal) {
+        let Some(next) = self.focused_output.and_then(|f| self.output_beside(f, side)) else {
             return;
         };
         self.focused_output = Some(next);
         self.focus_workspace_of_output(Some(next));
     }
 
+    fn move_window_to_output(&mut self, side: Horizontal) {
+        let Some(focus) = self.focus else {
+            return;
+        };
+        let Some(from) = self.output_of(self.windows[&focus].workspace).map(|o| o.id) else {
+            return;
+        };
+        let Some(to) = self.output_beside(from, side) else {
+            return;
+        };
+        self.move_window_to_output_id(focus, to);
+        self.set_focus(focus);
+    }
+
+    /// Moves a window to the shown workspace of an output, carrying its free
+    /// geometry along.
+    fn move_window_to_output_id(&mut self, id: WindowId, to: OutputId) {
+        let Some(o) = self.outputs.iter().position(|o| o.id == to) else {
+            return;
+        };
+        let to_ws = self.outputs[o].workspaces[self.outputs[o].active].id;
+        if self.windows.get(&id).is_some_and(|w| w.workspace == to_ws) {
+            return;
+        }
+        if self.grab.as_ref().is_some_and(|g| g.window == id) {
+            self.cancel_grab();
+        }
+        self.move_window(id, to_ws, None, true);
+    }
+
+    /// Moves a window to another workspace (at a drop position, for a tiled
+    /// one). With `carry`, its free geometry moves along by the offset
+    /// between the two usable areas.
+    fn move_window(&mut self, id: WindowId, to: WorkspaceId, at: Option<Insertion>, carry: bool) {
+        let Some(from) = self.windows.get(&id).map(|w| w.workspace) else {
+            return;
+        };
+        let (from_area, to_area) = (self.area_of(from), self.area_of(to));
+        // Saved for its old workspace's return, which it no longer takes part in.
+        self.saved_free.remove(&id);
+        let mut tiled = false;
+        if let Some(ws) = self.workspace_mut(from) {
+            ws.forget(id);
+            tiled = ws.layout.remove(id);
+        }
+        let Some(ws) = self.workspace_mut(to) else {
+            return;
+        };
+        ws.windows.push(id);
+        if tiled {
+            match at {
+                Some(at) => ws.layout.insert_at(id, at),
+                None => ws.layout.insert(id),
+            }
+        }
+        self.windows.get_mut(&id).expect("window exists").workspace = to;
+        if carry && let (Some(a), Some(b)) = (from_area, to_area) {
+            self.carry_free(&[id], a, b);
+        }
+        self.normalize_all();
+    }
+
     // Helpers ----------------------------------------------------------------
 
     fn set_focus(&mut self, id: WindowId) {
-        let Some(window) = self.windows.get(&id) else {
+        self.focus_window(id, true);
+    }
+
+    /// Focuses a window; `raise` lifts a free one to the top (focus follows
+    /// mouse does not).
+    fn focus_window(&mut self, id: WindowId, raise: bool) {
+        let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
+        window.urgent = false;
         let (ws_id, floating) = (window.workspace, window.floating);
         self.focus = Some(id);
         if let Some(Place::Output(o, _)) = self.locate(ws_id) {
             self.focused_output = Some(self.outputs[o].id);
         }
         if let Some(ws) = self.workspace_mut(ws_id) {
-            ws.focus = Some(id);
+            ws.focused(id);
             if !floating {
                 ws.layout.set_active(id);
             }
         }
-        if self.mode == Mode::Stacking || floating {
+        if raise && (self.mode == Mode::Stacking || floating) {
             self.raise(id);
         }
     }
@@ -674,6 +1224,7 @@ impl Model {
         let choice = ws
             .focus
             .filter(|w| ws.windows.contains(w))
+            .or_else(|| ws.last_focused())
             .or_else(|| ws.layout.active())
             .or_else(|| self.stack.iter().rev().copied().find(|w| ws.windows.contains(w)));
         self.focus = None;
@@ -700,11 +1251,34 @@ impl Model {
         matches!(self.locate(window.workspace), Some(Place::Output(o, w)) if self.outputs[o].active == w)
     }
 
+    fn focused_output_index(&self) -> Option<usize> {
+        self.focused_output
+            .and_then(|f| self.outputs.iter().position(|o| o.id == f))
+            .or_else(|| (!self.outputs.is_empty()).then_some(0))
+    }
+
     fn area_of(&self, ws: WorkspaceId) -> Option<IRect> {
         match self.locate(ws)? {
             Place::Output(o, _) => Some(self.outputs[o].area),
             Place::Homeless(_) => None,
         }
+    }
+
+    /// The output under a point, or else the nearest one.
+    fn output_at(&self, at: PointF) -> Option<usize> {
+        if let Some(o) = self.outputs.iter().position(|o| o.geometry.contains(at)) {
+            return Some(o);
+        }
+        let distance = |r: IRect| {
+            let dx = (f64::from(r.x) - at.x).max(at.x - f64::from(r.right())).max(0.0);
+            let dy = (f64::from(r.y) - at.y).max(at.y - f64::from(r.bottom())).max(0.0);
+            dx * dx + dy * dy
+        };
+        (0..self.outputs.len()).min_by(|&a, &b| {
+            distance(self.outputs[a].geometry)
+                .partial_cmp(&distance(self.outputs[b].geometry))
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
     }
 
     /// Top-left corners of the free windows on a workspace, except one.
@@ -725,13 +1299,21 @@ impl Model {
 
     /// Runs every layout and stores the slots.
     fn arrange(&mut self) {
+        let windows = &mut self.windows;
         for output in &mut self.outputs {
             let area = output.area.to_rect();
             for ws in &mut output.workspaces {
+                let maximized: Vec<WindowId> = ws
+                    .windows
+                    .iter()
+                    .copied()
+                    .filter(|w| windows.get(w).is_some_and(|w| w.maximized))
+                    .collect();
+                ws.layout.set_maximized(&maximized);
                 let arrangement = ws.layout.arrange(area, ws.scroll);
                 ws.scroll = arrangement.scroll;
                 for tile in arrangement.tiles {
-                    if let Some(window) = self.windows.get_mut(&tile.window) {
+                    if let Some(window) = windows.get_mut(&tile.window) {
                         window.slot = Some(tile.rect.round());
                     }
                 }

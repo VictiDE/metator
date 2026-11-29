@@ -4,6 +4,47 @@ use crate::geom::{IRect, Size};
 
 use super::{WindowId, WorkspaceId};
 
+/// What the window says about itself, as far as policy needs it.
+///
+/// The connection feeds this from the compositor's events (`identifier`,
+/// `app_id`, `title`, `parent`, `size_hints`): complete when the window
+/// opens, and again whenever something changes.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct WindowInfo {
+    /// The compositor's unique name for the window (`limen_window_v1.identifier`),
+    /// used to name windows to the shell.
+    pub identifier: Option<String>,
+    pub app_id: Option<String>,
+    pub title: Option<String>,
+    /// The window this one is a dialog or transient for.
+    pub parent: Option<WindowId>,
+    /// The smallest and largest content size the window wants; 0 means no
+    /// limit in that dimension.
+    pub min_size: Size,
+    pub max_size: Size,
+}
+
+impl WindowInfo {
+    /// The size of a window that cannot be resized: minimum and maximum
+    /// size are the same and not zero.
+    pub fn fixed_size(&self) -> Option<Size> {
+        let (min, max) = (self.min_size, self.max_size);
+        (min.w > 0 && min.h > 0 && min == max).then_some(min)
+    }
+
+    /// Clamps a size to the window's size hints (and to at least 1 × 1).
+    pub fn clamp(&self, size: Size) -> Size {
+        let clamp = |v: i32, min: i32, max: i32| {
+            let v = if max > 0 { v.min(max) } else { v };
+            v.max(min).max(1)
+        };
+        Size::new(
+            clamp(size.w, self.min_size.w, self.max_size.w),
+            clamp(size.h, self.min_size.h, self.max_size.h),
+        )
+    }
+}
+
 /// What metator knows and decides about one window.
 ///
 /// A window always has room for both a tiled slot and a free geometry; the
@@ -22,10 +63,26 @@ pub struct Window {
     pub slot: Option<IRect>,
     /// Where the window is when it is free (stacking mode or floating).
     /// `None` until it is first needed; kept from then on, so a window comes
-    /// back to the same place.
+    /// back to the same place. Maximizing and fullscreen leave it alone, so
+    /// it is also the geometry those states restore.
     pub free: Option<IRect>,
     /// The content size the window last committed, if it has.
     pub size: Option<Size>,
+    pub info: WindowInfo,
+    /// Maximized: a free window covers the usable area of its output; a
+    /// tiled window's column takes the full width.
+    pub maximized: bool,
+    /// Fullscreen: covers its whole output, above everything on it,
+    /// including the bar (whose layer is hidden meanwhile).
+    pub fullscreen: bool,
+    /// Asks for attention (cleared when it gets focus).
+    pub urgent: bool,
+    /// Opacity of the window's node, from a window rule.
+    pub opacity: f64,
+    /// The free geometry is a provisional guess: once the window commits
+    /// its first size, it is centred again (over its parent, if it has
+    /// one).
+    pub centre_on_commit: bool,
 }
 
 impl Window {
@@ -37,6 +94,12 @@ impl Window {
             slot: None,
             free: None,
             size: None,
+            info: WindowInfo::default(),
+            maximized: false,
+            fullscreen: false,
+            urgent: false,
+            opacity: 1.0,
+            centre_on_commit: false,
         }
     }
 }

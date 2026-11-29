@@ -1,8 +1,13 @@
 //! Pure tests of the model: inputs in, targets out, no compositor.
 
+mod attention;
 mod bindings;
 mod determinism;
 mod focus;
+mod grab;
+mod opening;
+mod outputs;
+mod states;
 mod transition;
 mod workspaces;
 

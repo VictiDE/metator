@@ -1,0 +1,360 @@
+//! Moving and resizing windows with the pointer.
+//!
+//! A grab starts from a pointer binding (Super + drag by default) on the
+//! window under the pointer, or from a window's own move or resize request
+//! (its client-side title bar). Both go through [`Model::start_grab`]. The
+//! model asks the connection to start a pointer operation on the seat and,
+//! where the window follows the pointer, to put its node in direct mode;
+//! each update then reports the pointer's total motion, and the model says
+//! where the node goes. Releasing every button ends the grab.
+//!
+//! - **Free windows** (stacking mode, floating): a move follows the pointer
+//!   exactly (direct mode) and lands where it is dropped, on the output
+//!   under the pointer. A resize moves the grabbed edges (chosen by where
+//!   the window was grabbed: a third of the way in from an edge takes that
+//!   edge, the middle takes the nearest corner), within the window's size
+//!   hints; the edges that are not dragged stay put, also when the client
+//!   rounds the size it commits. Dragging a maximized window out of its
+//!   state restores its size under the pointer.
+//! - **Tiled windows** (scrolling columns): a move drags the window out of
+//!   its slot; the layout keeps the slot meanwhile and computes where the
+//!   window would go ([`Grab::hint`]: a new column between two, or a place
+//!   in a column), on whichever output the pointer is over. On release the
+//!   window moves there and flies into its new slot with the pointer's
+//!   velocity. A resize changes the column's width (horizontal motion) and
+//!   the window's share of the column's height (vertical motion).
+
+use crate::geom::{IRect, PointF, Size};
+use crate::layout::{Hint, Message};
+use crate::stack::interact::{self, Edges};
+
+use super::{Effect, Model, OutputId, SeatId, WindowId, WorkspaceId};
+
+/// What a pointer binding does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PointerAction {
+    Move,
+    Resize,
+}
+
+/// What a grab does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum GrabKind {
+    Move,
+    Resize(Edges),
+}
+
+/// Where a dragged tiled window would land.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct DropHint {
+    pub output: OutputId,
+    pub workspace: WorkspaceId,
+    /// The position in that workspace's layout and where to draw it.
+    pub hint: Hint,
+}
+
+/// A pointer operation in progress.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Grab {
+    pub seat: SeatId,
+    pub window: WindowId,
+    pub kind: GrabKind,
+    /// The window is in the tiled layout.
+    pub tiled: bool,
+    /// The pointer at the start.
+    pub pointer: PointF,
+    /// The window's rectangle at the start.
+    pub start: IRect,
+    /// Where the node's top-left corner was when direct mode began.
+    pub origin: PointF,
+    /// The pointer's total motion since the start.
+    pub delta: PointF,
+    /// For a free resize: the size asked for.
+    pub size: Size,
+    /// For a tiled move: where the window would land.
+    pub hint: Option<DropHint>,
+    /// For a tiled resize: the column's width and the window's share of
+    /// its height at the start.
+    start_width: f64,
+    start_height: f64,
+    /// Take the position limen reports in `direct_started` as the origin
+    /// (not when the grab put the window somewhere new itself).
+    adopt_direct_start: bool,
+    /// The node is in direct mode.
+    direct: bool,
+    /// The direct position must be sent again.
+    dirty: bool,
+}
+
+impl Grab {
+    pub fn is_resize(&self) -> bool {
+        matches!(self.kind, GrabKind::Resize(_))
+    }
+
+    pub(super) fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    /// The pointer now.
+    pub fn pointer_now(&self) -> PointF {
+        PointF::new(self.pointer.x + self.delta.x, self.pointer.y + self.delta.y)
+    }
+}
+
+impl Model {
+    pub(super) fn pointer_binding(&mut self, seat: SeatId, action: PointerAction) {
+        let Some(at) = self.pointer else {
+            return;
+        };
+        let Some(id) = self.window_at(at) else {
+            return;
+        };
+        self.start_grab(seat, id, action, None);
+    }
+
+    /// Starts moving or resizing a window. `edges` are the edges a resize
+    /// takes; without them they follow from where the pointer holds the
+    /// window.
+    pub(super) fn start_grab(&mut self, seat: SeatId, id: WindowId, action: PointerAction, edges: Option<Edges>) {
+        if self.grab.is_some() || !self.is_visible(id) {
+            return;
+        }
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        if window.fullscreen {
+            return;
+        }
+        self.arrange();
+        let free = self.uses_free(&self.windows[&id]);
+        let Some(mut start) = self.shown_rect(id) else {
+            return;
+        };
+        let pointer = self.pointer.unwrap_or_else(|| {
+            let (x, y) = start.centre2();
+            PointF::new(x as f64 / 2.0, y as f64 / 2.0)
+        });
+        let kind = match action {
+            PointerAction::Move => GrabKind::Move,
+            PointerAction::Resize => {
+                let edges = edges
+                    .filter(|e| !e.is_none())
+                    .unwrap_or_else(|| interact::edges_at(start, pointer));
+                GrabKind::Resize(edges)
+            }
+        };
+
+        // A maximized free window leaves that state: dragged, it takes its
+        // own size under the pointer; resized, it starts from the area it
+        // covers.
+        let mut adopt_direct_start = true;
+        if free && self.windows[&id].maximized {
+            let window = self.windows.get_mut(&id).expect("checked");
+            window.maximized = false;
+            match kind {
+                GrabKind::Move => {
+                    let size = window.free.map(|f| f.size()).or(window.size).unwrap_or(start.size());
+                    start = interact::unmaximized(start, size, pointer);
+                    adopt_direct_start = false;
+                }
+                GrabKind::Resize(_) => {}
+            }
+            window.free = Some(start);
+        }
+
+        let tiled = !free;
+        let (start_width, start_height) = {
+            let ws = self
+                .workspace(self.windows[&id].workspace)
+                .expect("visible window has a workspace");
+            (
+                ws.layout.column_width(id).unwrap_or(0.0),
+                ws.layout.window_height(id).unwrap_or(1.0),
+            )
+        };
+        self.set_focus(id);
+        self.effects.push(Effect::StartPointerOp(seat));
+        let direct = matches!(kind, GrabKind::Move) || free;
+        if direct {
+            self.effects.push(Effect::BeginDirect(id));
+        }
+        self.grab = Some(Grab {
+            seat,
+            window: id,
+            kind,
+            tiled,
+            pointer,
+            start,
+            origin: PointF::new(start.x.into(), start.y.into()),
+            delta: PointF::default(),
+            size: start.size(),
+            hint: None,
+            start_width,
+            start_height,
+            adopt_direct_start,
+            direct,
+            dirty: !adopt_direct_start,
+        });
+    }
+
+    pub(super) fn direct_started(&mut self, id: WindowId, at: PointF) {
+        if let Some(grab) = &mut self.grab
+            && grab.window == id
+            && grab.adopt_direct_start
+        {
+            grab.origin = at;
+            grab.dirty = true;
+        }
+    }
+
+    pub(super) fn grab_motion(&mut self, seat: SeatId, delta: PointF) {
+        let Some(grab) = self.grab.as_mut().filter(|g| g.seat == seat) else {
+            return;
+        };
+        grab.delta = delta;
+        grab.dirty = true;
+        let grab = grab.clone();
+        let id = grab.window;
+        match (grab.kind, grab.tiled) {
+            (GrabKind::Move, true) => {
+                let hint = self.drop_hint(id, grab.pointer_now());
+                self.grab.as_mut().expect("grab exists").hint = hint;
+            }
+            (GrabKind::Move, false) => {}
+            (GrabKind::Resize(edges), false) => {
+                let info = self.windows[&id].info.clone();
+                let size = interact::resized(grab.start, edges, delta, |s| info.clamp(s));
+                self.grab.as_mut().expect("grab exists").size = size;
+            }
+            (GrabKind::Resize(edges), true) => {
+                let ws_id = self.windows[&id].workspace;
+                let Some(area) = self.area_of(ws_id) else {
+                    return;
+                };
+                let sign = |neg: bool, pos: bool| {
+                    if pos {
+                        1.0
+                    } else if neg {
+                        -1.0
+                    } else {
+                        0.0
+                    }
+                };
+                let sx = sign(edges.left, edges.right);
+                let sy = sign(edges.top, edges.bottom);
+                let ws = self.workspace_mut(ws_id).expect("window's workspace exists");
+                ws.layout.set_active(id);
+                if sx != 0.0 {
+                    let width = grab.start_width + sx * delta.x / f64::from(area.w.max(1));
+                    ws.layout.message(Message::SetColumnWidth(width));
+                }
+                if sy != 0.0 {
+                    let height = grab.start_height + sy * delta.y / f64::from(area.h.max(1));
+                    ws.layout.message(Message::SetWindowHeight(height));
+                }
+            }
+        }
+    }
+
+    /// Where a dragged tiled window would land with the pointer at `at`.
+    fn drop_hint(&self, id: WindowId, at: PointF) -> Option<DropHint> {
+        let output = &self.outputs[self.output_at(at)?];
+        let ws = output.active_workspace()?;
+        let hint = ws.layout.hint(id, output.area.to_rect(), ws.scroll, at)?;
+        Some(DropHint {
+            output: output.id,
+            workspace: ws.id,
+            hint,
+        })
+    }
+
+    pub(super) fn grab_release(&mut self, seat: SeatId, velocity: PointF) {
+        let Some(grab) = self.grab.take_if(|g| g.seat == seat) else {
+            return;
+        };
+        let id = grab.window;
+        let still = PointF::default();
+        match (grab.kind, grab.tiled) {
+            (GrabKind::Move, false) => {
+                let at = PointF::new(grab.origin.x + grab.delta.x, grab.origin.y + grab.delta.y);
+                if let Some(window) = self.windows.get_mut(&id) {
+                    let size = window.free.map(|f| f.size()).unwrap_or(grab.start.size());
+                    window.free = Some(IRect::new(at.x.round() as i32, at.y.round() as i32, size.w, size.h));
+                }
+                // Dropped on another output: the window moves to its shown
+                // workspace, where it lies now.
+                if let Some(o) = self.output_at(grab.pointer_now()) {
+                    let to = &self.outputs[o];
+                    let to_ws = to.workspaces[to.active].id;
+                    if self.windows.get(&id).is_some_and(|w| w.workspace != to_ws) {
+                        self.move_window(id, to_ws, None, false);
+                        self.set_focus(id);
+                    }
+                }
+                self.effects.push(Effect::EndDirect(id, still));
+            }
+            (GrabKind::Resize(edges), false) => {
+                // At the size asked for last; the commit that follows sets
+                // the size the window really took.
+                let window = self.windows.get_mut(&id).expect("grabbed window exists");
+                let at = interact::anchored(grab.origin, grab.start.size(), edges, grab.size);
+                window.free = Some(IRect::new(
+                    at.x.round() as i32,
+                    at.y.round() as i32,
+                    grab.size.w,
+                    grab.size.h,
+                ));
+                self.effects.push(Effect::EndDirect(id, still));
+            }
+            (GrabKind::Move, true) => {
+                if let Some(drop) = grab.hint {
+                    let from = self.windows[&id].workspace;
+                    if from == drop.workspace {
+                        let ws = self.workspace_mut(from).expect("window's workspace exists");
+                        ws.layout.remove(id);
+                        ws.layout.insert_at(id, drop.hint.insertion);
+                    } else {
+                        self.move_window(id, drop.workspace, Some(drop.hint.insertion), true);
+                    }
+                    self.set_focus(id);
+                }
+                self.effects.push(Effect::EndDirect(id, velocity));
+            }
+            (GrabKind::Resize(_), true) => {}
+        }
+        self.effects.push(Effect::EndPointerOp(seat));
+    }
+
+    /// Ends a grab early (the window changed mode or place), leaving the
+    /// window where its target is.
+    pub(super) fn cancel_grab(&mut self) {
+        if let Some(grab) = self.grab.take() {
+            if grab.direct {
+                self.effects.push(Effect::EndDirect(grab.window, PointF::default()));
+            }
+            self.effects.push(Effect::EndPointerOp(grab.seat));
+        }
+    }
+
+    /// The direct position of a grabbed window, once per update when it
+    /// changed.
+    pub(super) fn grab_effects(&mut self) {
+        let Some(grab) = self.grab.as_mut().filter(|g| g.direct && g.dirty) else {
+            return;
+        };
+        grab.dirty = false;
+        let at = match grab.kind {
+            GrabKind::Move => PointF::new(grab.origin.x + grab.delta.x, grab.origin.y + grab.delta.y),
+            GrabKind::Resize(edges) => {
+                let committed = self
+                    .windows
+                    .get(&grab.window)
+                    .and_then(|w| w.size)
+                    .unwrap_or(grab.start.size());
+                interact::anchored(grab.origin, grab.start.size(), edges, committed)
+            }
+        };
+        let id = grab.window;
+        self.effects.push(Effect::DirectPosition(id, at));
+    }
+}

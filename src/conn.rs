@@ -211,6 +211,8 @@ impl Wm {
                         window.proxy.close();
                     }
                 }
+                // Pointer operations and direct mode are not connected yet.
+                _ => {}
             }
         }
 

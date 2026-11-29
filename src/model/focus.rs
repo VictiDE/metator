@@ -1,13 +1,41 @@
-//! Choosing a window to focus by geometry, for free windows.
+//! Focus policy, and choosing a window to focus by geometry.
 //!
 //! Tiled windows move focus through the layout's neighbours; free windows
 //! (stacking mode, floating) have no such order, so focus goes to the
 //! nearest window whose centre lies in the asked direction.
+//!
+//! When the focused window closes, focus goes back to the window that had
+//! it before on the same workspace (each workspace keeps its focus
+//! history); if there is none, to the tiled neighbour or the top free
+//! window.
 
 use crate::geom::IRect;
 use crate::layout::Direction;
 
 use super::WindowId;
+
+/// What a window asking for activation (xdg-activation) gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum Activation {
+    /// Always focused; its workspace is shown.
+    Focus,
+    /// Focused if it is on the shown workspace of the focused output;
+    /// otherwise marked urgent.
+    #[default]
+    Smart,
+    /// Never focused, only marked urgent.
+    Urgent,
+}
+
+/// How focus moves by itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub struct FocusPolicy {
+    /// Focus the window under the pointer when the pointer moves (without
+    /// raising it; only windows wholly on their output, so the strip never
+    /// scrolls under the pointer).
+    pub follows_mouse: bool,
+    pub on_activation: Activation,
+}
 
 /// The nearest candidate whose centre lies strictly in `direction` from the
 /// centre of `from`. Distance is measured between centres, with the offset

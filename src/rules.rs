@@ -1,0 +1,215 @@
+//! Window rules: what to do with a window when it opens, chosen by its
+//! app id and title.
+//!
+//! A rule matches when every matcher it has matches (a rule without
+//! matchers matches every window). All matching rules apply, in order; a
+//! later rule overrides what an earlier one set. Rules are applied once,
+//! when the window opens.
+//!
+//! A matcher is a pattern string:
+//!
+//! - `/.../` (slashes around it): a regular expression, matched anywhere
+//!   in the value unless anchored (`/^org\.gnome\./`);
+//! - otherwise a glob: `*` matches any run of characters, `?` any one
+//!   character, everything else itself; without wildcards that is an exact
+//!   comparison. Globs match the whole value.
+//!
+//! A window without an app id or title is matched as if it were empty.
+//!
+//! The types here are plain data. Where they come from is the seam in
+//! [`crate::policy`]: today `metator-extra.toml`, later `metator.toml`
+//! through victi-config.
+
+use std::fmt;
+
+use crate::geom::{Point, Size};
+use crate::model::WindowInfo;
+
+/// An app id or title pattern.
+#[derive(Clone)]
+pub enum Pattern {
+    Glob(String),
+    Regex { source: String, regex: regex::Regex },
+}
+
+impl Pattern {
+    /// Parses a pattern string (see the module documentation).
+    pub fn parse(source: &str) -> Result<Pattern, String> {
+        if source.len() >= 2 && source.starts_with('/') && source.ends_with('/') {
+            let inner = &source[1..source.len() - 1];
+            let regex = regex::Regex::new(inner).map_err(|e| format!("invalid regular expression {source}: {e}"))?;
+            Ok(Pattern::Regex {
+                source: source.to_owned(),
+                regex,
+            })
+        } else {
+            Ok(Pattern::Glob(source.to_owned()))
+        }
+    }
+
+    pub fn matches(&self, value: &str) -> bool {
+        match self {
+            Pattern::Glob(glob) => glob_matches(glob, value),
+            Pattern::Regex { regex, .. } => regex.is_match(value),
+        }
+    }
+
+    /// The pattern as it was written.
+    pub fn source(&self) -> &str {
+        match self {
+            Pattern::Glob(glob) => glob,
+            Pattern::Regex { source, .. } => source,
+        }
+    }
+}
+
+impl PartialEq for Pattern {
+    fn eq(&self, other: &Pattern) -> bool {
+        self.source() == other.source()
+    }
+}
+
+impl fmt::Debug for Pattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "Pattern({:?})", self.source())
+    }
+}
+
+/// `*` and `?` wildcards over the whole value.
+fn glob_matches(glob: &str, value: &str) -> bool {
+    let p: Vec<char> = glob.chars().collect();
+    let v: Vec<char> = value.chars().collect();
+    let (mut pi, mut vi) = (0, 0);
+    // The last `*` seen and the value position it was tried at.
+    let mut star: Option<(usize, usize)> = None;
+    while vi < v.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == v[vi]) {
+            pi += 1;
+            vi += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = Some((pi, vi));
+            pi += 1;
+        } else if let Some((sp, sv)) = star {
+            pi = sp + 1;
+            vi = sv + 1;
+            star = Some((sp, sv + 1));
+        } else {
+            return false;
+        }
+    }
+    p[pi..].iter().all(|&c| c == '*')
+}
+
+/// Where a window opens on its output, relative to the usable area.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Position {
+    /// Centred in the usable area.
+    Centre,
+    /// The top-left corner at this offset from the usable area's corner.
+    At(Point),
+}
+
+/// One rule.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Rule {
+    pub app_id: Option<Pattern>,
+    pub title: Option<Pattern>,
+    /// Float above the tiled layout in tiling mode.
+    pub floating: Option<bool>,
+    /// The free geometry's size (used when floating or in stacking mode).
+    pub size: Option<Size>,
+    /// The free geometry's position.
+    pub position: Option<Position>,
+    /// The workspace on the output, from 1; past the last one the window
+    /// goes to the empty workspace at the end.
+    pub workspace: Option<usize>,
+    /// The output, by name (the connector name when the compositor's
+    /// wl_output tells it, see [`crate::wire`]).
+    pub output: Option<String>,
+    /// The width of the window's column, as a fraction of the usable width.
+    pub column_width: Option<f64>,
+    pub fullscreen: Option<bool>,
+    pub maximized: Option<bool>,
+    /// Whether the window takes focus when it opens.
+    pub focus: Option<bool>,
+    /// The opacity of the window, 0 to 1.
+    pub opacity: Option<f64>,
+}
+
+impl Rule {
+    pub fn matches(&self, info: &WindowInfo) -> bool {
+        let ok = |pattern: &Option<Pattern>, value: &Option<String>| {
+            pattern
+                .as_ref()
+                .is_none_or(|p| p.matches(value.as_deref().unwrap_or("")))
+        };
+        ok(&self.app_id, &info.app_id) && ok(&self.title, &info.title)
+    }
+}
+
+/// What all the rules that match a window say, merged.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Resolved {
+    pub floating: Option<bool>,
+    pub size: Option<Size>,
+    pub position: Option<Position>,
+    pub workspace: Option<usize>,
+    pub output: Option<String>,
+    pub column_width: Option<f64>,
+    pub fullscreen: Option<bool>,
+    pub maximized: Option<bool>,
+    pub focus: Option<bool>,
+    pub opacity: Option<f64>,
+}
+
+/// Merges every rule that matches, later ones overriding earlier ones.
+pub fn resolve(rules: &[Rule], info: &WindowInfo) -> Resolved {
+    let mut out = Resolved::default();
+    for rule in rules.iter().filter(|r| r.matches(info)) {
+        macro_rules! take {
+            ($($field:ident),*) => {
+                $(if rule.$field.is_some() { out.$field = rule.$field.clone(); })*
+            };
+        }
+        take!(
+            floating,
+            size,
+            position,
+            workspace,
+            output,
+            column_width,
+            fullscreen,
+            maximized,
+            focus,
+            opacity
+        );
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn globs_match_the_whole_value() {
+        assert!(glob_matches("firefox", "firefox"));
+        assert!(!glob_matches("firefox", "firefox-esr"));
+        assert!(glob_matches("org.gnome.*", "org.gnome.Calculator"));
+        assert!(glob_matches("*.Calc*", "org.gnome.Calculator"));
+        assert!(glob_matches("a?c", "abc"));
+        assert!(!glob_matches("a?c", "ac"));
+        assert!(glob_matches("*", ""));
+        assert!(glob_matches("a*b*c", "aXXbYYc"));
+        assert!(!glob_matches("a*b*c", "aXXbYY"));
+    }
+
+    #[test]
+    fn slashes_make_a_regular_expression() {
+        let p = Pattern::parse("/^Pref.*s$/").unwrap();
+        assert!(p.matches("Preferences"));
+        assert!(!p.matches("My Preferences"));
+        assert!(Pattern::parse("/(/").is_err());
+        assert!(matches!(Pattern::parse("/"), Ok(Pattern::Glob(_))));
+    }
+}
