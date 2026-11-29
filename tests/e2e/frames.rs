@@ -1,0 +1,277 @@
+//! Frames, the window menu, the switcher and the overview, drawn by scaena
+//! inside metator, under the real headless limen. Pictures go to the test's
+//! output folder (`target/tmp/e2e/frames/`).
+//!
+//! Positions are worked out with metator's own frame geometry
+//! (`metator::chrome::geometry`), so the test points where the frame scene
+//! draws a button only if the scene and metator agree.
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use metator::chrome::geometry::{self, Button, ButtonLayout, Look, Metrics};
+use metator::geom::Size;
+use serde_json::Value;
+
+use super::{BTN_LEFT, BTN_RIGHT, Binaries, KEY_LEFTMETA, Session, Setup, binaries, content, rect, window};
+
+const KEY_LEFTALT: u32 = 56;
+const KEY_TAB: u32 = 15;
+const KEY_ESC: u32 = 1;
+
+fn scenes() -> Result<PathBuf, String> {
+    match std::env::var_os("VICTI_SCENES").map(PathBuf::from) {
+        Some(dir) if dir.join("wm/frame/frame.scn").is_file() => Ok(dir),
+        Some(dir) => Err(format!("VICTI_SCENES={} has no wm/frame/frame.scn", dir.display())),
+        None => Err("VICTI_SCENES is not set".into()),
+    }
+}
+
+fn setup() -> Option<(Binaries, PathBuf)> {
+    match binaries().and_then(|b| Ok((b, scenes()?))) {
+        Ok(found) => Some(found),
+        Err(why) => {
+            eprintln!("skipping the frames' end-to-end test: {why}");
+            None
+        }
+    }
+}
+
+/// Every window's decoration, and how much larger than the content it is.
+fn frame_of(state: &Value, app_id: &str) -> Option<([i64; 2], [i64; 2])> {
+    let w = window(state, app_id)?;
+    let d = w["decorations"].as_array()?.first()?;
+    let c = [w["content"][0].as_i64()?, w["content"][1].as_i64()?];
+    let size = [d["size"][0].as_i64()?, d["size"][1].as_i64()?];
+    let offset = [d["offset"][0].as_i64()?, d["offset"][1].as_i64()?];
+    Some((offset, [size[0] - c[0], size[1] - c[1]]))
+}
+
+/// The frame a look gives: (offset, extra size), from metator's geometry.
+fn expected(look: Look) -> ([i64; 2], [i64; 2]) {
+    let m = Metrics::default();
+    let p = geometry::placement(look, &m, Size::new(100, 100));
+    (
+        [p.offset.x.into(), p.offset.y.into()],
+        [i64::from(p.size.w) - 100, i64::from(p.size.h) - 100],
+    )
+}
+
+/// The centre of a title bar button on screen.
+fn button(state: &Value, app_id: &str, which: Button) -> (f64, f64) {
+    let [x, y, w, h] = rect(state, app_id);
+    let (cx, cy) = geometry::button_centre(
+        Look::Full,
+        &Metrics::default(),
+        &ButtonLayout::default(),
+        Size::new(w as i32, h as i32),
+        which,
+    )
+    .expect("a titled frame has the button");
+    (x as f64 + cx, y as f64 + cy)
+}
+
+/// A point of the title bar, away from the buttons.
+fn title(state: &Value, app_id: &str) -> (f64, f64) {
+    let [x, y, w, _] = rect(state, app_id);
+    let m = Metrics::default();
+    (x as f64 + w as f64 / 3.0, y as f64 - f64::from(m.title) / 2.0)
+}
+
+fn focused(state: &Value, app_id: &str) -> bool {
+    window(state, app_id).is_some_and(|w| w["focused"] == true)
+}
+
+fn shells(state: &Value) -> usize {
+    state["shells"].as_array().map_or(0, Vec::len)
+}
+
+impl Session {
+    fn picture(&mut self, name: &str) {
+        self.settle();
+        let path = self.out.join(format!("{name}.png"));
+        self.debug(&format!("screenshot {}", path.display()));
+        eprintln!("picture: {}", path.display());
+    }
+
+    fn click(&mut self, at: (f64, f64), button: u32) {
+        self.debug(&format!("pointer {} {}", at.0, at.1));
+        self.settle();
+        self.debug(&format!("button {button} press"));
+        self.debug(&format!("button {button} release"));
+    }
+
+    fn key(&mut self, code: u32, press: bool) {
+        self.debug(&format!("key {code} {}", if press { "press" } else { "release" }));
+    }
+
+    /// Drags with a button from one point to another in steps, the way a
+    /// hand does (each step a few pixels).
+    fn drag(&mut self, button: u32, from: (f64, f64), to: (f64, f64), steps: u32) {
+        self.debug(&format!("pointer {} {}", from.0, from.1));
+        self.settle();
+        self.debug(&format!("button {button} press"));
+        self.settle();
+        for i in 1..=steps {
+            let t = f64::from(i) / f64::from(steps);
+            let p = (from.0 + (to.0 - from.0) * t, from.1 + (to.1 - from.1) * t);
+            self.debug(&format!("pointer {} {}", p.0, p.1));
+            self.settle();
+        }
+        self.debug(&format!("button {button} release"));
+        self.settle();
+    }
+}
+
+#[test]
+fn frames_under_limen() {
+    let Some((bin, scenes)) = setup() else {
+        return;
+    };
+    let mut s = Session::start_with(
+        &bin,
+        Setup {
+            name: "frames",
+            config: "",
+            scenes: Some(&scenes),
+        },
+    );
+    s.stub(
+        "bg",
+        &[
+            "--layer",
+            "bg=203040",
+            "--pattern",
+            "showcase",
+            "--layer-layer",
+            "background",
+            "--layer-anchor",
+            "top,left,right,bottom",
+        ],
+    );
+    s.open_window("a", "c84040");
+    s.open_window("b", "4060c8");
+
+    // Tiled: a thin border round each window, part of its slot: the two
+    // windows and their borders fill the columns as the windows did alone.
+    let border = expected(Look::Border);
+    let st = s.wait_for("tiled frames", |st| {
+        frame_of(st, "a") == Some(border) && frame_of(st, "b") == Some(border)
+    });
+    assert!(focused(&st, "b") && !focused(&st, "a"));
+    assert_eq!(rect(&st, "a"), [10, 10, 624, 700], "columns of 636 less the borders: {st}");
+    s.picture("tiled");
+
+    // Stacking: a title bar with the buttons; the frame is part of the box
+    // the window had, so the content shrinks by the title bar.
+    let full = expected(Look::Full);
+    let mut ipc = s.ipc();
+    ipc.request("action toggle-mode");
+    let st = s.wait_for("titled frames", |st| {
+        frame_of(st, "a") == Some(full) && frame_of(st, "b") == Some(full) && content(st, "b")[1] == 670
+    });
+    assert_eq!(rect(&st, "b")[..2], [646, 40]);
+    s.picture("stacking");
+
+    // A resize with Super + right drag: every state limen reports has the
+    // frame at its window's size, while both change.
+    let [x, y, w, h] = rect(&st, "b");
+    let from = ((x + w - 30) as f64, (y + h - 30) as f64);
+    s.key(KEY_LEFTMETA, true);
+    s.debug(&format!("pointer {} {}", from.0, from.1));
+    s.settle();
+    s.debug(&format!("button {BTN_RIGHT} press"));
+    s.settle();
+    let mut states = 0;
+    let mut sizes = std::collections::BTreeSet::new();
+    let started = Instant::now();
+    for i in 1..=24 {
+        let p = (from.0 - f64::from(i) * 9.0, from.1 - f64::from(i) * 7.0);
+        s.debug(&format!("pointer {} {}", p.0, p.1));
+        let until = Instant::now() + Duration::from_millis(120);
+        while Instant::now() < until {
+            let st = s.debug("state");
+            states += 1;
+            let Some((_, extra)) = frame_of(&st, "b") else {
+                panic!("b lost its frame: {st}");
+            };
+            sizes.insert(content(&st, "b"));
+            assert_eq!(extra, full.1, "state {states}: frame and window disagree: {st}");
+        }
+    }
+    s.debug(&format!("button {BTN_RIGHT} release"));
+    s.key(KEY_LEFTMETA, false);
+    let st = s.settle();
+    assert_eq!(frame_of(&st, "b").unwrap().1, full.1);
+    eprintln!(
+        "resize: {states} states in {} ms, {} window sizes, frame and window always the same size",
+        started.elapsed().as_millis(),
+        sizes.len()
+    );
+    assert!(sizes.len() >= 5, "the window was resized: {sizes:?}");
+    let resized = rect(&st, "b");
+
+    // A drag on the title bar moves the window exactly as far as the pointer.
+    let t = title(&st, "b");
+    s.drag(BTN_LEFT, t, (t.0 - 120.0, t.1 + 50.0), 12);
+    let st = s.settle();
+    assert_eq!(rect(&st, "b"), [resized[0] - 120, resized[1] + 50, resized[2], resized[3]]);
+
+    // A drag on the frame's left edge resizes from there.
+    let [x, y, w, h] = rect(&st, "b");
+    let edge = ((x - 4) as f64, (y + h / 2) as f64);
+    s.drag(BTN_LEFT, edge, (edge.0 - 40.0, edge.1), 8);
+    let st = s.settle();
+    let after = rect(&st, "b");
+    assert_eq!((after[0], after[2]), (x - 40, w + 40), "{st}");
+    assert_eq!(after[1], y);
+
+    // Double click on the title bar: maximized (the frame goes), then back.
+    let t = title(&st, "b");
+    s.click(t, BTN_LEFT);
+    s.click(t, BTN_LEFT);
+    let st = s.wait_for("b maximized", |st| rect(st, "b") == [0, 0, 1280, 720]);
+    assert_eq!(frame_of(&st, "b").unwrap().1, [0, 0], "no frame on a maximized window");
+    ipc.request("action toggle-maximize");
+    s.wait_for("b restored", |st| rect(st, "b") == after);
+
+    // A right click on the title bar opens the window menu; Escape closes it.
+    let st = s.settle();
+    s.click(title(&st, "b"), BTN_RIGHT);
+    let st = s.wait_for("the window menu", |st| shells(st) == 1);
+    assert_eq!(st["wm"]["focus"]["shell"].is_u64(), true, "the menu has the keyboard");
+    s.picture("menu");
+    s.key(KEY_ESC, true);
+    s.key(KEY_ESC, false);
+    s.wait_for("the menu to close", |st| shells(st) == 0 && focused(st, "b"));
+
+    // Alt+Tab: the switcher lists the windows, releasing Alt focuses a.
+    s.key(KEY_LEFTALT, true);
+    s.key(KEY_TAB, true);
+    s.key(KEY_TAB, false);
+    s.wait_for("the switcher", |st| shells(st) == 1);
+    s.picture("switcher");
+    s.key(KEY_LEFTALT, false);
+    s.wait_for("a focused by the switcher", |st| shells(st) == 0 && focused(st, "a"));
+
+    // The overview: the live windows, scaled into a grid; a click picks one.
+    ipc.request("action toggle-overview");
+    let st = s.wait_for("the overview", |st| {
+        shells(st) == 2
+            && ["a", "b"].iter().all(|w| {
+                let r = rect(st, w);
+                r[2] < content(st, w)[0] as i64
+            })
+    });
+    s.picture("overview");
+    let [x, y, w, h] = rect(&st, "b");
+    s.click(((x + w / 2) as f64, (y + h / 2) as f64), BTN_LEFT);
+    let st = s.wait_for("b picked", |st| shells(st) == 0 && focused(st, "b"));
+    assert_eq!(rect(&st, "b"), after, "back where it was, at full scale");
+
+    // The close button closes the window.
+    let close = button(&st, "a", Button::Close);
+    s.click(close, BTN_LEFT);
+    s.wait_for("a closed", |st| window(st, "a").is_none());
+    s.picture("closed");
+}

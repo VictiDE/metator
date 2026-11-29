@@ -8,7 +8,8 @@
 //! - `VICTI_STUB_CLIENT`: limen's `stub-client`
 //!
 //! Without them the test prints why and passes. metator is the binary this
-//! crate builds. Everything runs in a private runtime directory
+//! crate builds. The frames' test (`frames.rs`) also needs `VICTI_SCENES`:
+//! a victi-shell checkout, whose `wm/` scenes metator draws with. Everything runs in a private runtime directory
 //! (`/tmp/metator-e2e-*`, mode 700) with software Vulkan (lavapipe) unless
 //! `VICTI_SCENARIO_GPU=hardware`; no session bus, nothing of the caller's
 //! display. Every process is stopped when the test ends.
@@ -22,6 +23,8 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::Value;
+
+mod frames;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const LAVAPIPE_ICD: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";
@@ -87,14 +90,35 @@ fn log(out: &Path, name: &str) -> (Stdio, Stdio) {
     (Stdio::from(file.try_clone().unwrap()), Stdio::from(file))
 }
 
+/// How one test's session is set up.
+struct Setup<'a> {
+    /// Names its runtime directory and its output folder.
+    name: &'a str,
+    /// `metator.toml`.
+    config: &'a str,
+    /// The scenes metator draws with (`--scenes`); none: `--no-scenes`.
+    scenes: Option<&'a Path>,
+}
+
 impl Session {
     fn start(bin: &Binaries) -> Session {
-        let runtime = PathBuf::from(format!("/tmp/metator-e2e-{}", std::process::id()));
+        Session::start_with(
+            bin,
+            Setup {
+                name: "e2e",
+                config: CONFIG,
+                scenes: None,
+            },
+        )
+    }
+
+    fn start_with(bin: &Binaries, setup: Setup) -> Session {
+        let runtime = PathBuf::from(format!("/tmp/metator-e2e-{}-{}", std::process::id(), setup.name));
         let _ = fs::remove_dir_all(&runtime);
         fs::create_dir_all(runtime.join("config")).unwrap();
         fs::set_permissions(&runtime, fs::Permissions::from_mode(0o700)).unwrap();
-        fs::write(runtime.join("config/metator.toml"), CONFIG).unwrap();
-        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("e2e");
+        fs::write(runtime.join("config/metator.toml"), setup.config).unwrap();
+        let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join("e2e").join(setup.name);
         let _ = fs::remove_dir_all(&out);
         fs::create_dir_all(&out).unwrap();
 
@@ -102,7 +126,7 @@ impl Session {
         let limen = command(&bin.limen, &runtime)
             .args(["--backend", "headless", "--socket", SOCKET, "--size", "1280x720"])
             .args(["--debug-socket", DEBUG_SOCKET])
-            .env("RUST_LOG", "info")
+            .env("RUST_LOG", std::env::var("E2E_LIMEN_LOG").unwrap_or_else(|_| "info".into()))
             .stdout(stdout)
             .stderr(stderr)
             .spawn()
@@ -127,9 +151,15 @@ impl Session {
         };
 
         let (stdout, stderr) = log(&session.out, "metator.log");
-        let metator = command(Path::new(env!("CARGO_BIN_EXE_metator")), &session.runtime)
+        let mut metator = command(Path::new(env!("CARGO_BIN_EXE_metator")), &session.runtime);
+        match setup.scenes {
+            Some(dir) => metator.arg("--scenes").arg(dir),
+            None => metator.arg("--no-scenes"),
+        };
+        let metator = metator
             .env("WAYLAND_DISPLAY", format!("{SOCKET}-wm"))
-            .env("METATOR_LOG", "debug")
+            .env("METATOR_LOG", std::env::var("E2E_METATOR_LOG").unwrap_or_else(|_| "debug".into()))
+            .env("PLEAMAR_NO_PORTAL", "1")
             .arg("--config-dir")
             .arg(session.runtime.join("config"))
             .stdout(stdout)
