@@ -53,7 +53,7 @@ Statements the design implies, each checked by `tests/properties` (the `properti
 - **I-D2** Stating the same fact twice (a size, an area, a connector name, a setting, rules, a layout, a click, a maximize, minimize or fullscreen request) is stating it once.
 - **I-M1** Tiling → stacking → tiling (and the other way) gives every window its place back.
 - **I-M2** Maximize, fullscreen, a keyboard snap and the opposite arrow undo themselves exactly; minimizing and bringing back a free window too.
-- **I-M3** A layout switch and back restores the arrangement of layouts that keep only the order (grid, monocle). For every layout it does not (ignored test, known): see Open.
+- **I-M3** A layout switch and back restores the arrangement, for layouts that keep only the order (grid, monocle) and for those with state of their own (columns, master-stack, spiral, dwindle: each workspace keeps its earlier layouts).
 - **I-M4** A move ended early leaves the window where it was before the drag.
 - **I-O2** An output that goes and comes back (the same monitor on the same connector, also within one update, or on another connector) gets its own workspaces back in their order, with the free geometry their windows had; another monitor on its connector does not.
 - **I-O3** After an output changes, a free window that was on it, at least partly, still is.
@@ -88,5 +88,5 @@ Statements the design implies, each checked by `tests/properties` (the `properti
 - **Restarts with rules**: rules apply again to every window a restarted metator takes over; a rule that puts windows on all workspaces gathers them on the shown one (a design question below).
 - **Named workspaces without an output, or away from their output, across a restart**: they are made again where the settings put them (the first output, their own one), so their names are compared only where they are.
 - **Windows on all workspaces after their output goes**: they stay with whichever output shows them (a design question below).
-- **The layout switch for layouts with state** (I-M3 for columns, master-stack, spiral, dwindle): known open bug, the test is `#[ignore]`d until per-layout state per workspace lands.
+- **Scripted layouts** are not generated: the scripts' validator and sandbox are tested in `tests/script`; with no scripts a scripted layout falls back to columns.
 - **The pixels**: frames, the overview and the switcher are tested elsewhere (`tests/chrome`, `tests/compositor/frames.rs`, `tests/e2e`).

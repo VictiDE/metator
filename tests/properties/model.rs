@@ -378,7 +378,7 @@ proptest! {
 
     /// I-M3: a workspace switched to another layout and back is arranged
     /// as before, for the layouts that keep nothing but the order (grid,
-    /// monocle). The others: see the ignored test below.
+    /// monocle). The others: below.
     #[test]
     fn a_layout_switch_and_back_restores_layouts_without_state(
         mode in mode(),
@@ -560,13 +560,9 @@ proptest! {
 proptest! {
     #![proptest_config(config(48))]
 
-    /// I-M3 for every layout. Known open bug: what only a layout knows (the
-    /// columns and their widths, tabs, a ratio or master count the user
-    /// changed) is lost when the workspace switches layout and back
-    /// (`docs/architecture.md`, Open); per-layout state per workspace is
-    /// being built on the work branch. Run with `--ignored`.
+    /// I-M3 for every layout: each workspace keeps its earlier layouts
+    /// with what only they know (columns and their widths, tabs, a ratio).
     #[test]
-    #[ignore = "known: layout state is lost on a switch (a work branch keeps it)"]
     fn a_layout_switch_and_back_restores_every_layout(
         mode in mode(),
         steps in arb::steps(40),

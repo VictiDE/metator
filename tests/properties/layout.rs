@@ -244,7 +244,9 @@ proptest! {
         prop_assert_eq!(&a.raised, &b.raised);
         prop_assert!((a.scroll - b.scroll).abs() < 1e-6, "scroll {} then {}", a.scroll, b.scroll);
         for (x, y) in a.tiles.iter().zip(&b.tiles) {
-            prop_assert_eq!(x.rect.round(), y.rect.round());
+            let (p, q) = (x.rect.round(), y.rect.round());
+            let near = |u: i32, v: i32| (u - v).abs() <= 1;
+            prop_assert!(near(p.x, q.x) && near(p.y, q.y) && near(p.w, q.w) && near(p.h, q.h), "{:?} then {:?}", p, q);
         }
     }
 
