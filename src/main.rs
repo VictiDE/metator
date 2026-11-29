@@ -135,7 +135,15 @@ fn main() -> ExitCode {
 
     tracing_subscriber::fmt()
         .with_writer(std::io::stderr)
-        .with_env_filter(EnvFilter::try_from_env("METATOR_LOG").unwrap_or_else(|_| EnvFilter::new("info")))
+        // wgpu's own information is not metator's: every scene instance
+        // looks the cards up once (scaena's `Gpu::new`, on the shared
+        // device; 0.2 ms), and wgpu-hal says "Found N cooperative matrix
+        // configurations" for each card each time, which filled the
+        // session's log with a pair of lines per window.
+        .with_env_filter(
+            EnvFilter::try_from_env("METATOR_LOG")
+                .unwrap_or_else(|_| EnvFilter::new("info,wgpu_hal=warn,wgpu_core=warn")),
+        )
         .init();
 
     let args = match parse_args() {
