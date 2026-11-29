@@ -245,3 +245,16 @@ fn parents_never_form_a_loop() {
     assert!(targets.focus.is_some());
     assert_eq!(model.window(w(2)).unwrap().info.parent, None);
 }
+
+/// else.
+#[test]
+fn a_window_on_every_workspace_gets_focus_where_it_is_alone() {
+    let mut model = model(Mode::Tiling);
+    open(&mut model, 1);
+    command(&mut model, Command::ToggleSticky);
+    open(&mut model, 2);
+    command(&mut model, Command::FocusWorkspace(2));
+    let targets = model.targets();
+    assert!(targets.windows[&w(1)].visible);
+    assert_eq!(targets.focus, Some(w(1)));
+}

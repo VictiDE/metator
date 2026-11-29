@@ -634,6 +634,17 @@ impl Model {
     pub fn targets(&mut self) -> Targets {
         if self.carry_sticky() {
             self.normalize_all();
+            // A workspace shown with nothing to focus focuses the window
+            // that came along; a modal dialog that came along takes focus
+            // from its parent.
+            match self.focus {
+                Some(f) if self.is_visible(f) => {
+                    if self.modal_dialog(f).is_some() {
+                        self.set_focus(f);
+                    }
+                }
+                _ => self.focus_workspace_of_output(self.focused_output),
+            }
         }
         self.note_shown();
         self.arrange();
@@ -2185,15 +2196,21 @@ impl Model {
     // Helpers ----------------------------------------------------------------
 
     /// The modal dialog open for a window (the newest, on the same
-    /// workspace, not minimized), if any.
+    /// workspace, not minimized), if any. A dialog on every workspace of
+    /// the window's output is on its workspace too (it is carried there
+    /// with the next update).
     pub fn modal_dialog(&self, id: WindowId) -> Option<WindowId> {
         let ws = self.windows.get(&id)?.workspace;
+        let output = self.output_of(ws).map(|o| o.id);
+        let here = |d: &Window| {
+            d.workspace == ws || (d.sticky && output.is_some() && self.output_of(d.workspace).map(|o| o.id) == output)
+        };
         self.stack.iter().rev().copied().find(|w| {
             *w != id
                 && self
                     .windows
                     .get(w)
-                    .is_some_and(|d| d.info.modal && d.info.parent == Some(id) && d.workspace == ws && !d.minimized)
+                    .is_some_and(|d| d.info.modal && d.info.parent == Some(id) && here(d) && !d.minimized)
         })
     }
 
