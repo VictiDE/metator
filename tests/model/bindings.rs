@@ -58,3 +58,29 @@ fn the_new_actions_map_to_commands() {
     assert_eq!(command(Action::FocusOutputLeft), Command::FocusOutput(Horizontal::Left));
     assert_eq!(command(Action::FocusOutputRight), Command::FocusOutput(Horizontal::Right));
 }
+
+#[test]
+fn ipc_action_names_are_the_names_metator_toml_uses() {
+    use metator::bindings::actions::{Named, names, parse};
+    let mut config_names = 0;
+    for name in names() {
+        let args: &[String] = match name {
+            "spawn" => &[String::from("foot")],
+            "focus-workspace" => &[String::from("1")],
+            _ => &[],
+        };
+        let Ok(Named::Config(action)) = parse(name, args) else {
+            continue;
+        };
+        let source = match name {
+            "spawn" => format!("[[bindings]]\nchord = \"Super+A\"\naction = \"{name}\"\ncommand = [\"foot\"]\n"),
+            _ => format!("[[bindings]]\nchord = \"Super+A\"\naction = \"{name}\"\n"),
+        };
+        let config: MetatorConfig = victi_config::load_str(std::path::Path::new("metator.toml"), &source)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(config.bindings[0].action, action, "{name}");
+        config_names += 1;
+    }
+    // Every action victi-config has is reachable by name.
+    assert_eq!(config_names, MetatorConfig::default().bindings.len());
+}

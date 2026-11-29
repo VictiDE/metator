@@ -26,6 +26,7 @@ use std::fmt;
 use std::io::{self, Read, Write};
 use std::os::fd::AsFd;
 use std::os::unix::net::UnixStream;
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
@@ -33,11 +34,10 @@ use limen_protocols::window_management::client::limen_decoration_v1::LimenDecora
 use limen_protocols::window_management::client::limen_layer_v1::LimenLayerV1;
 use limen_protocols::window_management::client::limen_node_v1::{LimenNodeV1, Property};
 use limen_protocols::window_management::client::limen_output_v1::LimenOutputV1;
-use limen_protocols::window_management::client::limen_pointer_binding_v1::LimenPointerBindingV1;
 use limen_protocols::window_management::client::limen_seat_v1::LimenSeatV1;
 use limen_protocols::window_management::client::limen_shell_surface_v1::LimenShellSurfaceV1;
 use limen_protocols::window_management::client::limen_window_manager_v1::{self, LimenWindowManagerV1};
-use limen_protocols::window_management::client::limen_window_v1::{LimenWindowV1, States};
+use limen_protocols::window_management::client::limen_window_v1::LimenWindowV1;
 use rustix::event::{PollFd, PollFlags, poll};
 use victi_config::{Action, ConfigEvent, MetatorConfig};
 use wayland_client::globals::{BindError, GlobalError, GlobalListContents, registry_queue_init};
@@ -48,8 +48,10 @@ use wayland_client::{Connection, DispatchError, QueueHandle};
 use crate::bindings::{KeyBindings, actions};
 use crate::config;
 use crate::mirror::{Mirror, MirrorWindow};
-use crate::model::{Effect, Input, Model, Targets};
+use crate::model::{Input, Model, Targets};
 use crate::motion;
+use crate::policy::ExtraConfig;
+use crate::wire::{self, Wire, WireOptions};
 
 /// Starts a program for the `spawn` action: the program, then its arguments.
 pub type Spawner = Box<dyn FnMut(&[String]) + Send>;
@@ -62,15 +64,26 @@ pub struct Options {
     pub config_events: Option<Receiver<ConfigEvent<MetatorConfig>>>,
     /// Starts a program for the `spawn` action.
     pub spawn: Spawner,
+    /// What `metator-extra.toml` says (window rules, focus policy, pointer
+    /// bindings), and later versions of it.
+    pub extra: ExtraConfig,
+    pub extra_events: Option<Receiver<ConfigEvent<ExtraConfig>>>,
+    /// Where the shell's socket listens (`crate::ipc::socket_path`); none
+    /// without it.
+    pub ipc_socket: Option<PathBuf>,
 }
 
 impl Options {
-    /// The given configuration, no live changes, programs started for real.
+    /// The given configuration, no live changes, programs started for real,
+    /// no socket for the shell.
     pub fn new(config: MetatorConfig) -> Options {
         Options {
             config,
             config_events: None,
             spawn: Box::new(actions::spawn),
+            extra: ExtraConfig::default(),
+            extra_events: None,
+            ipc_socket: None,
         }
     }
 }
@@ -124,6 +137,8 @@ pub struct Wm {
     pub(crate) model: Model,
     pub(crate) bindings: KeyBindings,
     pub(crate) pending: Vec<Pending>,
+    /// Everything newer than the first milestone (`wire.rs`).
+    pub(crate) wire: Wire,
     config: MetatorConfig,
     pending_config: Option<MetatorConfig>,
     spawn: Spawner,
@@ -137,21 +152,28 @@ pub struct Wm {
 }
 
 impl Wm {
-    fn new(manager: LimenWindowManagerV1, config: MetatorConfig, spawn: Spawner) -> Wm {
-        let model = Model::new(config::start_mode(&config), config::layout_params(&config.columns));
-        Wm {
+    fn new(
+        manager: LimenWindowManagerV1,
+        config: MetatorConfig,
+        spawn: Spawner,
+        wire: impl FnOnce(&mut Model) -> io::Result<Wire>,
+    ) -> io::Result<Wm> {
+        let mut model = Model::new(config::start_mode(&config), config::layout_params(&config.columns));
+        let wire = wire(&mut model)?;
+        Ok(Wm {
             manager,
             mirror: Mirror::default(),
             model,
             bindings: KeyBindings::new(config.bindings.clone()),
             pending: Vec::new(),
+            wire,
             config,
             pending_config: None,
             spawn,
             in_update: false,
             stack_unknown: true,
             exit: None,
-        }
+        })
     }
 
     /// A new configuration from the watcher: kept until the next update,
@@ -183,9 +205,13 @@ impl Wm {
         for input in self.mirror.output_inputs() {
             self.model.apply(input);
         }
+        self.feed(qh);
         for pending in std::mem::take(&mut self.pending) {
             match pending {
-                Pending::Input(input) => self.model.apply(input),
+                Pending::Input(input) => {
+                    let input = self.enrich(input);
+                    self.model.apply(input);
+                }
                 Pending::Action(action) => match actions::dispatch(&action) {
                     actions::Dispatch::Model(command) => self.model.apply(Input::Command(command)),
                     actions::Dispatch::Spawn(command) => (self.spawn)(&command),
@@ -204,20 +230,14 @@ impl Wm {
         self.sync_windows(&targets, qh);
         self.sync_stack(&targets);
         self.sync_focus(&targets);
+        self.sync_more(&targets, qh);
         for effect in self.model.take_effects() {
-            match effect {
-                Effect::Close(id) => {
-                    if let Some(window) = self.mirror.windows.get(&id) {
-                        window.proxy.close();
-                    }
-                }
-                // Pointer operations and direct mode are not connected yet.
-                _ => {}
-            }
+            self.effect(effect);
         }
 
         self.manager.update_finish();
         self.in_update = false;
+        self.publish_state();
     }
 
     fn apply_config(&mut self, config: MetatorConfig, qh: &QueueHandle<Wm>) {
@@ -252,11 +272,7 @@ impl Wm {
                     window.sent.proposed = Some(rect.size());
                 }
             }
-            let states = if target.tiled {
-                States::TiledLeft | States::TiledRight | States::TiledTop | States::TiledBottom
-            } else {
-                States::None
-            };
+            let states = wire::states(target);
             if window.sent.states != Some(states.bits()) {
                 window.proxy.set_states(states);
                 window.sent.states = Some(states.bits());
@@ -319,6 +335,7 @@ impl Wm {
     /// Destroys every object, after `finished`.
     fn teardown(&mut self) {
         self.bindings.destroy_all();
+        self.wire_teardown();
         let windows: Vec<_> = self.mirror.windows.keys().copied().collect();
         for id in windows {
             self.mirror.remove_window(id);
@@ -414,8 +431,6 @@ impl wayland_client::Dispatch<wl_registry::WlRegistry, GlobalListContents> for W
     }
 }
 
-wayland_client::delegate_noop!(Wm: ignore LimenNodeV1);
-wayland_client::delegate_noop!(Wm: ignore LimenPointerBindingV1);
 wayland_client::delegate_noop!(Wm: LimenDecorationV1);
 wayland_client::delegate_noop!(Wm: LimenShellSurfaceV1);
 
@@ -467,7 +482,15 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
     let manager: LimenWindowManagerV1 = globals.bind(&qh, 1..=1, ()).map_err(Error::NoWindowManagement)?;
     tracing::info!("bound limen_window_manager_v1");
 
-    let mut wm = Wm::new(manager, options.config, options.spawn);
+    let wire_options = WireOptions {
+        extra: options.extra,
+        extra_events: options.extra_events,
+        ipc_socket: options.ipc_socket,
+    };
+    let mut wm = Wm::new(manager, options.config, options.spawn, |model| {
+        Wire::new(globals, wire_options, model)
+    })
+    .map_err(Error::Io)?;
     let mut feed = options.config_events.map(feed).transpose().map_err(Error::Io)?;
 
     loop {
@@ -490,12 +513,15 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
         let Some(guard) = queue.prepare_read() else {
             continue;
         };
-        let (wayland_ready, wake_ready) = {
+        let (wayland_ready, wake_ready, inbox_ready) = {
             let mut flags = PollFlags::IN;
             if want_write {
                 flags |= PollFlags::OUT;
             }
-            let mut fds = vec![PollFd::from_borrowed_fd(guard.connection_fd(), flags)];
+            let mut fds = vec![
+                PollFd::from_borrowed_fd(guard.connection_fd(), flags),
+                PollFd::from_borrowed_fd(wm.wire.inbox_fd(), PollFlags::IN),
+            ];
             if let Some(feed) = &feed {
                 fds.push(PollFd::from_borrowed_fd(feed.wake.as_fd(), PollFlags::IN));
             }
@@ -505,10 +531,12 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
                 Err(e) => return Err(Error::Io(e.into())),
             }
             let wayland = fds[0].revents();
-            let wake = fds.get(1).is_some_and(|fd| !fd.revents().is_empty());
+            let inbox = !fds[1].revents().is_empty();
+            let wake = fds.get(2).is_some_and(|fd| !fd.revents().is_empty());
             (
                 wayland.intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP),
                 wake,
+                inbox,
             )
         };
 
@@ -520,6 +548,10 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
             }
         } else {
             drop(guard);
+        }
+
+        if inbox_ready {
+            wm.wake();
         }
 
         if wake_ready && let Some(current) = &feed {

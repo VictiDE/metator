@@ -10,7 +10,7 @@
 //!
 //! It only records what it is asked; it moves nothing.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use limen_protocols::window_management::server::{
@@ -18,10 +18,12 @@ use limen_protocols::window_management::server::{
     limen_pointer_binding_v1, limen_seat_v1, limen_shell_surface_v1, limen_window_manager_v1, limen_window_v1,
 };
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
+use wayland_server::protocol::wl_output::{self, WlOutput};
 use wayland_server::{Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource};
 
 use limen_key_binding_v1::LimenKeyBindingV1;
 use limen_node_v1::LimenNodeV1;
+use limen_pointer_binding_v1::LimenPointerBindingV1;
 use limen_window_manager_v1::LimenWindowManagerV1;
 use limen_window_v1::LimenWindowV1;
 
@@ -49,6 +51,18 @@ pub enum Req {
     Enable(u32, u32),
     Disable(u32, u32),
     BindingDestroyed(u32, u32),
+    /// button, modifiers
+    NewPointerBinding(u32, u32),
+    PointerEnable(u32, u32),
+    StartPointerOp,
+    EndPointerOp,
+    BeginDirect(String),
+    DirectPosition(String, f64, f64),
+    EndDirect(String, f64, f64),
+    Opacity(String, f64),
+    /// A layer surface by namespace.
+    LayerHide(String),
+    LayerShow(String),
     UpdateFinish,
     UpdateDirty,
     ManagerDestroyed,
@@ -68,6 +82,29 @@ pub struct NodeData {
 /// User data of a key binding: its index in [`Fake::bindings`].
 pub struct BindingData {
     pub index: usize,
+}
+
+/// User data of a pointer binding: its index in [`Fake::pointer_bindings`].
+pub struct PointerBindingData {
+    pub index: usize,
+}
+
+/// User data of a layer surface: its namespace.
+pub struct LayerData {
+    pub namespace: String,
+}
+
+/// A wl_output global: the connector name it tells.
+pub struct OutputGlobal {
+    pub name: String,
+}
+
+#[derive(Debug)]
+pub struct PointerBindingState {
+    pub resource: LimenPointerBindingV1,
+    pub button: u32,
+    pub modifiers: u32,
+    pub enabled: bool,
 }
 
 #[derive(Debug)]
@@ -103,6 +140,15 @@ pub struct Fake {
     pub violations: Vec<String>,
     pub windows: BTreeMap<String, WindowState>,
     pub bindings: Vec<BindingState>,
+    pub pointer_bindings: Vec<PointerBindingState>,
+    /// Window nodes, to send `direct_started` on.
+    pub nodes: BTreeMap<String, LimenNodeV1>,
+    /// Nodes in direct mode.
+    pub direct: BTreeSet<String>,
+    /// A pointer operation is in progress.
+    pub pointer_op: bool,
+    /// wl_output objects metator bound, by connector name.
+    pub wl_outputs: Vec<String>,
 }
 
 impl Fake {
@@ -149,6 +195,19 @@ impl Fake {
 
     pub fn live_bindings(&self) -> usize {
         self.bindings.iter().filter(|b| !b.destroyed).count()
+    }
+
+    /// The enabled pointer binding for a button and modifiers.
+    pub fn pointer_binding(&self, button: u32, modifiers: u32) -> Option<&PointerBindingState> {
+        self.pointer_bindings
+            .iter()
+            .rev()
+            .find(|b| b.enabled && b.button == button && b.modifiers == modifiers)
+    }
+
+    fn direct_error(&mut self, node: &LimenNodeV1, what: String) {
+        self.errors.push(format!("direct_state: {what}"));
+        node.post_error(limen_node_v1::Error::DirectState, what);
     }
 }
 
@@ -250,7 +309,7 @@ impl Dispatch<LimenWindowV1, WindowData> for Fake {
                 if let Some(w) = state.windows.get_mut(&name) {
                     w.has_node = true;
                 }
-                let _ = node;
+                state.nodes.insert(name.clone(), node);
                 state.record(Req::GetNode(name));
             }
             Request::GetDecoration { id, .. } => {
@@ -331,6 +390,35 @@ impl Dispatch<LimenNodeV1, NodeData> for Fake {
             Request::Show => state.record(Req::Show(name)),
             Request::Hide => state.record(Req::Hide(name)),
             Request::PlaceTop => state.record(Req::PlaceTop(name)),
+            Request::SetOpacity { opacity } => {
+                if !(0.0..=1.0).contains(&opacity) {
+                    state.errors.push(format!("invalid_opacity: {name}"));
+                    node.post_error(limen_node_v1::Error::InvalidOpacity, "opacity outside 0 to 1");
+                    return;
+                }
+                state.record(Req::Opacity(name, opacity));
+            }
+            Request::BeginDirect => {
+                if !state.direct.insert(name.clone()) {
+                    state.direct_error(node, format!("begin_direct on {name} in direct mode"));
+                    return;
+                }
+                state.record(Req::BeginDirect(name));
+            }
+            Request::SetDirectPosition { x, y } => {
+                if !state.direct.contains(&name) {
+                    state.direct_error(node, format!("set_direct_position on {name} outside direct mode"));
+                    return;
+                }
+                state.record(Req::DirectPosition(name, x, y));
+            }
+            Request::EndDirect { velocity_x, velocity_y } => {
+                if !state.direct.remove(&name) {
+                    state.direct_error(node, format!("end_direct on {name} outside direct mode"));
+                    return;
+                }
+                state.record(Req::EndDirect(name, velocity_x, velocity_y));
+            }
             other => state.record(Req::Other(format!("node {name} {other:?}"))),
         }
     }
@@ -376,9 +464,17 @@ impl Dispatch<limen_seat_v1::LimenSeatV1, ()> for Fake {
                 });
                 state.record(Req::NewBinding(keysym, modifiers));
             }
-            Request::GetPointerBinding { id, .. } => {
-                init.init(id, ());
-                state.record(Req::Other("get_pointer_binding".into()));
+            Request::GetPointerBinding { id, button, modifiers } => {
+                let modifiers = modifiers.into_result().map(|m| m.bits()).unwrap_or(u32::MAX);
+                let index = state.pointer_bindings.len();
+                let resource = init.init(id, PointerBindingData { index });
+                state.pointer_bindings.push(PointerBindingState {
+                    resource,
+                    button,
+                    modifiers,
+                    enabled: false,
+                });
+                state.record(Req::NewPointerBinding(button, modifiers));
             }
             request => {
                 if !state.update_state(&format!("seat request {request:?}")) {
@@ -395,6 +491,14 @@ impl Dispatch<limen_seat_v1::LimenSeatV1, ()> for Fake {
                         }
                     }
                     Request::ClearFocus => state.record(Req::ClearFocus),
+                    Request::StartPointerOp => {
+                        state.pointer_op = true;
+                        state.record(Req::StartPointerOp);
+                    }
+                    Request::EndPointerOp => {
+                        state.pointer_op = false;
+                        state.record(Req::EndPointerOp);
+                    }
                     other => state.record(Req::Other(format!("seat {other:?}"))),
                 }
             }
@@ -439,47 +543,96 @@ impl Dispatch<LimenKeyBindingV1, BindingData> for Fake {
     }
 }
 
-impl Dispatch<limen_layer_v1::LimenLayerV1, ()> for Fake {
+impl Dispatch<limen_layer_v1::LimenLayerV1, LayerData> for Fake {
     fn request(
         state: &mut Self,
         _: &Client,
         _: &limen_layer_v1::LimenLayerV1,
         request: limen_layer_v1::Request,
-        _: &(),
+        data: &LayerData,
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
         use limen_layer_v1::Request;
+        let name = data.namespace.clone();
         match request {
             Request::Destroy => state.record(Req::Other("layer destroy".into())),
             request => {
                 if state.update_state(&format!("layer request {request:?}")) {
-                    state.record(Req::Other(format!("layer {request:?}")));
+                    match request {
+                        Request::Hide => state.record(Req::LayerHide(name)),
+                        Request::Show => state.record(Req::LayerShow(name)),
+                        other => state.record(Req::Other(format!("layer {other:?}"))),
+                    }
                 }
             }
         }
     }
 }
 
-impl Dispatch<limen_pointer_binding_v1::LimenPointerBindingV1, ()> for Fake {
+impl Dispatch<LimenPointerBindingV1, PointerBindingData> for Fake {
     fn request(
         state: &mut Self,
         _: &Client,
-        _: &limen_pointer_binding_v1::LimenPointerBindingV1,
+        _: &LimenPointerBindingV1,
         request: limen_pointer_binding_v1::Request,
-        _: &(),
+        data: &PointerBindingData,
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
         use limen_pointer_binding_v1::Request;
+        let (button, modifiers) = {
+            let b = &state.pointer_bindings[data.index];
+            (b.button, b.modifiers)
+        };
         match request {
-            Request::Destroy => {}
+            Request::Destroy => state.pointer_bindings[data.index].enabled = false,
+            Request::Enable => {
+                if state.update_state("pointer binding enable") {
+                    state.pointer_bindings[data.index].enabled = true;
+                    state.record(Req::PointerEnable(button, modifiers));
+                }
+            }
             request => {
                 if state.update_state("pointer binding request") {
                     state.record(Req::Other(format!("pointer binding {request:?}")));
                 }
             }
         }
+    }
+}
+
+impl GlobalDispatch<WlOutput, OutputGlobal> for Fake {
+    fn bind(
+        state: &mut Self,
+        _: &DisplayHandle,
+        _: &Client,
+        resource: New<WlOutput>,
+        global: &OutputGlobal,
+        init: &mut DataInit<'_, Self>,
+    ) {
+        let output = init.init(resource, ());
+        if output.version() >= 4 {
+            output.name(global.name.clone());
+        }
+        if output.version() >= 2 {
+            output.done();
+        }
+        state.wl_outputs.push(global.name.clone());
+    }
+}
+
+impl Dispatch<WlOutput, ()> for Fake {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &WlOutput,
+        request: wl_output::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        state.record(Req::Other(format!("wl_output {request:?}")));
     }
 }
 

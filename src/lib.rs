@@ -17,13 +17,17 @@ pub mod bindings;
 pub mod config;
 pub mod conn;
 pub mod geom;
+pub mod inbox;
+pub mod ipc;
 pub mod layout;
 pub mod mirror;
 pub mod model;
 pub mod motion;
+pub mod policy;
 pub mod rules;
 pub mod stack;
 pub mod state_out;
 pub mod transition;
+pub mod wire;
 
 pub use conn::{Error, Exit, Options, run};
