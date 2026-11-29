@@ -315,3 +315,40 @@ fn press(model: &mut Model, x: f64, y: f64, action: PointerAction) {
         at: PointF::new(x, y),
     });
 }
+
+/// inside it, used to stick there.
+#[test]
+fn a_magnetic_resize_keeps_the_minimum_size() {
+    let mut model = model(Mode::Stacking);
+    open(&mut model, 2);
+    commit(&mut model, 2, 100, 100);
+    model.targets();
+    // The other window: the left half, its right edge at 320.
+    command(&mut model, Command::Snap(Direction::Left));
+    commit(&mut model, 2, 320, 480);
+    open(&mut model, 1);
+    commit(&mut model, 1, 60, 100);
+    model.targets();
+    let r = model.shown_rect(w(1)).unwrap();
+    assert_eq!((r.x, r.right()), (290, 350));
+    model.apply(Input::Request {
+        id: w(1),
+        request: Request::Resize {
+            seat: SEAT,
+            edges: Edges {
+                right: true,
+                ..Edges::NONE
+            },
+        },
+    });
+    model.apply(Input::PointerOpStarted {
+        seat: SEAT,
+        at: PointF::new(350.0, 200.0),
+    });
+    // 32 wide, its right edge at 322: 2 px from the other's.
+    model.apply(Input::PointerOpMotion {
+        seat: SEAT,
+        delta: PointF::new(-28.0, 0.0),
+    });
+    assert!(model.grab().unwrap().size.w >= 32, "{:?}", model.grab().unwrap().size);
+}

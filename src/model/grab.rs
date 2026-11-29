@@ -313,7 +313,9 @@ impl Model {
                     let at = interact::anchored(grab.origin, grab.start.size(), edges, size);
                     let rect = IRect::new(at.x.round() as i32, at.y.round() as i32, size.w, size.h);
                     let stuck = snap::magnet_resize(rect, edges, area, &self.magnet_others(id), self.snap.magnet);
-                    size = info.clamp(stuck.size());
+                    // Never below the minimum, as without a magnet.
+                    let s = info.clamp(stuck.size());
+                    size = Size::new(s.w.max(interact::MIN_SIZE.w), s.h.max(interact::MIN_SIZE.h));
                 }
                 self.grab.as_mut().expect("grab exists").size = size;
             }
