@@ -88,6 +88,7 @@ fn no_update_stays_open_through_a_real_sessions_sequence() {
         Setup {
             outputs: None,
             name: "stall",
+            limen_args: &[],
             config: "",
             scenes: Some(&scenes),
             files: &[],
@@ -199,6 +200,7 @@ fn a_scene_that_hangs_holds_no_update_open() {
         Setup {
             outputs: None,
             name: "hang",
+            limen_args: &[],
             config: "",
             scenes: Some(&scenes),
             files: &[],

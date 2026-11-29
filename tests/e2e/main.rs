@@ -24,6 +24,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
+mod a11y;
 mod frames;
 mod gestures;
 mod maximize;
@@ -119,6 +120,8 @@ struct Setup<'a> {
     env: &'a [(&'a str, &'a str)],
     /// limen's headless outputs (`--outputs`); none: one of 1280 × 720.
     outputs: Option<&'a str>,
+    /// More arguments for limen (`--config-dir` with a keymap).
+    limen_args: &'a [&'a str],
 }
 
 impl Session {
@@ -127,6 +130,7 @@ impl Session {
             bin,
             Setup {
                 name: "e2e",
+                limen_args: &[],
                 outputs: None,
                 config: CONFIG,
                 scenes: None,
@@ -159,6 +163,7 @@ impl Session {
                 None => ["--size", "1280x720"],
             })
             .args(["--debug-socket", DEBUG_SOCKET])
+            .args(setup.limen_args)
             // On a GPU, scaena's frames carry explicit-sync acquire points;
             // limen keeps a window's new buffer held until its synced frame
             // is ready, so explicit sync stays on.
@@ -543,6 +548,7 @@ fn a_spawned_program_is_an_ordinary_client() {
         &bin,
         Setup {
             name: "spawn",
+            limen_args: &[],
             outputs: None,
             config: CONFIG,
             scenes: None,
