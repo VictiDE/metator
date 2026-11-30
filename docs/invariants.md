@@ -24,7 +24,7 @@ Statements the design implies, each checked by `tests/properties` (the `properti
 - **I-F1** Focus is on a live window that is shown: on the shown workspace of its output, not minimized, not hidden by its layout. Without focus, nothing is shown on the focused output's workspace (unless a rule kept a window from taking focus).
 - **I-F2** The focused output is the focused window's.
 - **I-F3** A workspace's focus history holds its own windows, once each, none minimized; what it remembers as focused is one of its windows.
-- **I-F5** Nothing has focus only when the focused output shows no window that can take it (not minimized, not hidden by its layout, not one a rule kept from taking focus when it opened: `Model::focus_lost`). The connection checks it after the inputs of every update and repairs it, logging once; the tests check it without the repair.
+- **I-F5** Nothing has focus only when the focused output shows no window that can take it (not minimized, not hidden by its layout, not one a rule kept from taking focus when it opened, nor one a restart brought back while nothing had focus: `Model::focus_lost`). The connection checks it after the inputs of every update and repairs it, logging once (found in a soak run); the tests check it without the repair.
 - **I-F4** A window with a modal dialog open is not focused (the dialog is). Not asserted for dialogs that became modal, or got their parent, after they opened, nor while rules keep windows from taking focus.
 
 ## Geometry
