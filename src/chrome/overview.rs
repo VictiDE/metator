@@ -18,6 +18,11 @@
 //! compose); Backspace takes a character back, Escape clears the
 //! filter before it leaves.
 //!
+//! Opened for a program (the shell's dock: `action overview --app ID`),
+//! it shows that program's windows ([`Overview::apps`]) from every
+//! workspace of its output instead of the shown workspace's; typing then
+//! narrows those by title, and a pick shows the window's workspace.
+//!
 //! Everything here is in global logical pixels, outer boxes (frames
 //! included).
 
@@ -39,6 +44,13 @@ pub const DRAG_THRESHOLD: f64 = 8.0;
 pub fn matches(filter: &str, title: &str, app_id: &str) -> bool {
     let f = filter.trim().to_lowercase();
     f.is_empty() || title.to_lowercase().contains(&f) || app_id.to_lowercase().contains(&f)
+}
+
+/// Whether a window of this app id is one of the programs the overview
+/// was opened for (any, when it was opened for none). App ids are
+/// compared exactly, as the shell reads them in `windows[].app_id`.
+pub fn of_apps(apps: &[String], app_id: Option<&str>) -> bool {
+    apps.is_empty() || app_id.is_some_and(|a| apps.iter().any(|x| x == a))
 }
 
 /// The sizes of the overview's layout.
@@ -251,6 +263,11 @@ pub struct Overview {
     /// out.
     pub filter: String,
     pub drag: Option<Drag>,
+    /// Opened for these programs (app ids): only their windows, from every
+    /// workspace of the output. Empty: the shown workspace's windows.
+    pub apps: Vec<String>,
+    /// The programs' name, shown while [`Overview::apps`] has any.
+    pub label: String,
 }
 
 impl Overview {

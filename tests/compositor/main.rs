@@ -4,6 +4,7 @@
 //! test scripts it: announce objects, start an update, and look at what
 //! metator asked for before `update_finish`.
 
+mod dock;
 mod fake;
 mod features;
 mod frames;

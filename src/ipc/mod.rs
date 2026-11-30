@@ -80,6 +80,9 @@ pub enum Request {
     /// `focus-output NAME`) or window (`focus-window ID`, `close-window ID`,
     /// `minimize-window ID`).
     OnOutput(crate::inbox::OutputRequest),
+    /// `overview [--app ID]... [--output NAME] [--name TEXT]`: answered by
+    /// the main loop (whether it opened, for how many windows).
+    Overview(crate::inbox::OverviewRequest),
     /// `script list|reload|disable NAME|enable NAME|eval CODE`, or an
     /// action whose name only a script may know; answered by the main
     /// loop.
@@ -178,6 +181,7 @@ pub fn parse(line: &str) -> Result<Request, String> {
                 ("minimize-window", _) => {
                     return Err("action \"minimize-window\" needs a window's id: minimize-window ID".into());
                 }
+                ("overview", args) => return parse_overview(args).map(Request::Overview),
                 _ => {}
             }
             // victi-config's actions; else perhaps a script's action or a
@@ -210,6 +214,37 @@ pub fn parse(line: &str) -> Result<Request, String> {
     }
 }
 
+/// What `action overview` takes.
+const OVERVIEW_USAGE: &str = "overview [--app APP_ID]... [--output NAME] [--name TEXT]";
+
+/// The words after `action overview`: `--app ID` (again for more programs),
+/// `--output NAME`, `--name TEXT`, each also as `--option=VALUE`.
+fn parse_overview(args: &[String]) -> Result<crate::inbox::OverviewRequest, String> {
+    let mut request = crate::inbox::OverviewRequest::default();
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        let (option, inline) = match word.split_once('=') {
+            Some((o, v)) if o.starts_with("--") => (o, Some(v.to_owned())),
+            _ => (word.as_str(), None),
+        };
+        let mut value = || {
+            inline
+                .clone()
+                .or_else(|| words.next().cloned())
+                .filter(|v| !v.is_empty())
+                .ok_or_else(|| format!("{option} needs a value: {OVERVIEW_USAGE}"))
+        };
+        match option {
+            "--app" => request.apps.push(value()?),
+            "--output" if request.output.is_none() => request.output = Some(value()?),
+            "--name" if request.name.is_none() => request.name = Some(value()?),
+            "--output" | "--name" => return Err(format!("{option} given twice: {OVERVIEW_USAGE}")),
+            other => return Err(format!("unknown word \"{other}\": {OVERVIEW_USAGE}")),
+        }
+    }
+    Ok(request)
+}
+
 /// The events that tell subscribers what changed between two states.
 pub fn events(old: Option<&State>, new: &State) -> Vec<Value> {
     let mut out = Vec::new();
@@ -232,6 +267,11 @@ pub fn events(old: Option<&State>, new: &State) -> Vec<Value> {
     // changes); caps lock and num lock are not in limen's protocol.
     if new.keyboard.is_some() && old.is_none_or(|o| o.keyboard != new.keyboard) {
         out.push(json!({ "event": "keyboard", "keyboard": new.keyboard }));
+    }
+    // The shell's dock hides while the switcher, the overview or the
+    // window menu is open.
+    if old.is_none_or(|o| o.overlays != new.overlays) {
+        out.push(json!({ "event": "overlays", "overlays": new.overlays }));
     }
     out
 }
@@ -441,6 +481,15 @@ fn serve(stream: UnixStream, shared: &Shared) {
                     json!({ "ok": false, "error": "metator is shutting down" })
                 }
             }
+            Ok(Request::Overview(request)) => {
+                let (tx, rx) = mpsc::channel();
+                if shared.inbox.send(Inbound::Overview(request, tx)) {
+                    rx.recv_timeout(std::time::Duration::from_secs(10))
+                        .unwrap_or_else(|_| json!({ "ok": false, "error": "metator did not answer" }))
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
             Ok(Request::Script(request)) => {
                 let (tx, rx) = mpsc::channel();
                 if shared.inbox.send(Inbound::Script(request, tx)) {
@@ -578,6 +627,24 @@ mod tests {
             )))
         );
         assert!(parse("action minimize-window").is_err());
+        use crate::inbox::OverviewRequest;
+        assert_eq!(
+            parse(r#"action overview --app org.gnome.Nautilus --app=nautilus --output DP-1 --name "Files""#),
+            Ok(Request::Overview(OverviewRequest {
+                apps: vec!["org.gnome.Nautilus".into(), "nautilus".into()],
+                output: Some("DP-1".into()),
+                name: Some("Files".into()),
+            }))
+        );
+        assert_eq!(
+            parse("action overview"),
+            Ok(Request::Overview(OverviewRequest::default()))
+        );
+        assert!(parse("action overview --app").is_err(), "a value is needed");
+        assert!(parse("action overview --app=").is_err());
+        assert!(parse("action overview foot").is_err(), "not an option");
+        assert!(parse("action overview --output A --output B").is_err());
+        assert!(parse("action overview --frobnicate x").is_err());
         assert!(parse("action").is_err());
         assert!(parse("").is_err());
     }
@@ -586,7 +653,7 @@ mod tests {
     fn events_name_what_changed() {
         let mut model = Model::new(Mode::Tiling, crate::layout::LayoutParams::default());
         let before = crate::state_out::snapshot(&model);
-        assert_eq!(events(None, &before).len(), 5, "everything is new to a new subscriber");
+        assert_eq!(events(None, &before).len(), 6, "everything is new to a new subscriber");
         assert!(events(Some(&before), &before).is_empty());
         model.apply(crate::model::Input::Command(Command::ToggleMode));
         let after = crate::state_out::snapshot(&model);
@@ -594,6 +661,23 @@ mod tests {
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["event"], "mode");
         assert_eq!(events[0]["mode"], "stacking");
+        // The switcher opens: an `overlays` event, alone.
+        let mut open = after.clone();
+        open.overlays.switcher = crate::state_out::OverlayState {
+            open: true,
+            output: Some("DP-1".into()),
+        };
+        let changed = super::events(Some(&after), &open);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0]["event"], "overlays");
+        assert_eq!(
+            changed[0]["overlays"],
+            json!({
+                "switcher": {"open": true, "output": "DP-1"},
+                "overview": {"open": false, "output": null, "apps": [], "name": null},
+                "menu": {"open": false, "output": null, "window": null},
+            })
+        );
     }
 
     #[test]

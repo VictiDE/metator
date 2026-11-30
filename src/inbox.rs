@@ -22,6 +22,9 @@ pub enum Inbound {
     ScriptsChanged,
     /// A script's timer is due.
     ScriptTimer,
+    /// `action overview ...` from the IPC, with where its one-line reply
+    /// goes (it says whether the overview opened, and for how many windows).
+    Overview(OverviewRequest, std::sync::mpsc::Sender<serde_json::Value>),
     /// A `script ...` request from the IPC (or an action only a script
     /// knows), with where its one-line reply goes.
     Script(ScriptRequest, std::sync::mpsc::Sender<serde_json::Value>),
@@ -42,6 +45,17 @@ pub enum ScriptRequest {
         name: String,
         args: Vec<String>,
     },
+}
+
+/// `action overview [--app ID]... [--output NAME] [--name TEXT]`: the
+/// overview of an output (the focused one if none is named), for these
+/// programs' windows from all its workspaces (none: as `toggle-overview`
+/// opens it), naming them `name` (else their app ids).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OverviewRequest {
+    pub apps: Vec<String>,
+    pub output: Option<String>,
+    pub name: Option<String>,
 }
 
 /// What the IPC asks of a named output, or of a window named by its

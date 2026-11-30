@@ -276,6 +276,15 @@ struct OverviewSurfaces {
     focused: bool,
 }
 
+/// An overview the shell asked for: on this output, for these programs
+/// (none: the shown workspace's windows), with their name.
+#[derive(Debug, Clone)]
+struct OverviewFor {
+    output: crate::model::OutputId,
+    apps: Vec<String>,
+    label: String,
+}
+
 /// The state of everything metator draws.
 pub struct Chrome {
     stage: Option<Box<dyn Stage>>,
@@ -304,6 +313,9 @@ pub struct Chrome {
     overview: overview::Overview,
     overview_output: Option<crate::model::OutputId>,
     overview_surfaces: Option<OverviewSurfaces>,
+    /// The overview the shell asked for (`action overview`), opened at the
+    /// next update.
+    pending_overview: Option<OverviewFor>,
     /// Nodes that were moved without motion (reduced motion) and get their
     /// spring back in the next update.
     restore_motion: Vec<WindowId>,
@@ -357,6 +369,9 @@ pub struct Can {
     pub overview_filter: bool,
     pub overview_drop: bool,
     pub overview_names: bool,
+    /// The overview names the program it was opened for
+    /// (`ov.app_filter`).
+    pub overview_app: bool,
 }
 
 impl Can {
@@ -367,6 +382,7 @@ impl Can {
             overview_filter: stage.declares(Kind::Overview, "ov.filter"),
             overview_drop: stage.declares(Kind::Overview, "ws.drop"),
             overview_names: stage.declares(Kind::Overview, "ws.0.name"),
+            overview_app: stage.declares(Kind::Overview, "ov.app_filter"),
         }
     }
 }
@@ -485,6 +501,7 @@ impl Chrome {
             overview: overview::Overview::default(),
             overview_output: None,
             overview_surfaces: None,
+            pending_overview: None,
             restore_motion: Vec::new(),
             springs_due: Vec::new(),
             hint: None,
@@ -619,6 +636,47 @@ fn frame_values(
         Value::fact("frame.title_x0", t0),
         Value::fact("frame.title_x1", t1),
     ]
+}
+
+/// The windows the overview of `output` may show, in order (see
+/// `Wm::overview_windows`): for no programs the shown workspace's, else the
+/// programs' windows on every workspace of the output.
+fn overview_windows_of(model: &crate::model::Model, output: crate::model::OutputId, apps: &[String]) -> Vec<WindowId> {
+    let Some(o) = model.outputs().iter().find(|x| x.id == output) else {
+        return Vec::new();
+    };
+    let workspaces: Vec<&crate::model::Workspace> = if apps.is_empty() {
+        o.active_workspace().into_iter().collect()
+    } else {
+        o.workspaces.iter().collect()
+    };
+    let mut out = Vec::new();
+    for ws in workspaces {
+        let mut order = ws.layout().windows();
+        order.extend(
+            ws.windows
+                .iter()
+                .filter(|w| !order.contains(w))
+                .copied()
+                .collect::<Vec<_>>(),
+        );
+        for id in order {
+            if !ws.windows.contains(&id) {
+                continue;
+            }
+            let Some(w) = model.window(id) else {
+                continue;
+            };
+            // The scratchpad's hidden windows are its own.
+            if w.scratch && w.minimized {
+                continue;
+            }
+            if overview::of_apps(apps, w.info.app_id.as_deref()) {
+                out.push(id);
+            }
+        }
+    }
+    out
 }
 
 /// The values of `new` that differ from `sent`, which takes them.
@@ -1105,6 +1163,11 @@ impl Wm {
                     }
                 }
             }
+        }
+        if let Some(asked) = self.chrome.pending_overview.take()
+            && self.model.outputs().iter().any(|o| o.id == asked.output)
+        {
+            self.open_overview_on(asked.output, asked.apps, asked.label);
         }
         // The switcher may hold windows that are gone: closed ones as soon
         // as limen says so (the mirror forgets them then; the model only
@@ -2577,12 +2640,31 @@ impl Wm {
         else {
             return;
         };
+        self.open_overview_on(output, Vec::new(), String::new());
+    }
+
+    /// Opens the overview on an output: of its shown workspace, or, for
+    /// programs (`apps`, by app id), of their windows on every workspace
+    /// of the output, named `label`. Open already, it starts again with
+    /// these.
+    fn open_overview_on(&mut self, output: crate::model::OutputId, apps: Vec<String>, label: String) {
         self.close_menu();
         self.chrome.switcher.cancel();
+        // Open already: what it showed goes back as well.
+        let before = if self.chrome.overview.open {
+            self.overview_moved()
+        } else {
+            Vec::new()
+        };
+        self.chrome.overview.close();
+        self.chrome.overview.apps = apps;
+        self.chrome.overview.label = label;
         self.chrome.overview_output = Some(output);
         let grid = self.overview_grid(output);
         self.chrome.overview.open(grid, self.model.focus());
-        self.motion_for_overview();
+        let mut moved = before;
+        moved.extend(self.overview_moved());
+        self.motion_for_overview(moved);
         self.manager.update_dirty();
     }
 
@@ -2591,60 +2673,73 @@ impl Wm {
         if !self.chrome.overview.open {
             return;
         }
+        let moved = self.overview_moved();
         self.chrome.overview.close();
         self.chrome.overview_output = None;
         if let Some(id) = pick {
             self.pending
                 .push(Pending::Input(Input::Command(Command::FocusWindow(id))));
         }
-        self.motion_for_overview();
+        self.motion_for_overview(moved);
         self.manager.update_dirty();
     }
 
-    /// With reduced motion, the windows go to and from the grid without
-    /// flying: their position and scale change at once in this update and
-    /// get their spring back in the next one.
-    fn motion_for_overview(&mut self) {
-        if !self.chrome.appearance.reduced_motion {
-            return;
-        }
-        let Some(ws) = self
+    /// The windows the overview moves (or moved) onto its grid and back:
+    /// its output's shown workspace's and those it lays out.
+    fn overview_moved(&self) -> Vec<WindowId> {
+        let mut ids: Vec<WindowId> = self
             .chrome
             .overview_output
             .or(self.model.focused_output())
             .and_then(|o| self.model.outputs().iter().find(|x| x.id == o))
             .and_then(|o| o.active_workspace())
-        else {
+            .map(|ws| ws.windows.clone())
+            .unwrap_or_default();
+        if self.chrome.overview.open {
+            for c in &self.chrome.overview.grid.cells {
+                if !ids.contains(&c.window) {
+                    ids.push(c.window);
+                }
+            }
+        }
+        ids
+    }
+
+    /// With reduced motion, the windows go to and from the grid without
+    /// flying: their position and scale change at once in this update and
+    /// get their spring back in the next one.
+    fn motion_for_overview(&mut self, windows: Vec<WindowId>) {
+        if !self.chrome.appearance.reduced_motion {
             return;
-        };
+        }
         // Sent in this update's sync (motion is update state).
-        self.chrome.restore_motion.extend(ws.windows.iter().copied());
+        for id in windows {
+            if !self.chrome.restore_motion.contains(&id) {
+                self.chrome.restore_motion.push(id);
+            }
+        }
+    }
+
+    /// The windows the overview of an output may show, in order, before
+    /// what is typed narrows them: the shown workspace's (in its layout's
+    /// order, then the free ones), or, opened for programs, theirs on every
+    /// workspace of the output, top to bottom. Not the scratchpad's hidden
+    /// windows.
+    fn overview_windows(&self, output: crate::model::OutputId) -> Vec<WindowId> {
+        let apps = &self.chrome.overview.apps;
+        overview_windows_of(&self.model, output, apps)
     }
 
     fn overview_grid(&self, output: crate::model::OutputId) -> overview::Grid {
         let Some(o) = self.model.outputs().iter().find(|x| x.id == output) else {
             return overview::Grid::default();
         };
-        let Some(ws) = o.active_workspace() else {
-            return overview::Grid::default();
-        };
-        let mut order = ws.layout().windows();
-        order.extend(
-            ws.windows
-                .iter()
-                .filter(|w| !order.contains(w))
-                .copied()
-                .collect::<Vec<_>>(),
-        );
         let filter = &self.chrome.overview.filter;
-        let items: Vec<overview::Item> = order
+        let items: Vec<overview::Item> = self
+            .overview_windows(output)
             .into_iter()
-            .filter(|id| ws.windows.contains(id))
             .filter_map(|id| {
                 let w = self.model.window(id)?;
-                if w.scratch && w.minimized {
-                    return None;
-                }
                 // Typed: only the windows whose title or app id has it.
                 if !overview::matches(
                     filter,
@@ -2667,22 +2762,16 @@ impl Wm {
         overview::layout(o.geometry, &items, o.workspaces.len(), &m)
     }
 
-    /// Puts the windows of the overview's workspace on its grid.
+    /// Puts the windows of the overview's workspace (opened for programs:
+    /// theirs, from any workspace of the output) on its grid; the shown
+    /// workspace's others are hidden while it is open.
     fn lay_out_overview(&mut self, targets: &mut Targets) {
         let Some(output) = self.chrome.overview_output else {
             return;
         };
         let grid = self.overview_grid(output);
         self.chrome.overview.relayout(grid);
-        let ws_windows: Vec<WindowId> = self
-            .model
-            .outputs()
-            .iter()
-            .find(|o| o.id == output)
-            .and_then(|o| o.active_workspace())
-            .map(|w| w.windows.clone())
-            .unwrap_or_default();
-        for id in ws_windows {
+        for id in self.overview_moved() {
             let Some(target) = targets.windows.get_mut(&id) else {
                 continue;
             };
@@ -2769,6 +2858,10 @@ impl Wm {
         if self.chrome.can.overview_filter {
             v.push(Value::text("ov.filter", o.filter.clone()));
             v.push(Value::fact("ov.filtering", !o.filter.is_empty()));
+        }
+        if self.chrome.can.overview_app {
+            v.push(Value::text("ov.app_filter", o.label.clone()));
+            v.push(Value::fact("ov.app_filtering", !o.apps.is_empty()));
         }
         if self.chrome.can.overview_drop {
             let over = o.drag.and_then(|d| d.over).map_or(-1, |k| k as i64);
@@ -3043,8 +3136,16 @@ impl Wm {
             overview::Outcome::Pick(id) => self.leave_overview(Some(id)),
             overview::Outcome::Leave => self.leave_overview(None),
             overview::Outcome::Workspace(k) => {
-                self.pending
-                    .push(Pending::Input(Input::Command(Command::FocusWorkspace(k + 1))));
+                // The overview's output (the shell may open it on one that
+                // does not have focus).
+                let command = match self.chrome.overview_output {
+                    Some(output) if self.model.focused_output() != Some(output) => Command::FocusWorkspaceOn {
+                        output,
+                        workspace: k + 1,
+                    },
+                    _ => Command::FocusWorkspace(k + 1),
+                };
+                self.pending.push(Pending::Input(Input::Command(command)));
                 self.manager.update_dirty();
             }
             overview::Outcome::MoveTo(window, workspace) => {
@@ -3058,6 +3159,119 @@ impl Wm {
                 self.chrome.closes.push(window);
                 self.manager.update_dirty();
             }
+        }
+    }
+
+    /// The shell's `action overview [--app ID]... [--output NAME] [--name
+    /// TEXT]`: the overview of an output (the focused one without
+    /// `--output`), for programs if given. Answered at once: for programs
+    /// with no window there nothing opens, with one that window is focused
+    /// (no overview for one), else it opens at the next update.
+    pub(crate) fn chrome_overview_request(&mut self, request: crate::inbox::OverviewRequest) -> serde_json::Value {
+        use serde_json::json;
+        if !self.chrome.active() {
+            return json!({ "ok": false, "error": "metator draws nothing here (no scenes): there is no overview" });
+        }
+        let output = match &request.output {
+            Some(name) => match self.model.outputs().iter().find(|o| &o.key == name) {
+                Some(o) => o.id,
+                None => return json!({ "ok": false, "error": format!("no output named \"{name}\"") }),
+            },
+            None => match self
+                .model
+                .focused_output()
+                .or_else(|| self.model.outputs().first().map(|o| o.id))
+            {
+                Some(o) => o,
+                None => return json!({ "ok": false, "error": "no output" }),
+            },
+        };
+        let key = self
+            .model
+            .outputs()
+            .iter()
+            .find(|o| o.id == output)
+            .map(|o| o.key.clone())
+            .unwrap_or_default();
+        let windows = overview_windows_of(&self.model, output, &request.apps);
+        let ident = |id: WindowId| self.model.window(id).and_then(|w| w.info.identifier.clone());
+        if !request.apps.is_empty() {
+            match windows.as_slice() {
+                [] => {
+                    tracing::info!("ipc: overview of {:?} on {key}: no window", request.apps);
+                    return json!({ "ok": true, "overview": "none", "output": key, "windows": 0 });
+                }
+                [one] => {
+                    let one = *one;
+                    let window = ident(one);
+                    self.leave_overview(None);
+                    self.pending
+                        .push(Pending::Input(Input::Command(Command::FocusWindow(one))));
+                    self.manager.update_dirty();
+                    return json!({ "ok": true, "overview": "focused", "output": key, "windows": 1, "window": window });
+                }
+                _ => {}
+            }
+        }
+        let label = request
+            .name
+            .clone()
+            .filter(|n| !n.trim().is_empty())
+            .unwrap_or_else(|| request.apps.join(", "));
+        let shown = windows.len().min(overview::MAX_WINDOWS);
+        self.chrome.pending_overview = Some(OverviewFor {
+            output,
+            apps: request.apps,
+            label,
+        });
+        self.manager.update_dirty();
+        json!({ "ok": true, "overview": "open", "output": key, "windows": shown })
+    }
+
+    /// Which of metator's own overlays are open, and where (the shell's
+    /// `overlays`).
+    pub(crate) fn chrome_overlays(&self) -> crate::state_out::OverlaysState {
+        use crate::state_out::{MenuState, OverlayState, OverviewState};
+        let key = |id: Option<crate::model::OutputId>| {
+            id.and_then(|id| self.model.outputs().iter().find(|o| o.id == id))
+                .map(|o| o.key.clone())
+        };
+        let switcher = self.chrome.switcher.is_open();
+        let overview = &self.chrome.overview;
+        let menu = self.chrome.menu.as_ref().map(|m| m.window);
+        crate::state_out::OverlaysState {
+            switcher: OverlayState {
+                open: switcher,
+                output: if switcher {
+                    key(self.switcher_area().map(|(o, _)| o))
+                } else {
+                    None
+                },
+            },
+            overview: OverviewState {
+                open: overview.open,
+                output: if overview.open {
+                    key(self.chrome.overview_output)
+                } else {
+                    None
+                },
+                apps: if overview.open {
+                    overview.apps.clone()
+                } else {
+                    Vec::new()
+                },
+                name: (overview.open && !overview.apps.is_empty()).then(|| overview.label.clone()),
+            },
+            menu: MenuState {
+                open: menu.is_some(),
+                output: key(menu
+                    .and_then(|w| self.model.window(w))
+                    .and_then(|w| self.model.output_of(w.workspace))
+                    .map(|o| o.id)),
+                window: menu
+                    .and_then(|w| self.model.window(w))
+                    .and_then(|w| w.info.identifier.clone()),
+            },
         }
     }
 

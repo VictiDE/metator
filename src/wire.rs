@@ -860,6 +860,7 @@ impl Wm {
                     layout,
                 })
             });
+            state.overlays = self.chrome_overlays();
             server.publish(state);
             for window in bells {
                 server.bell(window);
@@ -930,6 +931,11 @@ impl Wm {
                         }
                         None => tracing::info!("ipc: {request:?}: no such output or window"),
                     }
+                }
+                Inbound::Overview(request, reply) => {
+                    let answer = self.chrome_overview_request(request);
+                    tracing::debug!("ipc: overview: {answer}");
+                    let _ = reply.send(answer);
                 }
                 Inbound::Chrome(message) => self.chrome_message(message),
                 message @ (Inbound::ScriptsChanged | Inbound::ScriptTimer | Inbound::Script(..)) => {
