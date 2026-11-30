@@ -10,7 +10,7 @@
 use metator::layout::{Centre, LayoutParams};
 use metator::model::{Command, Input, Mode, Model, OutputId, Request};
 
-use super::{SCREEN, add, command, model, rect, w};
+use super::{SCREEN, add, command, rect, w};
 
 fn cmd(model: &mut Model, c: Command) {
     command(model, c);

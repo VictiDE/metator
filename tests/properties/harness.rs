@@ -495,9 +495,9 @@ impl World {
                 }
                 let command = match outcome {
                     Outcome::Nothing => None,
-                    Outcome::Scroll(delta) => (self.model.strip_view().map(|v| v.workspace)
+                    Outcome::Scroll { moved, projected } => (self.model.strip_view().map(|v| v.workspace)
                         == g.strip.map(|s| s.workspace))
-                    .then_some(Command::ScrollStrip(delta)),
+                    .then_some(Command::FlickStrip { moved, projected }),
                     Outcome::Focus(side) => Some(Command::Focus(side.direction())),
                     Outcome::Workspace(side) => Some(Command::SwitchWorkspace(side)),
                     Outcome::Overview(open) => {
@@ -549,9 +549,7 @@ impl World {
             // The strip's actions by output (the socket's names, resolved).
             Command::MoveWindowToOutputId(OutputId(o)) => Command::MoveWindowToOutputId(self.slot_id(o as usize)),
             Command::MoveColumnToOutputId(OutputId(o)) => Command::MoveColumnToOutputId(self.slot_id(o as usize)),
-            Command::MoveWorkspaceToOutputId(OutputId(o)) => {
-                Command::MoveWorkspaceToOutputId(self.slot_id(o as usize))
-            }
+            Command::MoveWorkspaceToOutputId(OutputId(o)) => Command::MoveWorkspaceToOutputId(self.slot_id(o as usize)),
             Command::MoveToWorkspace {
                 output,
                 workspace,
