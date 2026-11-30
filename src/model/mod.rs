@@ -268,6 +268,8 @@ pub enum Input {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
     CloseWindow,
+    /// Ask this window to close (the shell's dock, by its identifier).
+    CloseWindowId(WindowId),
     Focus(Direction),
     MoveColumn(Horizontal),
     ToggleMode,
@@ -464,6 +466,8 @@ pub struct Model {
     /// or after the last one went away).
     homeless: Vec<Workspace>,
     focus: Option<WindowId>,
+    /// How many times focus went to another window ([`Window::focused_at`]).
+    focus_count: u64,
     focused_output: Option<OutputId>,
     /// The primary output ([`Input::OutputPrimary`]).
     primary: Option<OutputId>,
@@ -566,6 +570,7 @@ impl Model {
             restored_show: BTreeMap::new(),
             restored_mode: false,
             focus_chosen: false,
+            focus_count: 0,
             restored_tiles: BTreeMap::new(),
             restored_seen: BTreeMap::new(),
             restored_full: BTreeSet::new(),
@@ -879,7 +884,8 @@ impl Model {
                         *id,
                         self.window_target(window, Some(output), shown && !window.minimized && !covered),
                     );
-                    if shown && window.fullscreen && !targets.cover.contains(&output.id) {
+                    // A minimized fullscreen window covers nothing.
+                    if shown && window.fullscreen && !window.minimized && !targets.cover.contains(&output.id) {
                         targets.cover.push(output.id);
                     }
                 }
@@ -1676,6 +1682,11 @@ impl Model {
                     self.effects.push(Effect::Close(focus));
                 }
             }
+            Command::CloseWindowId(id) => {
+                if self.windows.contains_key(&id) {
+                    self.effects.push(Effect::Close(id));
+                }
+            }
             Command::Focus(direction) => self.focus_direction(direction),
             Command::MoveColumn(side) => self.layout_message(Message::MoveColumn(side)),
             Command::Layout(message) => self.layout_message(message),
@@ -2107,6 +2118,7 @@ impl Model {
             self.normalize_all();
         }
         if self.is_visible(id) {
+            self.leave_fullscreen_over(id);
             self.set_focus(id);
         } else if let Some(active) = was_active
             && let Some(ws) = self.workspace_mut(ws_id)
@@ -2114,6 +2126,35 @@ impl Model {
             // Not focused (no output shows it): the view stays with the
             // window it followed.
             ws.layout.set_active(active);
+        }
+    }
+
+    /// A window brought to the front (`focus-window ID`, a pick in the
+    /// switcher or the overview) under another one shown fullscreen on its
+    /// output: that one leaves fullscreen, so the window asked for is seen,
+    /// as a click on it would do on most desktops. Not one it is a dialog of
+    /// (it comes up with its parent).
+    fn leave_fullscreen_over(&mut self, id: WindowId) {
+        let Some(ws) = self.windows.get(&id).map(|w| w.workspace) else {
+            return;
+        };
+        let Some(output) = self.output_of(ws).map(|o| o.id) else {
+            return;
+        };
+        let over: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|(other, w)| {
+                **other != id
+                    && w.fullscreen
+                    && self.is_visible(**other)
+                    && self.output_of(w.workspace).map(|o| o.id) == Some(output)
+                    && !self.descends_from(Some(id), **other)
+            })
+            .map(|(other, _)| *other)
+            .collect();
+        for other in over {
+            self.set_fullscreen(other, false);
         }
     }
 
@@ -2611,6 +2652,12 @@ impl Model {
             return;
         };
         window.urgent = false;
+        // Focused again while it is the last one focused: no change of
+        // order.
+        if window.focused_at == 0 || window.focused_at != self.focus_count {
+            self.focus_count += 1;
+            window.focused_at = self.focus_count;
+        }
         let (ws_id, floating) = (window.workspace, window.floating);
         self.focus = Some(id);
         self.kept_from_focus.remove(&id);

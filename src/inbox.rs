@@ -22,6 +22,9 @@ pub enum Inbound {
     ScriptsChanged,
     /// A script's timer is due.
     ScriptTimer,
+    /// `action overview ...` from the IPC, with where its one-line reply
+    /// goes (it says whether the overview opened, and for how many windows).
+    Overview(OverviewRequest, std::sync::mpsc::Sender<serde_json::Value>),
     /// A `script ...` request from the IPC (or an action only a script
     /// knows), with where its one-line reply goes.
     Script(ScriptRequest, std::sync::mpsc::Sender<serde_json::Value>),
@@ -44,13 +47,33 @@ pub enum ScriptRequest {
     },
 }
 
-/// What the IPC asks of a named output.
+/// `action overview [--app ID]... [--output NAME] [--name TEXT]`: the
+/// overview of an output (the focused one if none is named), for these
+/// programs' windows from all its workspaces (none: as `toggle-overview`
+/// opens it), naming them `name` (else their app ids).
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct OverviewRequest {
+    pub apps: Vec<String>,
+    pub output: Option<String>,
+    pub name: Option<String>,
+}
+
+/// What the IPC asks of a named output, or of a window named by its
+/// identifier (`windows[].id` in the state).
 #[derive(Debug, Clone, PartialEq)]
 pub enum OutputRequest {
     /// `focus-workspace N OUTPUT`: show workspace N (from 1) there and focus it.
     FocusWorkspace { workspace: usize, output: String },
     /// `focus-output NAME`.
     Focus(String),
+    /// `focus-window ID`: show its workspace, bring it back if it is
+    /// minimized, focus it (what the switcher and the overview do).
+    FocusWindow(String),
+    /// `close-window ID`: ask that window to close.
+    CloseWindow(String),
+    /// `minimize-window ID`: hide it until it is focused again, as its own
+    /// request to be minimized would.
+    MinimizeWindow(String),
 }
 
 /// Which keyboard layout `switch-layout` asks for (N from 0, as the

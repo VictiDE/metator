@@ -241,3 +241,26 @@ fn keys_make_composed_text_with_the_keymap() {
     }
     assert_eq!(o.filter, "éa1Aдом");
 }
+
+#[test]
+fn opened_for_programs_it_takes_their_app_ids_exactly() {
+    use metator::chrome::overview::of_apps;
+    let apps = ["org.gnome.Nautilus".to_owned(), "nautilus".to_owned()];
+    assert!(of_apps(&apps, Some("nautilus")));
+    assert!(of_apps(&apps, Some("org.gnome.Nautilus")));
+    assert!(!of_apps(&apps, Some("Nautilus")), "exactly, as the shell reads them");
+    assert!(!of_apps(&apps, Some("org.gnome")));
+    assert!(!of_apps(&apps, None), "a window without an app id is no program's");
+    assert!(
+        of_apps(&[], Some("foot")) && of_apps(&[], None),
+        "for none: every window"
+    );
+    // Leaving forgets the programs.
+    let mut o = Overview {
+        apps: apps.to_vec(),
+        label: "Files".into(),
+        ..Overview::default()
+    };
+    o.close();
+    assert!(o.apps.is_empty() && o.label.is_empty());
+}

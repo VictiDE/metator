@@ -36,6 +36,44 @@ pub struct State {
     pub keyboard: Option<KeyboardState>,
     /// How far the windows are from settling (`crate::settle`).
     pub settling: SettlingState,
+    /// Which of metator's own overlays (the switcher, the overview, the
+    /// window menu) are open, and on which output.
+    pub overlays: OverlaysState,
+}
+
+/// metator's own overlays: what the shell hides its dock for.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct OverlaysState {
+    /// The window switcher (Alt+Tab).
+    pub switcher: OverlayState,
+    pub overview: OverviewState,
+    /// The window menu of a window's frame.
+    pub menu: MenuState,
+}
+
+/// One overlay: open, and on which output (by name; null while closed).
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct OverlayState {
+    pub open: bool,
+    pub output: Option<String>,
+}
+
+/// The overview: open, on which output, for which programs (app ids; empty
+/// for the shown workspace's windows) and the name it shows for them.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct OverviewState {
+    pub open: bool,
+    pub output: Option<String>,
+    pub apps: Vec<String>,
+    pub name: Option<String>,
+}
+
+/// The window menu: open, on which output, of which window.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct MenuState {
+    pub open: bool,
+    pub output: Option<String>,
+    pub window: Option<String>,
 }
 
 /// The proposals (a new size or new states) windows got since the last
@@ -99,6 +137,10 @@ pub struct WindowEntry {
     pub scratchpad: bool,
     /// The process of the window's client, if the compositor said it.
     pub pid: Option<u32>,
+    /// When it last had focus, as a count of focus changes: the larger,
+    /// the more recent; 0 for a window that never had it. Sorting by it
+    /// gives the most recently used order (across workspaces and outputs).
+    pub focused_at: u64,
 }
 
 /// A window, as the shell names it.
@@ -321,6 +363,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
                     tabbed,
                     scratchpad: window.scratch,
                     pid: window.info.pid,
+                    focused_at: window.focused_at,
                 });
             }
         }
@@ -355,6 +398,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
                 })
                 .collect(),
         },
+        overlays: OverlaysState::default(),
     }
 }
 

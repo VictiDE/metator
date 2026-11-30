@@ -49,6 +49,11 @@ impl Harness {
     /// pointer and a keyboard, xdg-shell, and `outputs` outputs side by
     /// side.
     fn with_menu(outputs: usize) -> (Harness, Shared) {
+        Harness::with_menu_and(outputs, |_| {})
+    }
+
+    /// [`Harness::with_menu`] with more options set by `setup`.
+    fn with_menu_and(outputs: usize, setup: impl FnOnce(&mut metator::Options) + Send + 'static) -> (Harness, Shared) {
         let mut h = Harness::new();
         h.fake.seat_pointer = true;
         h.handle.create_global::<Fake, WlCompositor, ()>(6, ());
@@ -57,7 +62,7 @@ impl Harness {
         h.globals += 3;
         let shared = Shared::default();
         shared.defer_stops();
-        h.connect_stage(shared.clone(), |_| {});
+        h.connect_stage(shared.clone(), setup);
         desktop(&mut h);
         for i in 1..outputs as i32 {
             h.add_output(30 + i as u32, (1920 * i, 0, 1920, 1080), (1920 * i, 40, 1920, 1040));
@@ -217,6 +222,32 @@ fn a_right_click_on_another_window_moves_the_menu_there() {
     h.update();
     h.menu_checks("and back");
     assert_eq!(open_menus(&h.fake), [(2, Some("a".into()))]);
+}
+
+/// The shell sees the menu open (`overlays.menu`: its output and window),
+/// and closed again.
+#[test]
+fn the_shell_sees_the_window_menu() {
+    let path = super::features::socket_path("menu-overlay");
+    let socket = path.clone();
+    let (mut h, stage) = Harness::with_menu_and(1, move |o| o.ipc_socket = Some(socket));
+    let mut ipc = super::features::Ipc::connect(&path);
+    h.framed_window("w1");
+    let menu = |ipc: &mut super::features::Ipc| ipc.request("state")["state"]["overlays"]["menu"].clone();
+    assert_eq!(
+        menu(&mut ipc),
+        serde_json::json!({"open": false, "output": null, "window": null})
+    );
+    assert!(h.right_click(&stage, "w1"));
+    h.update();
+    assert_eq!(
+        menu(&mut ipc),
+        serde_json::json!({"open": true, "output": "wl_output-30", "window": "w1"})
+    );
+    h.tap(KEY_ESC);
+    h.update();
+    assert_eq!(menu(&mut ipc)["open"], false);
+    h.menu_checks("the menu closed");
 }
 
 #[test]
