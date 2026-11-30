@@ -91,12 +91,12 @@ fn a_window_with_a_maximum_width_narrows_its_column() {
 }
 
 #[test]
-fn a_window_with_a_maximum_height_alone_is_in_the_middle_of_its_column() {
+fn a_window_with_a_maximum_height_alone_is_at_the_top_of_its_column() {
     let mut model = model(Mode::Tiling);
     open(&mut model, 1, (0, 0), (0, 500));
     let r = rect(&model.targets(), 1);
     // Proposed its maximum, not a column's height it cannot fill.
-    assert_eq!(r, IRect::new(8, 4 + (1072 - 508) / 2 + 4, 948, 500));
+    assert_eq!(r, IRect::new(8, 8, 948, 500));
 }
 
 #[test]
@@ -118,13 +118,13 @@ fn the_minimum_wins_over_another_windows_maximum() {
 fn a_window_of_fixed_size_takes_its_column_to_its_width() {
     let mut model = model(Mode::Tiling);
     // A window that cannot be resized floats; tiled by hand, its column is
-    // exactly its width and the window as tall as it is, in the middle.
+    // exactly its width and the window as tall as it is, at the top.
     open(&mut model, 1, (700, 400), (700, 400));
     command(&mut model, Command::ToggleFloating);
     let r = rect(&model.targets(), 1);
     assert_eq!(r.size(), Size::new(700, 400));
     assert_eq!(r.x, 8);
-    assert_eq!(r.y, 4 + (1072 - 408) / 2 + 4);
+    assert_eq!(r.y, 8);
 }
 
 #[test]
@@ -187,7 +187,7 @@ fn the_users_height_shares_are_kept_among_the_others() {
 }
 
 #[test]
-fn maximum_heights_leave_the_rest_to_the_others_and_the_middle_when_all_are_held() {
+fn maximum_heights_leave_the_rest_to_the_others_and_the_space_below_when_all_are_held() {
     let mut model = model(Mode::Tiling);
     open(&mut model, 1, (0, 0), (0, 200));
     add(&mut model, 2);
@@ -195,10 +195,11 @@ fn maximum_heights_leave_the_rest_to_the_others_and_the_middle_when_all_are_held
     let targets = model.targets();
     assert_eq!(rect(&targets, 1), IRect::new(8, 8, 948, 200));
     assert_eq!(rect(&targets, 2), IRect::new(8, 4 + 208 + 4, 948, 1072 - 208 - 8));
-    // Both held: they stand together in the middle of the column.
+    // Both held: they stand together at the top of the column, the space
+    // below them (as in niri).
     hints(&mut model, 2, (0, 0), (0, 300));
     let targets = model.targets();
-    let top = 4 + (1072 - 208 - 308) / 2;
+    let top = 4;
     assert_eq!(rect(&targets, 1), IRect::new(8, top + 4, 948, 200));
     assert_eq!(rect(&targets, 2), IRect::new(8, top + 208 + 4, 948, 300));
 }
@@ -235,7 +236,8 @@ fn tabs_take_every_tabs_minimum_width_and_their_own_maximum_height() {
     assert_eq!(rect(&targets, 1), IRect::new(8, 8, 1100, 1064));
     let r2 = rect(&targets, 2);
     assert_eq!((r2.w, r2.h), (1100, 400));
-    assert_eq!(r2.y, 4 + (1072 - 408) / 2 + 4);
+    // At the top of the column, as a group of windows at their maximums.
+    assert_eq!(r2.y, 8);
 }
 
 #[test]

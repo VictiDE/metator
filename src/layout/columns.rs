@@ -41,9 +41,9 @@
 //! by the others in their proportions ([`distribute`]). When the minimums
 //! cannot all fit, each window gets its minimum's share of the column (and
 //! a window that keeps its minimum is clipped, I-G2); when every window is
-//! at its maximum, they stand together in the middle of the column. A tab
-//! is as tall as the column, at most its own maximum, in the middle. Without
-//! limits nothing changes.
+//! at its maximum, they stand together at the top of the column, the space
+//! below them (as in niri). A tab is as tall as the column, at most its own
+//! maximum, at the top. Without limits nothing changes.
 //!
 //! This layout has no gaps of its own: it fills the area edge to edge. Gaps
 //! come from the [`Gaps`](super::Gaps) wrapper around it.
@@ -353,15 +353,9 @@ impl Columns {
             .map(|(l, &lo)| if l.max_h > 0.0 { l.max_h.max(lo) } else { f64::INFINITY })
             .collect();
         if column.tabbed {
-            // Each tab as tall as the column, at most its maximum, in the
-            // middle.
-            return hi
-                .iter()
-                .map(|&hi| {
-                    let t = h.min(hi);
-                    (y + (h - t) / 2.0, t)
-                })
-                .collect();
+            // Each tab as tall as the column, at most its maximum, at the
+            // top.
+            return hi.iter().map(|&hi| (y, h.min(hi))).collect();
         }
         let within = plain
             .iter()
@@ -371,8 +365,10 @@ impl Columns {
             return plain;
         }
         let heights = distribute(&column.weights, &lo, &hi, h);
-        let used: f64 = heights.iter().sum();
-        let mut top = y + ((h - used) / 2.0).max(0.0);
+        // From the top: windows held at their maximums leave the space
+        // below them, as in niri (a group in the middle of the column looks
+        // adrift).
+        let mut top = y;
         heights
             .into_iter()
             .map(|t| {
