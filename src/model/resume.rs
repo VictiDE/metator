@@ -41,6 +41,10 @@ pub struct OutputResume {
     /// window's tag says it was shown): a restart would otherwise show the
     /// first workspace, or the empty one at the end.
     pub shown_empty: Option<usize>,
+    /// The name of the shown workspace when it is a named one without
+    /// windows (no window's tag says it was shown).
+    #[serde(default)]
+    pub shown_named: Option<String>,
     #[serde(default)]
     pub workspaces: Vec<WsResume>,
 }
@@ -64,6 +68,10 @@ pub struct WsRef {
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct WsResume {
     pub at: WsRef,
+    /// Its place on its output (from 0): where a named workspace without
+    /// windows is put back, wherever the settings make it.
+    #[serde(default)]
+    pub index: Option<usize>,
     /// For a workspace without windows (no tag says it): its layout and the
     /// layout's own numbers (`Layout::shape`).
     pub layout: Option<String>,
@@ -197,6 +205,7 @@ impl Model {
                 if findable && (layout.is_some() || !ws.is_empty() || !stash.is_empty()) {
                     workspaces.push(WsResume {
                         at,
+                        index: Some(i),
                         layout,
                         shape,
                         stash,
@@ -204,10 +213,16 @@ impl Model {
                     });
                 }
             }
+            let shown_named = output
+                .workspaces
+                .get(output.active)
+                .filter(|w| w.windows.is_empty())
+                .and_then(|w| w.name.clone());
             outputs.push(OutputResume {
                 key: output.key.clone(),
                 previous,
                 shown_empty,
+                shown_named,
                 workspaces,
             });
         }
@@ -258,6 +273,24 @@ impl Model {
             self.focus = None;
             self.focused_output = Some(o);
         }
+        // Each column shows the tab its places say: a window that opened
+        // as the windows came back (and took focus then) made itself its
+        // column's shown tab, also where focus is now elsewhere.
+        let mut by_ws: BTreeMap<WorkspaceId, Vec<(WindowId, Placed)>> = BTreeMap::new();
+        for (id, p) in &self.restored_tiles {
+            if let Some(w) = self.windows.get(id) {
+                by_ws.entry(w.workspace).or_default().push((*id, *p));
+            }
+        }
+        let focus = self.focus;
+        for (ws_id, placed) in by_ws {
+            if let Some(ws) = self.workspace_mut(ws_id) {
+                ws.layout.restore(&placed);
+                if let Some(f) = focus.filter(|f| ws.layout.contains(*f)) {
+                    ws.layout.set_active(f);
+                }
+            }
+        }
         // The focus is what it will be: each workspace's layout gets back
         // the active window its tags said, where the focus is not on one
         // of its tiled windows (a window focused while the restore went on,
@@ -271,6 +304,7 @@ impl Model {
             .values()
             .filter_map(|w| Some((w.info.identifier.clone()?, w.id)))
             .collect();
+        self.place_named(state);
         // The tags said where an empty shown workspace was: shown again
         // there, the workspaces after it keeping their numbers.
         let shows: Vec<(String, usize)> = std::mem::take(&mut self.restored_show).into_iter().collect();
@@ -281,6 +315,18 @@ impl Model {
             let Some(o) = self.outputs.iter().position(|x| x.key == out.key) else {
                 continue;
             };
+            // The shown workspace was a named one without windows: shown
+            // again, unless a window's tag says another was shown.
+            if let Some(name) = &out.shown_named {
+                let output = &mut self.outputs[o];
+                let tagged = output
+                    .active_workspace()
+                    .is_some_and(|w| self.restored_shown.contains(&w.id));
+                if !tagged && let Some(at) = output.workspaces.iter().position(|w| w.name.as_ref() == Some(name)) {
+                    output.active = at;
+                    self.normalize_all();
+                }
+            }
             // The shown workspace was an empty unnamed one: shown again
             // where it was, unless a window's tag says another was shown
             // (an empty one is shown now: a named one, the first, or the
@@ -369,6 +415,64 @@ impl Model {
                 if output.workspaces.get(output.active).is_none_or(|w| w.id != ws) {
                     output.previous = Some(ws);
                 }
+            }
+        }
+    }
+
+    /// Named workspaces without windows go back where the previous metator
+    /// had them (no tag says it): the settings made them where they say
+    /// (`ensure_named`: their own output, else the first), which need not
+    /// be there (one made before its output came, one moved to another
+    /// output, one whose output is not connected), or did not make them.
+    /// One with windows is where their tags put it.
+    fn place_named(&mut self, state: &Resume) {
+        for out in &state.outputs {
+            let Some(o) = self.outputs.iter().position(|x| x.key == out.key) else {
+                continue;
+            };
+            for saved in &out.workspaces {
+                let Some(name) = saved.at.name.as_deref() else {
+                    continue;
+                };
+                let Some(entry) = self.named.iter().find(|n| n.name == name).cloned() else {
+                    continue;
+                };
+                let found = self
+                    .outputs
+                    .iter()
+                    .flat_map(|x| x.workspaces.iter())
+                    .chain(self.homeless.iter())
+                    .find(|w| w.name.as_deref() == Some(name))
+                    .map(|w| (w.id, w.windows.is_empty()));
+                let ws = match found {
+                    // Here already, or with windows of its own elsewhere.
+                    Some((id, empty)) => {
+                        let here = self.outputs[o].workspaces.iter().any(|w| w.id == id);
+                        if here || !empty {
+                            continue;
+                        }
+                        let Some(ws) = self.detach_workspace(id) else {
+                            continue;
+                        };
+                        ws
+                    }
+                    None => {
+                        let mut ws = self.new_workspace();
+                        ws.name = Some(entry.name.clone());
+                        if let Some(kind) = entry.layout {
+                            ws.layout = layout::make(kind, &self.params);
+                        }
+                        ws
+                    }
+                };
+                let output = &mut self.outputs[o];
+                let shown = output.workspaces.get(output.active).map(|w| w.id);
+                let last = output.workspaces.len().saturating_sub(1);
+                output.workspaces.insert(saved.index.unwrap_or(last).min(last), ws);
+                output.active = shown
+                    .and_then(|s| output.workspaces.iter().position(|w| w.id == s))
+                    .unwrap_or(0);
+                self.normalize_all();
             }
         }
     }

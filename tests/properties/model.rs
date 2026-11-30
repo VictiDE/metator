@@ -30,7 +30,7 @@ pub fn run(mode: Mode, steps: &[Step]) -> Result<World, String> {
 
 /// One step and the checks after it.
 pub fn play(world: &mut World, step: &Step) -> Result<(), String> {
-    let mut before = placement(world);
+    let before = placement(world);
     let free_before = free_places(&world.model);
     let view_before = matches!(step, Step::Restart).then(|| {
         let targets = world.model.targets();
@@ -56,41 +56,8 @@ pub fn play(world: &mut World, step: &Step) -> Result<(), String> {
     }
     if note.restarted {
         let mut after = placement(world);
-        // A named workspace without an output is made on the first output,
-        // which need not be the one it was made on before.
-        // One whose output is not there is not made (it went to another
-        // output with its windows, and keeps its name there until then).
-        let keys: Vec<&str> = world.model.outputs().iter().map(|o| o.key.as_str()).collect();
-        {
-            let several = keys.len() > 1;
-            let floating: Vec<&str> = world
-                .config
-                .named
-                .iter()
-                .filter(|n| match &n.output {
-                    None => several,
-                    Some(k) => !keys.contains(&k.as_str()),
-                })
-                .map(|n| n.name.as_str())
-                .collect();
-            // One that is not on its own output is made again there.
-            let away = |name: &str, key: &str| {
-                world
-                    .config
-                    .named
-                    .iter()
-                    .any(|n| n.name == name && n.output.as_deref().is_some_and(|k| k != key))
-            };
-            for p in [&mut before, &mut after] {
-                for (key, list) in p.outputs.iter_mut() {
-                    for (name, _) in list.iter_mut() {
-                        if name.as_deref().is_some_and(|n| floating.contains(&n) || away(n, key)) {
-                            *name = None;
-                        }
-                    }
-                }
-            }
-        }
+        // Named workspaces are where they were, wherever the settings make
+        // them (their places are in the windows' tags and the state file).
         // Focusing a window with a modal dialog open focuses the dialog
         // (and its own, down the chain).
         if let Some(f) = before.focus {
@@ -233,7 +200,12 @@ struct Kept {
 }
 
 /// An output's shown windows, and each workspace's windows and layout.
-type OutputView = (BTreeSet<WindowId>, Vec<(BTreeSet<WindowId>, &'static str)>);
+/// (Its shown workspace's windows and name, every workspace's windows and
+/// layout.)
+type OutputView = (
+    (BTreeSet<WindowId>, Option<String>),
+    Vec<(BTreeSet<WindowId>, &'static str)>,
+);
 
 type WindowView = (Option<IRect>, bool, bool, bool, bool, bool, bool);
 
@@ -325,21 +297,10 @@ pub fn view(model: &Model, targets: &Targets, config: &Config) -> View {
                     (w.windows.iter().copied().collect(), stash)
                 })
                 .collect();
-            // A named workspace only where the settings make it again (see
-            // I-R1's names above).
-            let made_here = |name: &String| {
-                config.named.iter().any(|n| {
-                    &n.name == name
-                        && match &n.output {
-                            None => model.outputs().len() == 1,
-                            Some(k) => k == &o.key,
-                        }
-                })
-            };
             let previous = o
                 .previous
                 .and_then(|p| o.workspaces.iter().find(|w| w.id == p))
-                .filter(|w| !w.is_empty() || w.name.as_ref().is_some_and(made_here))
+                .filter(|w| !w.is_empty() || w.name.is_some())
                 .map(|w| w.windows.iter().copied().collect());
             let empty = o
                 .workspaces
@@ -348,7 +309,6 @@ pub fn view(model: &Model, targets: &Targets, config: &Config) -> View {
                 // The shown unnamed one only without named workspaces
                 // (which the settings place).
                 .filter(|(i, w)| w.is_empty() && (w.name.is_some() || (*i == o.active && config.named.is_empty())))
-                .filter(|(_, w)| w.name.as_ref().is_none_or(made_here))
                 .map(|(_, w)| (w.name.clone(), w.layout().name(), w.layout().shape()))
                 // In any order: the settings order named workspaces.
                 .collect::<BTreeSet<_>>()
@@ -398,7 +358,7 @@ pub fn view(model: &Model, targets: &Targets, config: &Config) -> View {
             .map(|o| {
                 let shown = o
                     .active_workspace()
-                    .map(|w| w.windows.iter().copied().collect())
+                    .map(|w| (w.windows.iter().copied().collect(), w.name.clone()))
                     .unwrap_or_default();
                 let layouts = o
                     .workspaces
@@ -490,7 +450,7 @@ fn reachable(world: &World, before: &FreePlaces, errors: &mut Vec<String>) {
 }
 
 proptest! {
-    #![proptest_config(config(48))]
+    #![proptest_config(config(1536))]
 
     /// I-*: every invariant holds after every update of any sequence.
     #[test]
@@ -503,7 +463,7 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(config(48))]
+    #![proptest_config(config(1536))]
 
     /// I-G9 and the rest on outputs too small for their windows: twelve
     /// windows on 320 × 200 and less, with size hints that say nothing,
@@ -553,7 +513,7 @@ fn mode() -> impl Strategy<Value = Mode> {
 }
 
 proptest! {
-    #![proptest_config(config(32))]
+    #![proptest_config(config(1024))]
 
     /// I-M1: tiling → stacking → tiling (and the other way) gives every
     /// window back its place.
@@ -749,7 +709,7 @@ proptest! {
             play(&mut world, &Step::Output(Out::Replug(slot))).map_err(TestCaseError::fail)?;
         } else {
             play(&mut world, &Step::Output(Out::Remove(slot))).map_err(TestCaseError::fail)?;
-            let geom = arb::GeomSpec { x: s.geometry.x, y: s.geometry.y, w: s.geometry.w, h: s.geometry.h, bar: s.bar };
+            let geom = s.spec();
             play(&mut world, &Step::Output(Out::Add { slot, geom, key, identity })).map_err(TestCaseError::fail)?;
         }
         let id = world.slots[slot].as_ref().expect("added").id;
@@ -827,7 +787,7 @@ proptest! {
 }
 
 proptest! {
-    #![proptest_config(config(32))]
+    #![proptest_config(config(1024))]
 
     /// I-M3 for every layout: each workspace keeps its earlier layouts
     /// with what only they know (columns and their widths, tabs, a ratio).
@@ -942,13 +902,7 @@ fn extremes_hold() {
             &mut world,
             &Step::Output(Out::Add {
                 slot: 0,
-                geom: arb::GeomSpec {
-                    x: 0,
-                    y: 0,
-                    w: 0,
-                    h: 0,
-                    bar: 0,
-                },
+                geom: arb::GeomSpec::plain(0, 0, 0, 0, 0),
                 key: 0,
                 identity: None,
             }),
@@ -960,16 +914,7 @@ fn extremes_hold() {
             world.step(&Step::Open(plain()));
         }
         for step in [
-            Step::Output(Out::Resize(
-                0,
-                arb::GeomSpec {
-                    x: 0,
-                    y: 0,
-                    w: 1920,
-                    h: 1080,
-                    bar: 32,
-                },
-            )),
+            Step::Output(Out::Resize(0, arb::GeomSpec::plain(0, 0, 1920, 1080, 32))),
             Step::Command(Command::ToggleMode),
             Step::Command(Command::Layout(metator::layout::Message::ToggleTabbed)),
             Step::Command(Command::ToggleMode),
@@ -1022,7 +967,7 @@ fn numbered(model: &Model) -> Numbered {
 }
 
 proptest! {
-    #![proptest_config(config(96))]
+    #![proptest_config(config(3072))]
 
     /// I-R3 with a shown empty workspace at every position (found in a
     /// soak run): windows on workspaces 1 to n of an output (and one on a second
@@ -1045,14 +990,14 @@ proptest! {
         let mut world = World::new(Config { mode, ..Config::default() });
         let mut steps = vec![Step::Output(Out::Add {
             slot: 0,
-            geom: arb::GeomSpec { x: 0, y: 0, w: 1280, h: 720, bar: 30 },
+            geom: arb::GeomSpec::plain(0, 0, 1280, 720, 30),
             key: 0,
             identity: Some(0),
         })];
         if second {
             steps.push(Step::Output(Out::Add {
                 slot: 1,
-                geom: arb::GeomSpec { x: 1280, y: 0, w: 1024, h: 768, bar: 0 },
+                geom: arb::GeomSpec::plain(1280, 0, 1024, 768, 0),
                 key: 1,
                 identity: Some(1),
             }));
@@ -1106,5 +1051,80 @@ proptest! {
         }
         prop_assert_eq!(&before, &after, "shown workspaces, windows' workspaces, focus");
         prop_assert_eq!(arranged, arranged_after);
+    }
+}
+
+/// What is not on the pixel grid of its output's scale: a shown tiled
+/// window's slot whose edges, from the output's origin, are not whole
+/// pixels (at 1.25 a logical edge is one only every 4 logical pixels).
+fn off_the_pixel_grid(world: &World, targets: &Targets) -> Vec<String> {
+    let mut out = Vec::new();
+    for slot in world.slots.iter().flatten() {
+        let Some(output) = world.model.outputs().iter().find(|o| o.id == slot.id) else {
+            continue;
+        };
+        let whole = |v: i32| {
+            let p = f64::from(v) * slot.scale;
+            (p - p.round()).abs() < 1e-6
+        };
+        for (id, t) in &targets.windows {
+            let Some(r) = t.rect.filter(|_| t.tiled && t.visible) else {
+                continue;
+            };
+            if world
+                .model
+                .window(*id)
+                .and_then(|w| world.model.output_of(w.workspace))
+                .map(|o| o.id)
+                != Some(output.id)
+            {
+                continue;
+            }
+            let (x, y) = (r.x - output.geometry.x, r.y - output.geometry.y);
+            if !(whole(x) && whole(y) && whole(r.w) && whole(r.h)) {
+                out.push(format!("{id:?} at {r:?} on {} at scale {}", slot.key, slot.scale));
+            }
+        }
+    }
+    out
+}
+
+proptest! {
+    #![proptest_config(config(48))]
+
+    /// Pending (docs/invariants.md, "What is not asserted"): tiles on the
+    /// pixel grid of their output's scale. The model does not know the
+    /// scale (limen sends it, `mirror::output`, but no input carries it),
+    /// so at 1.25, 1.5 and 1.75 tile edges fall between pixels. Run with
+    /// `--ignored` to see where.
+    #[test]
+    #[ignore = "pending: the model does not know output scales"]
+    fn pending_tiles_on_the_pixel_grid(mode in mode(), steps in arb::steps(40)) {
+        let mut world = World::new(Config { mode, ..Config::default() });
+        for step in &steps {
+            world.step(step);
+            let targets = world.targets();
+            let off = off_the_pixel_grid(&world, &targets);
+            prop_assert!(off.is_empty(), "after {:?}: {}", step, off.join("\n"));
+        }
+    }
+}
+
+proptest! {
+    #![proptest_config(config(48))]
+
+    /// Pending (docs/invariants.md, "What is not asserted"): I-G8 and
+    /// I-G11 after every update. The cases left are listed there.
+    #[test]
+    #[ignore = "pending: free windows asked more than their area or outside their hints in corner cases"]
+    fn pending_free_windows_are_asked_within_reason(mode in mode(), steps in arb::steps(60)) {
+        let mut world = World::new(Config { mode, ..Config::default() });
+        for step in &steps {
+            world.step(step);
+            let targets = world.targets();
+            let mut out = Vec::new();
+            super::invariants::proposals(&world.model, &targets, &world.config, &mut out);
+            prop_assert!(out.is_empty(), "after {:?}: {}", step, out.join("\n"));
+        }
     }
 }

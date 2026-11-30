@@ -31,6 +31,17 @@ pub fn free_from_slot(slot: Option<IRect>, area: IRect, occupied: &[Point]) -> I
     }
 }
 
+/// Free geometry made from a tile (which does not honour size hints) or
+/// for a window of no size yet: its size within the window's hints as they
+/// are on `area`, unless it is the size the window has (its own choice).
+pub fn within_hints(window: &Window, rect: IRect, area: IRect) -> IRect {
+    if window.size == Some(rect.size()) {
+        return rect;
+    }
+    let size = window.info.clamp_within(rect.size(), Some(area));
+    IRect::new(rect.x, rect.y, size.w, size.h)
+}
+
 /// Gives free geometry to the windows of one workspace that have none.
 /// `order` is the workspace's windows in the order they are considered
 /// (layout order first), `area` the usable area of its output.
@@ -43,7 +54,8 @@ pub fn to_stacking(windows: &mut BTreeMap<WindowId, Window>, order: &[WindowId],
         {
             // Where it is shown: a window smaller than its slot stays
             // where it is, centred in it.
-            window.free = Some(crate::model::shown_in_slot(slot, window.size));
+            let free = crate::model::shown_in_slot(slot, window.size);
+            window.free = Some(within_hints(window, free, area));
         }
     }
     let mut occupied: Vec<Point> = order
@@ -56,7 +68,7 @@ pub fn to_stacking(windows: &mut BTreeMap<WindowId, Window>, order: &[WindowId],
         };
         if window.free.is_none() {
             let shown = window.slot.map(|slot| crate::model::shown_in_slot(slot, window.size));
-            let free = free_from_slot(shown, area, &occupied);
+            let free = within_hints(window, free_from_slot(shown, area, &occupied), area);
             occupied.push(free.origin());
             window.free = Some(free);
         }

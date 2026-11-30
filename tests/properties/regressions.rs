@@ -672,13 +672,7 @@ fn a_restart_gives_the_layout_its_active_window_once_the_focus_is_known() {
     let steps = vec![
         Step::Output(Out::Add {
             slot: 0,
-            geom: GeomSpec {
-                x: 0,
-                y: 0,
-                w: 640,
-                h: 480,
-                bar: 0,
-            },
+            geom: GeomSpec::plain(0, 0, 640, 480, 0),
             key: 0,
             identity: Some(0),
         }),
@@ -693,4 +687,224 @@ fn a_restart_gives_the_layout_its_active_window_once_the_focus_is_known() {
     if let Err(e) = super::model::run(Mode::Tiling, &steps) {
         panic!("{e}");
     }
+}
+
+// Named workspaces across a restart (I-R3) ---------------------------------
+
+/// The steps the harness plays for a reload of named workspaces.
+fn named(list: &[(&str, Option<&str>)]) -> super::arb::Step {
+    super::arb::Step::Config(super::arb::Cfg::Named(
+        list.iter()
+            .map(|(n, o)| NamedWorkspace {
+                name: (*n).into(),
+                output: o.map(String::from),
+                layout: None,
+            })
+            .collect(),
+    ))
+}
+
+fn plain_open() -> super::arb::Step {
+    super::arb::Step::Open(super::arb::OpenSpec {
+        parent: None,
+        modal: false,
+        app: None,
+        title: None,
+        min: Size::default(),
+        max: Size::default(),
+        commit: None,
+        bare: false,
+    })
+}
+
+fn add_output(slot: usize, w: i32, h: i32) -> super::arb::Step {
+    super::arb::Step::Output(super::arb::Out::Add {
+        slot,
+        geom: super::arb::GeomSpec::plain(slot as i32 * 2000, 0, w, h, 0),
+        key: 0,
+        identity: (w > 0).then_some(slot),
+    })
+}
+
+/// Runs the steps with every check after each (the restart's I-R1 and
+/// I-R3 included), and returns the model.
+fn holds(steps: &[super::arb::Step]) -> Model {
+    match super::model::run(Mode::Tiling, steps) {
+        Ok(world) => world.model,
+        Err(e) => panic!("{e}"),
+    }
+}
+
+/// "code" was made on the first output (the settings gave it none), then
+/// the settings put it on HDMI-A-1, which came later; a window opened on
+/// it. A restarted metator made "code" on HDMI-A-1 as the settings say,
+/// and the window's tag (`ws=DP-1:1 name=code`) found no "code" on DP-1:
+/// the window went to a new unnamed workspace, "code" stayed empty on the
+/// other output. The named workspace now comes back where it was, with its
+/// window (`Model::named_elsewhere`). Found at 2000 cases (7 of 12 runs).
+#[test]
+fn a_restart_keeps_a_named_workspace_where_its_windows_are() {
+    use super::arb::Step;
+    let model = holds(&[
+        named(&[("code", None)]),
+        add_output(0, 640, 480),
+        named(&[("mail", None), ("code", Some("HDMI-A-1"))]),
+        add_output(1, 0, 0),
+        plain_open(),
+        Step::Restart,
+    ]);
+    let dp1 = &model.outputs()[0];
+    let code = dp1.workspaces.iter().find(|w| w.name.as_deref() == Some("code"));
+    assert_eq!(code.map(|w| w.windows.clone()), Some(vec![w(1)]));
+}
+
+/// The settings name "web" for an output that is not there: a restarted
+/// metator made it nowhere, and the window on it lost the name. It keeps
+/// it now.
+#[test]
+fn a_restart_keeps_the_name_of_a_workspace_the_settings_place_elsewhere() {
+    use super::arb::Step;
+    let model = holds(&[
+        named(&[("web", None)]),
+        add_output(0, 640, 480),
+        named(&[("web", Some("HDMI-A-1"))]),
+        plain_open(),
+        Step::Restart,
+    ]);
+    assert_eq!(model.named_workspace("web").map(|(_, i)| i), Some(0));
+    assert_eq!(model.outputs()[0].workspaces[0].windows, [w(1)]);
+}
+
+/// Three named workspaces without windows, the second shown (a swipe up,
+/// or a key, switched to it): a restarted metator showed the first, the
+/// one the settings put first, and lost which was shown before. The state
+/// file now says which named workspace without windows was shown
+/// (`OutputResume::shown_named`). Found at 2000 cases, after a gesture.
+#[test]
+fn a_restart_shows_the_named_workspace_without_windows_that_was_shown() {
+    use super::arb::Step;
+    let model = holds(&[
+        named(&[("web", None), ("mail", None), ("code", None)]),
+        add_output(0, 640, 480),
+        Step::Command(Command::SwitchWorkspace(Vertical::Down)),
+        Step::Restart,
+    ]);
+    let o = &model.outputs()[0];
+    assert_eq!(o.active_workspace().and_then(|w| w.name.as_deref()), Some("mail"));
+    let previous = o.previous.and_then(|p| o.workspaces.iter().find(|w| w.id == p));
+    assert_eq!(previous.and_then(|w| w.name.as_deref()), Some("web"));
+}
+
+/// A named workspace without windows moved to the other output: a
+/// restarted metator made it again on the first output, where the
+/// settings put it. The state file now puts it back
+/// (`Model::place_named`).
+#[test]
+fn a_restart_keeps_a_named_workspace_without_windows_where_it_was() {
+    use super::arb::Step;
+    let model = holds(&[
+        named(&[("code", None)]),
+        add_output(0, 640, 480),
+        add_output(1, 800, 600),
+        Step::Command(Command::FocusOutputId(OutputId(0))),
+        Step::Command(Command::FocusWorkspace(1)),
+        Step::Command(Command::MoveWorkspaceToOutput(layout::Horizontal::Right)),
+        Step::Restart,
+    ]);
+    let (output, _) = model.named_workspace("code").expect("made");
+    assert_eq!(model.outputs()[1].id, output);
+}
+
+/// A tabbed column showing its first tab (focus moved up in it), focus
+/// then on another column: a restarted metator showed the column's last
+/// tab, the window that made itself active as it opened, instead. Found by
+/// the exhaustive run of every triple (`exhaustive.rs`, from "tabbed
+/// column": focus up, focus left, restart).
+#[test]
+fn a_restart_shows_the_tab_that_was_shown() {
+    use super::arb::Step;
+    let mut steps = super::exhaustive::starts()
+        .into_iter()
+        .find(|(name, _, _)| *name == "tabbed column")
+        .expect("a start state")
+        .2;
+    steps.extend([
+        Step::Command(Command::Focus(Direction::Up)),
+        Step::Command(Command::Focus(Direction::Left)),
+        Step::Restart,
+    ]);
+    holds(&steps);
+}
+
+// What free windows are asked (I-G11) -----------------------------------------
+
+/// A new window in stacking mode that says it needs at least 361 pixels
+/// of height was proposed the size new windows get (half the area: 360).
+/// A free window is now asked for a size within its hints.
+#[test]
+fn a_new_free_window_is_proposed_its_minimum_size() {
+    let mut model = Model::new(Mode::Stacking, LayoutParams::default());
+    output(&mut model, 1, "DP-1", IRect::new(0, 0, 704, 480));
+    open_with(
+        &mut model,
+        1,
+        WindowInfo {
+            min_size: Size::new(100, 361),
+            ..WindowInfo::default()
+        },
+    );
+    let r = model.targets().windows[&w(1)].rect.expect("a size");
+    assert!(r.h >= 361 && r.w >= 100, "{r:?}");
+}
+
+/// A tiled window narrower than its minimum width (tiles do not honour
+/// hints) kept its tile's size when stacking mode made it free.
+#[test]
+fn a_tile_made_free_is_proposed_within_its_hints() {
+    let mut model = model(Mode::Tiling);
+    open_with(
+        &mut model,
+        1,
+        WindowInfo {
+            min_size: Size::new(309, 100),
+            ..WindowInfo::default()
+        },
+    );
+    open(&mut model, 2);
+    open(&mut model, 3);
+    model.targets();
+    command(&mut model, Command::ToggleMode);
+    let r = model.targets().windows[&w(1)].rect.expect("a size");
+    assert!(r.w >= 309, "{r:?}");
+}
+
+// The scroll a maximized column gives back (I-M5) ---------------------------
+
+/// A maximized window sent to the scratchpad stops being maximized there,
+/// but its strip kept the scroll to give back for it (in the state file
+/// too), and gave it back whenever it was maximized and unmaximized again.
+#[test]
+fn nothing_is_kept_for_a_window_that_is_not_maximized_any_more() {
+    let mut model = model(Mode::Tiling);
+    open_with(
+        &mut model,
+        1,
+        WindowInfo {
+            identifier: Some("w1".into()),
+            ..WindowInfo::default()
+        },
+    );
+    model.targets();
+    command(&mut model, Command::ToggleMaximize);
+    model.targets();
+    command(&mut model, Command::MoveToScratchpad);
+    model.targets();
+    assert!(
+        model
+            .resume_state()
+            .outputs
+            .iter()
+            .flat_map(|o| &o.workspaces)
+            .all(|w| w.before_max.is_empty())
+    );
 }

@@ -952,6 +952,7 @@ impl Model {
         self.note_shown();
         self.arrange();
         self.place_free_windows();
+        self.forget_scrolls_before_max();
 
         let mut targets = Targets {
             focus: self.focus,
@@ -1696,11 +1697,16 @@ impl Model {
         let (ws_id, tiled) = (window.workspace, !self.uses_free(window));
         self.windows.get_mut(&id).expect("checked").maximized = on;
         // The strip goes back to where it was before a tiled window took
-        // the whole width.
-        if tiled && let Some(ws) = self.workspace_mut(ws_id) {
-            if on {
+        // the whole width. A window that stops being maximized while it is
+        // free (floating, or sent to the scratchpad) gives nothing back,
+        // and nothing is kept for it.
+        if let Some(ws) = self.workspace_mut(ws_id) {
+            if on && tiled {
                 ws.scroll_before_max.insert(id, ws.scroll);
-            } else if let Some(scroll) = ws.scroll_before_max.remove(&id) {
+            } else if !on
+                && let Some(scroll) = ws.scroll_before_max.remove(&id)
+                && tiled
+            {
                 ws.scroll = scroll;
             }
         }
@@ -2069,6 +2075,47 @@ impl Model {
         }
     }
 
+    /// The workspace named `name` on an output other than `o` (or without
+    /// one) that nothing was brought back to yet: empty, or holding only
+    /// `id` (a window lands on the shown workspace as it opens, before it
+    /// is put back). As a restarted metator starts, the settings make it
+    /// where they say (`ensure_named`), which need not be where the
+    /// previous one had it.
+    fn named_elsewhere(&self, name: &str, o: usize, id: WindowId) -> Option<WorkspaceId> {
+        self.outputs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != o)
+            .flat_map(|(_, x)| x.workspaces.iter())
+            .chain(self.homeless.iter())
+            .find(|w| w.name.as_deref() == Some(name))
+            .filter(|w| w.windows.iter().all(|&x| x == id))
+            .filter(|w| !self.restored.values().any(|r| *r == w.id))
+            .map(|w| w.id)
+    }
+
+    /// Takes a workspace out of its output (or the homeless ones), the
+    /// output keeping what it shows; the window it may hold goes along.
+    fn detach_workspace(&mut self, id: WorkspaceId) -> Option<Workspace> {
+        let ws = match self.locate(id)? {
+            Place::Output(o, w) => {
+                let output = &mut self.outputs[o];
+                let shown = output.workspaces.get(output.active).map(|x| x.id);
+                let ws = output.workspaces.remove(w);
+                output.active = shown
+                    .and_then(|s| output.workspaces.iter().position(|x| x.id == s))
+                    .unwrap_or_else(|| w.min(output.workspaces.len().saturating_sub(1)));
+                if output.previous == Some(id) {
+                    output.previous = None;
+                }
+                ws
+            }
+            Place::Homeless(h) => self.homeless.remove(h),
+        };
+        self.normalize_all();
+        Some(ws)
+    }
+
     /// A named workspace: its output and index (from 0).
     pub fn named_workspace(&self, name: &str) -> Option<(OutputId, usize)> {
         self.outputs.iter().find_map(|o| {
@@ -2397,7 +2444,8 @@ impl Model {
                 && let Some(area) = area
             {
                 let shown = window.slot.map(|slot| shown_in_slot(slot, window.size));
-                window.free = Some(transition::free_from_slot(shown, area, &occupied));
+                let free = transition::free_from_slot(shown, area, &occupied);
+                window.free = Some(transition::within_hints(window, free, area));
             }
             window.slot = None;
         }
@@ -2629,9 +2677,18 @@ impl Model {
                             .map(|w| w.id)
                     });
                     let active_named = output.workspaces[output.active].name.is_some();
+                    // One the settings made on another output as this
+                    // metator started (theirs, or the first), while the
+                    // previous one had it here: it comes here with its
+                    // windows, as it was (a restart moves no workspace).
+                    let elsewhere = if named.is_none() {
+                        name.and_then(|n| self.named_elsewhere(n, o, id))
+                    } else {
+                        None
+                    };
                     let ws = if let Some(named) = named {
                         named
-                    } else if shows && !taken(active) && !active_named {
+                    } else if elsewhere.is_none() && shows && !taken(active) && !active_named {
                         active
                     } else {
                         // Before the first workspace made again for a
@@ -2639,7 +2696,10 @@ impl Model {
                         // nothing is known of it (it is empty, and the
                         // windows shown there come later), else before the
                         // empty one at the end.
-                        let made = self.new_workspace();
+                        let made = match elsewhere {
+                            Some(ws) => self.detach_workspace(ws).unwrap_or_else(|| self.new_workspace()),
+                            None => self.new_workspace(),
+                        };
                         let ws = made.id;
                         let restored = &self.restored;
                         let output = &mut self.outputs[o];
@@ -2657,6 +2717,25 @@ impl Model {
                         output.active = output.workspaces.iter().position(|w| w.id == active_id).unwrap_or(0);
                         ws
                     };
+                    // The settings name it but made it nowhere (they put it
+                    // on an output that is not there): it keeps its name
+                    // where the previous metator had it.
+                    let unmade = name.filter(|n| {
+                        self.named.iter().any(|e| e.name == *n)
+                            && !self
+                                .outputs
+                                .iter()
+                                .flat_map(|x| x.workspaces.iter())
+                                .chain(self.homeless.iter())
+                                .any(|w| w.name.as_deref() == Some(n))
+                    });
+                    if let Some(n) = unmade
+                        && let Some(w) = self.workspace_mut(ws)
+                        && w.name.is_none()
+                    {
+                        w.name = Some(n.to_owned());
+                        self.normalize_all();
+                    }
                     self.restored.insert((key.clone(), index), ws);
                     ws
                 }
@@ -3016,6 +3095,23 @@ impl Model {
         }
     }
 
+    /// The scroll a strip gives back is kept only for windows that are
+    /// still maximized: one that stopped being maximized some other way
+    /// than `set_maximized` (grabbed, snapped, sent to the scratchpad)
+    /// gives nothing back later.
+    fn forget_scrolls_before_max(&mut self) {
+        let windows = &self.windows;
+        for ws in self
+            .outputs
+            .iter_mut()
+            .flat_map(|o| o.workspaces.iter_mut())
+            .chain(self.homeless.iter_mut())
+        {
+            ws.scroll_before_max
+                .retain(|w, _| windows.get(w).is_some_and(|w| w.maximized));
+        }
+    }
+
     /// Gives a cascade place to free windows that have none yet (new windows
     /// in stacking mode, windows of workspaces that just found an output).
     fn place_free_windows(&mut self) {
@@ -3033,7 +3129,11 @@ impl Model {
                         // The size the window chose, if it has committed one;
                         // a column-sized window would leave no room to
                         // cascade.
-                        let size = window.size.unwrap_or_else(|| place::fallback_size(output.area));
+                        let size = window.size.unwrap_or_else(|| {
+                            window
+                                .info
+                                .clamp_within(place::fallback_size(output.area), Some(output.area))
+                        });
                         let free = place::cascade(output.area, size, &occupied);
                         occupied.push(free.origin());
                         window.free = Some(free);
