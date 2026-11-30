@@ -11,6 +11,7 @@ mod layouts;
 mod named;
 mod opening;
 mod outputs;
+mod sizing;
 mod stacking;
 mod states;
 mod transition;

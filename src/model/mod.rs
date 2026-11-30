@@ -746,7 +746,8 @@ impl Model {
     /// Applies one input.
     pub fn apply(&mut self, input: Input) {
         // What the windows commit and say about themselves is not an
-        // external change (`settling`); everything else is.
+        // external change (`settling`); everything else is, and new size
+        // hints are (below).
         if !matches!(
             input,
             Input::WindowResized { .. }
@@ -783,6 +784,12 @@ impl Model {
                     info.parent = None;
                 }
                 if let Some(window) = self.windows.get_mut(&id) {
+                    // New size hints are the window's request (a column may
+                    // take another width, a column's rows other heights):
+                    // an external change, as its other requests are.
+                    if window.info.hints() != info.hints() {
+                        self.external = true;
+                    }
                     window.info = info;
                 }
             }
@@ -956,14 +963,19 @@ impl Model {
     /// Where a window should be: the whole output when fullscreen, the
     /// usable area when maximized and free, its free geometry or its slot
     /// (with the window centred in it if it keeps a smaller size, see
-    /// [`centred_in_slot`]).
+    /// [`centred_in_slot`]). A tiled window is proposed its slot's size, at
+    /// most its maximum size ([`tiled_size`]).
     fn target_rect(&self, window: &Window, output: Option<&Output>) -> Option<IRect> {
         let free = self.uses_free(window);
         match output {
             Some(output) if window.fullscreen => Some(output.geometry),
             Some(output) if window.maximized && free => Some(output.area),
             _ if free => window.free,
-            _ => window.slot.map(|slot| centred_in_slot(slot, window.size)),
+            _ => window.slot.map(|slot| {
+                let size = tiled_size(slot, window, output.map(|o| o.area));
+                let at = centred_in_slot(slot, window.size.or(Some(size)));
+                IRect::new(at.x, at.y, size.w, size.h)
+            }),
         }
     }
 
@@ -2873,6 +2885,8 @@ impl Model {
         let windows = &mut self.windows;
         for output in &mut self.outputs {
             let area = output.area.to_rect();
+            // Size hints as they count on this output (I-G9).
+            let within = Some(output.area);
             for ws in &mut output.workspaces {
                 let maximized: Vec<WindowId> = ws
                     .windows
@@ -2881,13 +2895,23 @@ impl Model {
                     .filter(|w| windows.get(w).is_some_and(|w| w.maximized))
                     .collect();
                 ws.layout.set_maximized(&maximized);
+                {
+                    let windows = &*windows;
+                    ws.layout.set_limits(&|id| {
+                        windows.get(&id).map_or(layout::Limits::NONE, |w| {
+                            let (min, max) = w.info.hints_within(within);
+                            layout::Limits::from_hints(min, max)
+                        })
+                    });
+                }
                 let arrangement = ws.layout.arrange(area, ws.scroll);
                 ws.scroll = arrangement.scroll;
                 ws.hidden = arrangement.hidden;
                 ws.raised = arrangement.raised;
                 for tile in arrangement.tiles {
                     if let Some(window) = windows.get_mut(&tile.window) {
-                        window.slot = Some(at_least_a_pixel(tile.rect.round()));
+                        let (min, _) = window.info.hints_within(within);
+                        window.slot = Some(at_least_a_pixel(keep_minimum(tile.rect, min)));
                     }
                 }
             }
@@ -3004,6 +3028,22 @@ fn sized(rect: IRect, window: &Window, area: Option<IRect>) -> IRect {
     )
 }
 
+/// A tile rounded to whole pixels, edge by edge (neighbours keep sharing
+/// their edges), but never below a minimum it reached unrounded: a tile of
+/// exactly a window's minimum width at a position halfway between two
+/// pixels (a column scrolled off to the left) would lose a pixel to the
+/// rounding.
+fn keep_minimum(tile: crate::geom::Rect, min: Size) -> IRect {
+    let mut r = tile.round();
+    if min.w > 0 && r.w < min.w && tile.w >= f64::from(min.w) - 1e-6 {
+        r.w = min.w;
+    }
+    if min.h > 0 && r.h < min.h && tile.h >= f64::from(min.h) - 1e-6 {
+        r.h = min.h;
+    }
+    r
+}
+
 /// A slot of at least a pixel each way: a layout on an output too small for
 /// its windows and gaps (twelve windows in a spiral on 320 × 200) collapses
 /// tiles to nothing, and a window proposed 0 there would be told to choose
@@ -3021,6 +3061,19 @@ pub fn shown_in_slot(slot: IRect, size: Option<Size>) -> IRect {
         Some(size) if size.w > 0 && size.h > 0 => IRect::new(at.x, at.y, size.w.min(slot.w), size.h.min(slot.h)),
         _ => at,
     }
+}
+
+/// The size a tiled window is proposed: its slot's, but never more than its
+/// maximum size (as metator takes hints, on its output: I-G9). A slot larger
+/// than that (a list layout's cell, a column a wider window holds open, a
+/// window alone in a tall column) keeps the window in its middle rather
+/// than letterboxing a box the window cannot fill. A slot smaller than the
+/// window's minimum is proposed as it is: the window keeps its minimum and
+/// is clipped (I-G2); nothing more is asked, nothing is fed back.
+pub fn tiled_size(slot: IRect, window: &Window, area: Option<IRect>) -> Size {
+    let (_, max) = window.info.hints_within(area);
+    let cap = |v: i32, max: i32| if max > 0 { v.min(max) } else { v };
+    Size::new(cap(slot.w, max.w), cap(slot.h, max.h))
 }
 
 /// Where a tiled window goes in its slot: a window that keeps a smaller
