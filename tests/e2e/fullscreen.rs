@@ -261,3 +261,76 @@ fn fullscreen_then_a_swipe_scrolls_past_it_and_back() {
     let blue = shown_at_centre(&mut s, "swiped-back", SCREEN);
     assert!(near(blue, BLUE), "{blue:?}");
 }
+
+/// The soak's finding (`victi-soak loop fullscreen 60 --seed 967`): a free
+/// window (floating in tiling mode, any window in stacking mode) made
+/// fullscreen, then a new window opens and takes focus. The new window is
+/// what the screen shows at its middle (before, the fullscreen window was
+/// stacked over it), the bar is back, and the fullscreen window still is.
+#[test]
+fn a_new_window_over_a_free_fullscreen_window_is_seen() {
+    let Some((bin, scenes)) = setup() else {
+        return;
+    };
+    for (name, config, floating) in [
+        ("fullscreen-floating-new", "", true),
+        ("fullscreen-stacking-new", "mode = \"stacking\"\n", false),
+    ] {
+        let mut s = Session::start_with(
+            &bin,
+            Setup {
+                name,
+                limen_args: &[],
+                outputs: None,
+                config,
+                scenes: Some(&scenes),
+                files: &[],
+                env: &[],
+            },
+        );
+        s.stub(
+            "bar",
+            &[
+                "--layer",
+                "bar=202020",
+                "--layer-anchor",
+                "top,left,right",
+                "--layer-size",
+                "0x32",
+                "--layer-exclusive",
+                "32",
+            ],
+        );
+        s.wait_for("the bar", |st| st["output"]["usable_area"][1] == 32);
+        s.open_window("a", &hex(RED));
+        s.open_window("b", &hex(BLUE));
+        let mut ipc = s.ipc();
+        if floating {
+            ipc.request("action toggle-floating");
+            s.settle();
+        }
+        ipc.request("action toggle-fullscreen");
+        s.wait_for("b over the output", |st| covers(st, "b", &["a"]));
+        s.open_window("c", &hex(GREEN));
+        let st = s.wait_for("c focused, the bar back", |st| {
+            focused(st, "c") && window(st, "c").is_some_and(|w| w["visible"] == true) && !bar_hidden(st)
+        });
+        assert!(fullscreen_in_state(&mut ipc, "b"), "{name}: b still fullscreen");
+        assert!(stack(&st, "c") > stack(&st, "b"), "{name}: c above b");
+        let green = shown_at_centre(&mut s, "new", rect(&st, "c"));
+        assert!(
+            near(green, GREEN),
+            "{name}: the new window is what the screen shows: {green:?}"
+        );
+        // Back to b: it covers the output again.
+        let state = ipc.request("state");
+        let id = state["state"]["windows"]
+            .as_array()
+            .and_then(|ws| ws.iter().find(|w| w["app_id"] == "b"))
+            .and_then(|w| w["id"].as_str())
+            .expect("b's id")
+            .to_owned();
+        ipc.request(&format!("action focus-window {id}"));
+        s.wait_for("b over the output again", |st| covers(st, "b", &["a", "c"]));
+    }
+}
