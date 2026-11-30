@@ -67,13 +67,6 @@ impl Shape {
             Shape::Stubborn => current,
         }
     }
-
-    /// Answers each proposal with a size that depends on that proposal
-    /// alone, and the same size again when told it (rounding twice is
-    /// rounding once).
-    fn idempotent(self) -> bool {
-        !matches!(self, Shape::Stubborn | Shape::CellsThenLimits(..))
-    }
 }
 
 fn shape() -> impl Strategy<Value = Shape> {
@@ -267,15 +260,18 @@ impl Run {
             if external {
                 client.unruly = client.taint;
             }
-            // A client that only ever answers proposals with what they
-            // alone decide, in order, settles at once: what metator
-            // proposes after an external change is never a late answer fed
-            // back. One more proposal takes its rounding (or its limits),
-            // and one more again when that was cut to the usable area.
-            if !client.unruly && client.shape.idempotent() && count > 2 {
+            // A client that answers every proposal in order with exactly
+            // the size proposed (a soak run's slow stubs) is proposed
+            // nothing after an external change but, once, a size it took cut
+            // to its usable area (a drag may propose more): no late answer is
+            // fed back. One that rounds or clamps may get its rounding
+            // taken, and the bound above holds for it (several proposals
+            // of one size in flight, answered by a size that coincides
+            // with a later one, cannot be told apart from sizes alone).
+            if !client.unruly && matches!(client.shape, Shape::Exact) && count > 1 {
                 errors.push(format!(
-                    "I-D3: window {} ({:?}, answering in order) got {count} proposals since the last external change",
-                    id.0, client.shape
+                    "I-D3: window {} (answering in order with the sizes proposed) got {count} proposals since the last external change",
+                    id.0
                 ));
             }
         }
@@ -493,7 +489,8 @@ proptest! {
 
     /// I-D3: whatever the clients commit, and however late, a window gets
     /// at most `settle::LIMIT` proposals after the last external change,
-    /// clients that answer in order settle with at most two, and the
+    /// clients that answer in order with the sizes proposed get at most
+    /// one (a size cut to the usable area), and the
     /// shell's counter (`Model::settling`) says so; every other invariant
     /// holds meanwhile.
     #[test]
