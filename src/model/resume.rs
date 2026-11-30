@@ -18,6 +18,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::layout::{self, Kind, Placed};
+use crate::rules;
 
 use super::{Mode, Model, WindowId, WorkspaceId};
 
@@ -240,7 +241,17 @@ impl Model {
                 .map(|o| o.id)
         {
             // Nothing had focus (limen told of no focused window): none
-            // has it now either.
+            // has it now either. Windows a rule keeps from taking focus
+            // when they open, which the restore focused as it went, are kept
+            // from it again: nothing had focus with them shown, which is
+            // not focus lost (`Model::focus_lost`).
+            let rules = &self.rules;
+            let kept = self
+                .windows
+                .values()
+                .filter(|w| rules::resolve(rules, &w.info).focus == Some(false))
+                .map(|w| w.id);
+            self.kept_from_focus.extend(kept);
             self.focus = None;
             self.focused_output = Some(o);
         }
