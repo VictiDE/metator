@@ -116,15 +116,82 @@ pub struct DragSpec {
     pub end: DragEnd,
 }
 
+/// An output's geometry as limen gives it: a mode in pixels, a scale and a
+/// transform make its logical size (`limen::output::logical_size_of`: the
+/// mode divided by the scale, rounded, turned by the transform), which is
+/// all the model sees; the scale and the transform matter to the clients
+/// (`Scaled`) and to the pixel checks.
 #[derive(Debug, Clone, Copy)]
 pub struct GeomSpec {
     pub x: i32,
     pub y: i32,
+    /// The logical size.
     pub w: i32,
     pub h: i32,
     /// A bar's exclusive zone at the top (positive) or the bottom.
     pub bar: i32,
+    /// The mode in pixels (before the transform).
+    pub mode: (i32, i32),
+    pub scale: f64,
+    /// `wl_output.transform`: 0 normal, 1 90°, 2 180°, 3 270°, 4..7 the
+    /// same flipped.
+    pub transform: u8,
+    /// Placed at the right edge of this slot's output, when it is there
+    /// (limen places outputs without a position side by side).
+    pub beside: Option<usize>,
 }
+
+impl GeomSpec {
+    /// A logical geometry at scale 1.
+    pub fn plain(x: i32, y: i32, w: i32, h: i32, bar: i32) -> GeomSpec {
+        GeomSpec {
+            x,
+            y,
+            w,
+            h,
+            bar,
+            mode: (w, h),
+            scale: 1.0,
+            transform: 0,
+            beside: None,
+        }
+    }
+
+    /// A mode at a scale and transform, at `(x, y)`.
+    pub fn moded(x: i32, y: i32, mode: (i32, i32), scale: f64, transform: u8, bar: i32) -> GeomSpec {
+        let (w, h) = logical_size(mode, scale, transform);
+        GeomSpec {
+            x,
+            y,
+            w,
+            h,
+            bar,
+            mode,
+            scale,
+            transform,
+            beside: None,
+        }
+    }
+
+    /// The same mode at another scale or transform (the origin stays).
+    pub fn rescaled(self, scale: f64, transform: u8) -> GeomSpec {
+        GeomSpec {
+            beside: None,
+            ..GeomSpec::moded(self.x, self.y, self.mode, scale, transform, self.bar)
+        }
+    }
+}
+
+/// limen's logical size of a mode (`limen::output::logical_size_of`).
+pub fn logical_size(mode: (i32, i32), scale: f64, transform: u8) -> (i32, i32) {
+    let w = (f64::from(mode.0) / scale).round() as i32;
+    let h = (f64::from(mode.1) / scale).round() as i32;
+    if transform % 2 == 1 { (h, w) } else { (w, h) }
+}
+
+/// The scales limen offers (`limen.toml` `[[output]] scale`), the
+/// fractional ones included.
+pub const SCALES: [f64; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
 
 #[derive(Debug, Clone, Copy)]
 pub enum Out {
@@ -142,6 +209,80 @@ pub enum Out {
     Bar(usize, i32),
     Rekey(usize, usize),
     Identity(usize, Option<usize>),
+    /// The same mode at another scale and transform (`wlr-randr --scale`,
+    /// a rotated tablet): the logical size changes, the origin stays.
+    Rescale(usize, f64, u8),
+    /// Another mode at the same scale and transform.
+    Remode(usize, (i32, i32)),
+    /// The primary output is this one (or none is).
+    Primary(Option<usize>),
+}
+
+/// How a client answers a proposed size on an output of a fractional or
+/// mixed scale (what the soak runs found was all there).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Scaled {
+    /// Draws `floor(w × scale)` pixels and says `floor(pixels / scale)`
+    /// logical: a pixel less than proposed, unless the size lands on the
+    /// pixel grid.
+    Floor,
+    /// The same rounding up: a pixel more.
+    Ceil,
+    /// An X11 window through xwayland-satellite on outputs of mixed scales:
+    /// satellite gives X clients the smallest scale, and the window comes
+    /// back larger by its output's scale over that (found in a soak run).
+    X11,
+}
+
+impl Scaled {
+    /// What it commits when proposed `p` on an output at `scale`, the
+    /// smallest scale of all outputs being `least`.
+    pub fn answer(self, p: Size, scale: f64, least: f64) -> Size {
+        let one = |v: i32| -> i32 {
+            let v = f64::from(v);
+            match self {
+                Scaled::Floor => ((v * scale).floor() / scale).floor() as i32,
+                Scaled::Ceil => ((v * scale).ceil() / scale).ceil() as i32,
+                Scaled::X11 => (v * scale / least).round().min(f64::from(i32::MAX / 4)) as i32,
+            }
+        };
+        Size::new(one(p.w), one(p.h))
+    }
+}
+
+/// A touchpad swipe's events as limen sends them to metator's gesture
+/// bindings (`limen_gesture_binding_v1`), each on its own, so they fall
+/// between any other steps.
+#[derive(Debug, Clone, Copy)]
+pub enum Swipe {
+    /// Three fingers (the strip, workspaces) or four (the overview).
+    Begin(u32),
+    /// The fingers' total motion since the begin.
+    Update(f64, f64),
+    End {
+        cancelled: bool,
+        vx: f64,
+        vy: f64,
+    },
+}
+
+/// How a whole gesture ends.
+#[derive(Debug, Clone, Copy)]
+pub enum SwipeEnd {
+    Release(f64, f64),
+    Cancel,
+    /// It never ends (the fingers are still down when the sequence ends,
+    /// or another gesture begins over it).
+    Never,
+}
+
+/// A whole gesture: a begin, the fingers' path (an update after each),
+/// the end.
+#[derive(Debug, Clone)]
+pub struct GestureSpec {
+    pub fingers: u32,
+    pub path: Vec<(f64, f64)>,
+    pub end: SwipeEnd,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -180,6 +321,13 @@ pub enum Step {
     Config(Cfg),
     /// metator starts again and learns what limen tells it.
     Restart,
+    /// The n-th live window's client answers what it was proposed last the
+    /// way clients do on its output's scale.
+    Answer(usize, Scaled),
+    /// One event of a touchpad gesture.
+    Swipe(Swipe),
+    /// A whole gesture.
+    Gesture(GestureSpec),
 }
 
 pub fn direction() -> impl Strategy<Value = Direction> {
@@ -438,15 +586,60 @@ fn length() -> impl Strategy<Value = i32> {
     ]
 }
 
-pub fn geom() -> impl Strategy<Value = GeomSpec> {
+fn bar() -> impl Strategy<Value = i32> {
+    prop_oneof![3 => Just(0), 2 => 1..48i32, 1 => -48..-1i32]
+}
+
+/// Origins: on the pixel grid of every scale, and off it (1229 is the
+/// right edge of 1536 pixels at 1.25: 1228.8 rounded).
+fn origin() -> impl Strategy<Value = (i32, i32)> {
     (
-        prop::sample::select(vec![0, 1920, 2560, 3840, -1920, 7000]),
-        prop::sample::select(vec![0, 0, 200, -1080]),
-        length(),
-        length(),
-        prop_oneof![3 => Just(0), 2 => 1..48i32, 1 => -48..-1i32],
+        prop::sample::select(vec![0, 1920, 2560, 3840, -1920, 7000, 1229, 1097, -1229, 2195]),
+        prop::sample::select(vec![0, 0, 200, -1080, 309, -617]),
     )
-        .prop_map(|(x, y, w, h, bar)| GeomSpec { x, y, w, h, bar })
+}
+
+/// Modes in pixels, from a tiny panel to 8K, portrait ones and odd ones.
+pub fn pixel_mode() -> impl Strategy<Value = (i32, i32)> {
+    prop::sample::select(vec![
+        (320, 200),
+        (640, 480),
+        (1024, 768),
+        (1280, 720),
+        (1366, 768),
+        (1600, 900),
+        (1920, 1080),
+        (1920, 1200),
+        (2560, 1440),
+        (2880, 1800),
+        (3840, 2160),
+        (7680, 4320),
+        (1080, 1920),
+        (1023, 767),
+    ])
+}
+
+pub fn scale() -> impl Strategy<Value = f64> {
+    prop_oneof![2 => Just(1.0), 3 => prop::sample::select(SCALES.to_vec())]
+}
+
+pub fn transform() -> impl Strategy<Value = u8> {
+    prop_oneof![4 => Just(0u8), 1 => 0..8u8]
+}
+
+pub fn geom() -> impl Strategy<Value = GeomSpec> {
+    prop_oneof![
+        // A logical size as it is, from nothing to more than any monitor.
+        1 => (origin(), length(), length(), bar())
+            .prop_map(|((x, y), w, h, bar)| GeomSpec::plain(x, y, w, h, bar)),
+        // A monitor: a mode at a scale, maybe turned, maybe beside another.
+        2 => (origin(), pixel_mode(), scale(), transform(), bar(), option::weighted(0.3, 0..SLOTS)).prop_map(
+            |((x, y), mode, scale, transform, bar, beside)| GeomSpec {
+                beside,
+                ..GeomSpec::moded(x, y, mode, scale, transform, bar)
+            }
+        ),
+    ]
 }
 
 fn output() -> impl Strategy<Value = Out> {
@@ -465,7 +658,62 @@ fn output() -> impl Strategy<Value = Out> {
         2 => (0..SLOTS, -48..48i32).prop_map(|(s, b)| Out::Bar(s, b)),
         1 => (0..SLOTS, 0..KEYS.len()).prop_map(|(s, k)| Out::Rekey(s, k)),
         1 => (0..SLOTS, option::of(0..IDENTITIES.len())).prop_map(|(s, i)| Out::Identity(s, i)),
+        2 => (0..SLOTS, scale(), transform()).prop_map(|(s, k, t)| Out::Rescale(s, k, t)),
+        1 => (0..SLOTS, pixel_mode()).prop_map(|(s, m)| Out::Remode(s, m)),
+        1 => option::weighted(0.8, 0..SLOTS).prop_map(Out::Primary),
     ]
+}
+
+fn scaled() -> impl Strategy<Value = Scaled> {
+    prop_oneof![Just(Scaled::Floor), Just(Scaled::Ceil), Just(Scaled::X11)]
+}
+
+/// Fingers' motion: short (no axis yet), long, huge, either way.
+fn motion() -> impl Strategy<Value = f64> {
+    prop_oneof![
+        2 => -20.0..20.0f64,
+        3 => -600.0..600.0f64,
+        1 => prop::sample::select(vec![-30000.0, 30000.0, 80.0, -80.0, 16.0]),
+    ]
+}
+
+fn velocity() -> impl Strategy<Value = f64> {
+    prop_oneof![
+        2 => Just(0.0),
+        3 => -3000.0..3000.0f64,
+        1 => prop::sample::select(vec![-1e6, 1e6, f64::NAN, f64::INFINITY]),
+    ]
+}
+
+fn fingers() -> impl Strategy<Value = u32> {
+    prop_oneof![6 => Just(3u32), 3 => Just(4u32)]
+}
+
+pub fn swipe() -> impl Strategy<Value = Swipe> {
+    prop_oneof![
+        2 => fingers().prop_map(Swipe::Begin),
+        3 => (motion(), motion()).prop_map(|(dx, dy)| Swipe::Update(dx, dy)),
+        2 => (prop::bool::weighted(0.2), velocity(), velocity())
+            .prop_map(|(cancelled, vx, vy)| Swipe::End { cancelled, vx, vy }),
+    ]
+}
+
+pub fn gesture() -> impl Strategy<Value = GestureSpec> {
+    (
+        fingers(),
+        prop_oneof![
+            // Mostly along one axis, as fingers go.
+            2 => vec(motion(), 1..5).prop_map(|v| v.into_iter().map(|d| (d, d / 8.0)).collect::<Vec<_>>()),
+            2 => vec(motion(), 1..5).prop_map(|v| v.into_iter().map(|d| (d / 8.0, d)).collect::<Vec<_>>()),
+            1 => vec((motion(), motion()), 0..5),
+        ],
+        prop_oneof![
+            5 => (velocity(), velocity()).prop_map(|(vx, vy)| SwipeEnd::Release(vx, vy)),
+            1 => Just(SwipeEnd::Cancel),
+            1 => Just(SwipeEnd::Never),
+        ],
+    )
+        .prop_map(|(fingers, path, end)| GestureSpec { fingers, path, end })
 }
 
 fn attention() -> impl Strategy<Value = Att> {
@@ -584,7 +832,7 @@ pub fn rule() -> impl Strategy<Value = Rule> {
 fn named() -> impl Strategy<Value = Vec<NamedWorkspace>> {
     vec(
         (
-            prop::sample::select(vec!["web", "mail", "code"]),
+            prop::sample::select(vec!["web", "mail", "code", "Web"]),
             option::of(prop::sample::select(KEYS.to_vec())),
             option::of(kind()),
         ),
@@ -632,31 +880,55 @@ pub fn step() -> impl Strategy<Value = Step> {
         5 => pointer().prop_map(Step::Pointer),
         6 => drag().prop_map(Step::Drag),
         6 => output().prop_map(Step::Output),
-        2 => (index, attention()).prop_map(|(i, a)| Step::Attention(i, a)),
+        2 => (index.clone(), attention()).prop_map(|(i, a)| Step::Attention(i, a)),
         3 => config().prop_map(Step::Config),
         1 => Just(Step::Restart),
+        2 => (index, scaled()).prop_map(|(i, s)| Step::Answer(i, s)),
+        3 => swipe().prop_map(Step::Swipe),
+        2 => gesture().prop_map(Step::Gesture),
     ]
 }
 
-/// A sequence that starts with an output (most real sessions do).
+/// A sequence that starts with an output (most real sessions do), often
+/// two side by side at different scales.
 pub fn steps(max: usize) -> impl Strategy<Value = Vec<Step>> {
-    (geom(), vec(step(), 1..max)).prop_map(|(g, mut rest)| {
-        let g = GeomSpec {
-            w: g.w.max(640),
-            h: g.h.max(480),
-            ..g
-        };
-        rest.insert(
-            0,
-            Step::Output(Out::Add {
+    (
+        geom(),
+        option::weighted(0.3, (pixel_mode(), scale(), transform())),
+        vec(step(), 1..max),
+    )
+        .prop_map(|(g, second, mut rest)| {
+            let g = if g.w < 640 || g.h < 480 {
+                GeomSpec::plain(g.x, g.y, g.w.max(640), g.h.max(480), g.bar)
+            } else {
+                GeomSpec { beside: None, ..g }
+            };
+            let mut first = vec![Step::Output(Out::Add {
                 slot: 0,
                 geom: g,
                 key: 0,
                 identity: Some(0),
-            }),
-        );
-        rest
-    })
+            })];
+            if let Some((mode, scale, transform)) = second {
+                // Mixed scales side by side (where a soak run's windows grew without end).
+                let scale = if scale == g.scale {
+                    SCALES[(SCALES.iter().position(|s| *s == scale).unwrap_or(0) + 1) % SCALES.len()]
+                } else {
+                    scale
+                };
+                first.push(Step::Output(Out::Add {
+                    slot: 1,
+                    geom: GeomSpec {
+                        beside: Some(0),
+                        ..GeomSpec::moded(0, 0, mode, scale, transform, 0)
+                    },
+                    key: 1,
+                    identity: Some(1),
+                }));
+            }
+            first.append(&mut rest);
+            first
+        })
 }
 
 /// A small output (320 × 200 down to a few pixels) crowded with twelve
@@ -696,14 +968,14 @@ pub fn crowded(max: usize) -> impl Strategy<Value = Vec<Step>> {
         1 => direction().prop_map(|d| Step::Command(Command::Snap(d))),
         1 => Just(Step::Command(Command::ToggleMaximize)),
         1 => (0..SLOTS, small.clone()).prop_map(|(slot, (w, h))| {
-            Step::Output(Out::Resize(slot, GeomSpec { x: 0, y: 0, w, h, bar: 0 }))
+            Step::Output(Out::Resize(slot, GeomSpec::plain(0, 0, w, h, 0)))
         }),
         1 => Just(Step::Restart),
     ];
     (small, -8..24i32, vec(window, 12..=12), vec(later, 0..max)).prop_map(|((w, h), bar, windows, rest)| {
         let mut steps = vec![Step::Output(Out::Add {
             slot: 0,
-            geom: GeomSpec { x: 0, y: 0, w, h, bar },
+            geom: GeomSpec::plain(0, 0, w, h, bar),
             key: 0,
             identity: Some(0),
         })];

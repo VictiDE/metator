@@ -150,6 +150,8 @@ pub fn check(model: &Model, targets: &Targets, config: &Config) -> Vec<String> {
     geometry(model, targets, config, &mut out);
     stacking(model, targets, &mut out);
     hit_test(model, targets, &mut out);
+    workspaces(model, config, &mut out);
+    strips(model, targets, &mut out);
     // I-D3: a window gets a bounded number of proposals after the last
     // external change, whatever it commits (`settle.rs` has the clients).
     for window in model.windows() {
@@ -641,5 +643,170 @@ fn stacking(model: &Model, targets: &Targets, out: &mut Vec<String>) {
                 out.push(format!("I-S4: floating {:?} is below tiled {:?}", a.id, b.id));
             }
         }
+    }
+}
+
+/// I-W5, I-L9, I-M5: workspace names, column widths and
+/// the scroll kept for maximized columns.
+fn workspaces(model: &Model, config: &Config, out: &mut Vec<String>) {
+    let all = || {
+        model
+            .outputs()
+            .iter()
+            .flat_map(|o| o.workspaces.iter().map(move |w| (Some(o), w)))
+            .chain(model.homeless().iter().map(|w| (None, w)))
+    };
+    // I-W5: a name is on one workspace and is one the settings give
+    // (names are compared as written: victi-config takes "Web" and "web"
+    // for two names, where niri takes them for one).
+    let mut names: BTreeMap<String, WorkspaceId> = BTreeMap::new();
+    for (_, ws) in all() {
+        let Some(name) = &ws.name else { continue };
+        if let Some(other) = names.insert(name.clone(), ws.id) {
+            out.push(format!("I-W5: {:?} and {other:?} are both named {name:?}", ws.id));
+        }
+        if !config.named.iter().any(|n| &n.name == name) {
+            out.push(format!(
+                "I-W5: {:?} is named {name:?}, which the settings do not name",
+                ws.id
+            ));
+        }
+    }
+    for (_, ws) in all() {
+        // I-L9: every column is as wide as columns may be.
+        let layout = ws.layout();
+        if layout.name() == "columns" {
+            for w in layout.windows() {
+                if let Some(f) = layout.column_width(w)
+                    && !(metator::layout::columns::MIN_WIDTH - 1e-9..=metator::layout::columns::MAX_WIDTH + 1e-9)
+                        .contains(&f)
+                {
+                    out.push(format!("I-L9: {w:?}'s column on {:?} is {f} of the width", ws.id));
+                }
+            }
+        }
+    }
+    // I-M5: a strip keeps the scroll to give back only for its maximized
+    // windows (a maximized one may float meanwhile, and gives it back when
+    // it is tiled again; what the state file says of it is what it
+    // keeps).
+    let ident: BTreeMap<String, WindowId> = model
+        .windows()
+        .filter_map(|w| Some((w.info.identifier.clone()?, w.id)))
+        .collect();
+    for o in model.resume_state().outputs {
+        for ws in o.workspaces {
+            for (name, _) in ws.before_max {
+                let Some(window) = ident.get(&name).and_then(|w| model.window(*w)) else {
+                    continue;
+                };
+                if !window.maximized {
+                    out.push(format!(
+                        "I-M5: a scroll is kept for {:?}, which is not maximized (floating {}, minimized {}, scratchpad {})",
+                        window.id, window.floating, window.minimized, window.scratch
+                    ));
+                }
+            }
+        }
+    }
+}
+
+/// I-G8 and I-G11: what free windows are proposed (pending: not among the
+/// checks after every update yet, `model::pending_free_windows_are_asked_within_reason`).
+pub fn proposals(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<String>) {
+    for (id, t) in &targets.windows {
+        let window = model.window(*id).expect("checked");
+        let Some(r) = t.rect else { continue };
+        let free = model.mode() == Mode::Stacking || window.floating;
+        let grabbed = model.grab().is_some_and(|g| g.window == *id);
+        let handled = config.handled.contains(id);
+        if !free || t.tiled || t.maximized || t.fullscreen || window.snapped.is_some() || grabbed || handled {
+            continue;
+        }
+        let Some(area) = model.output_of(window.workspace).map(|o| o.area) else {
+            continue;
+        };
+        // Outputs smaller than the least size a window is given.
+        if area.w < MIN_SIZE.w || area.h < MIN_SIZE.h || (r.w == 0 && r.h == 0) {
+            continue;
+        }
+        // A size it is asked to take: not the one it has, which it chose
+        // (and keeps after a drag that did not resize it, or across a move
+        // to a smaller output).
+        let asked = window.size != Some(r.size());
+        // Its own size cut to the usable area (I-G8) is its choice too.
+        let cut = window
+            .size
+            .map(|s| metator::geom::Size::new(s.w.min(area.w), s.h.min(area.h)));
+        let made_up = asked && cut != Some(r.size());
+        // I-G8: never more than its output's usable area.
+        if asked && (r.w > area.w || r.h > area.h) {
+            out.push(format!(
+                "I-G8: free {id:?} is proposed {r:?}, its output's usable area is {area:?}"
+            ));
+        }
+        // I-G11: within its hints as metator takes them.
+        let (min, max) = window.info.hints_within(Some(area));
+        let within = |v: i32, lo: i32, hi: i32| v >= lo && (hi <= 0 || v <= hi);
+        // For a client that keeps to its own hints (one that commits a
+        // size outside them, or of nothing, is taken at its word: I-G9).
+        let sane = window
+            .size
+            .is_none_or(|s| s.w > 1 && s.h > 1 && within(s.w, min.w, max.w) && within(s.h, min.h, max.h));
+        if sane && made_up && (!within(r.w, min.w, max.w) || !within(r.h, min.h, max.h)) {
+            out.push(format!(
+                "I-G11: free {id:?} is proposed {:?}, its hints are {min:?}..{max:?}, it has {:?}",
+                r.size(),
+                window.size
+            ));
+        }
+    }
+}
+
+/// I-G10 and I-E4: the strip of columns, and what a swipe moves.
+fn strips(model: &Model, targets: &Targets, out: &mut Vec<String>) {
+    let params = model.params();
+    // I-E4: the strip a swipe moves is the focused output's shown one.
+    if let Some(view) = model.strip_view() {
+        let shown = model
+            .focused_output()
+            .and_then(|f| model.outputs().iter().find(|o| o.id == f))
+            .and_then(|o| o.active_workspace())
+            .map(|w| w.id);
+        if shown != Some(view.workspace) {
+            out.push(format!(
+                "I-E4: a swipe would move {view:?}, the focused output shows {shown:?}"
+            ));
+        }
+        if !(view.scroll.is_finite() && view.min.is_finite() && view.max.is_finite() && view.min <= view.max) {
+            out.push(format!("I-E4: the strip's view is {view:?}"));
+        }
+    }
+    // I-G10: centred always: a focused tiled window whose column fits is
+    // in the middle of the usable area, at the strip's ends too.
+    if params.centre != metator::layout::Centre::Always || model.mode() != Mode::Tiling {
+        return;
+    }
+    let Some(f) = model.focus() else { return };
+    let Some(window) = model.window(f) else { return };
+    let Some(output) = model.output_of(window.workspace) else {
+        return;
+    };
+    let Some(ws) = output.active_workspace().filter(|w| w.id == window.workspace) else {
+        return;
+    };
+    let t = &targets.windows[&f];
+    if ws.layout().name() != "columns" || !t.tiled || !t.visible || window.maximized {
+        return;
+    }
+    let (Some(slot), area) = (window.slot, output.area) else {
+        return;
+    };
+    if area.w < 64 || slot.w + 2 * params.outer_gap as i32 > area.w {
+        return;
+    }
+    let centre = |x: i32, w: i32| 2 * x + w;
+    if (centre(slot.x, slot.w) - centre(area.x, area.w)).abs() > 2 {
+        out.push(format!("I-G10: focused {f:?} at {slot:?} is not centred in {area:?}"));
     }
 }

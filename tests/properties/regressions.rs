@@ -672,13 +672,7 @@ fn a_restart_gives_the_layout_its_active_window_once_the_focus_is_known() {
     let steps = vec![
         Step::Output(Out::Add {
             slot: 0,
-            geom: GeomSpec {
-                x: 0,
-                y: 0,
-                w: 640,
-                h: 480,
-                bar: 0,
-            },
+            geom: GeomSpec::plain(0, 0, 640, 480, 0),
             key: 0,
             identity: Some(0),
         }),
@@ -694,3 +688,4 @@ fn a_restart_gives_the_layout_its_active_window_once_the_focus_is_known() {
         panic!("{e}");
     }
 }
+

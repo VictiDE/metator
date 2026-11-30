@@ -111,7 +111,7 @@ fn reload(config: &MetatorConfig) -> Vec<Step> {
 }
 
 proptest! {
-    #![proptest_config(test_config(32))]
+    #![proptest_config(test_config(1024))]
 
     /// I-K1: reloads (names that come and go, a cycle that changes, snap
     /// settings) at any point keep every invariant.

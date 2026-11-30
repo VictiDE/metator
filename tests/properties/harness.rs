@@ -14,9 +14,11 @@ use metator::rules::Rule;
 use metator::stack::snap::SnapSettings;
 use metator::wire::{read_tag, write_tag};
 
+use metator::bindings::gesture::{Gesture, Outcome, SWIPE_FINGERS};
+
 use super::arb::{
-    self, APPS, At, Att, Cancel, Cfg, DragEnd, DragSpec, GeomSpec, IDENTITIES, InfoSpec, KEYS, Out, Ptr, Req, Step,
-    TITLES,
+    self, APPS, At, Att, Cancel, Cfg, DragEnd, DragSpec, GeomSpec, IDENTITIES, InfoSpec, KEYS, Out, Ptr, Req, Scaled,
+    Step, Swipe, SwipeEnd, TITLES,
 };
 use super::invariants::Protocol;
 
@@ -26,13 +28,41 @@ pub struct Slot {
     pub id: OutputId,
     pub key: String,
     pub identity: Option<String>,
+    /// The logical geometry: the mode at the scale, turned.
     pub geometry: IRect,
     pub bar: i32,
+    /// The mode in pixels (before the transform), the scale, the transform.
+    pub mode: (i32, i32),
+    pub scale: f64,
+    pub transform: u8,
 }
 
 impl Slot {
     pub fn area(&self) -> IRect {
         usable(self.geometry, self.bar)
+    }
+
+    /// Its geometry as a spec (to plug it in again).
+    pub fn spec(&self) -> GeomSpec {
+        GeomSpec {
+            x: self.geometry.x,
+            y: self.geometry.y,
+            w: self.geometry.w,
+            h: self.geometry.h,
+            bar: self.bar,
+            mode: self.mode,
+            scale: self.scale,
+            transform: self.transform,
+            beside: None,
+        }
+    }
+
+    fn set(&mut self, geom: GeomSpec) {
+        self.geometry = IRect::new(geom.x, geom.y, geom.w, geom.h);
+        self.bar = geom.bar;
+        self.mode = geom.mode;
+        self.scale = geom.scale;
+        self.transform = geom.transform;
     }
 }
 
@@ -65,6 +95,9 @@ pub struct Config {
     pub quiet: bool,
     /// The last step moved the pointer during a grab.
     pub moved: bool,
+    /// Windows the pointer moved or resized: their free geometry is what
+    /// the user made it, also larger than their output (I-G8, I-G11).
+    pub handled: std::collections::BTreeSet<WindowId>,
 }
 
 impl Default for Config {
@@ -81,6 +114,7 @@ impl Default for Config {
             late_modal: Default::default(),
             quiet: false,
             moved: false,
+            handled: Default::default(),
         }
     }
 }
@@ -142,6 +176,12 @@ pub struct World {
     /// clients of `settle.rs` get each update's proposals).
     pub record: bool,
     pub recorded: Vec<Targets>,
+    /// The primary output, as limen says.
+    pub primary: Option<OutputId>,
+    /// The touchpad gesture under way and whether the overview is open, as
+    /// the connection keeps them (`Wm::gesture_event`, wire.rs).
+    pub gesture: Option<Gesture>,
+    pub overview: bool,
 }
 
 impl World {
@@ -166,6 +206,9 @@ impl World {
             external: 0,
             record: false,
             recorded: Vec::new(),
+            primary: None,
+            gesture: None,
+            overview: false,
         }
     }
 
@@ -195,9 +238,10 @@ impl World {
             }
         }
         if let Input::PointerOpMotion { seat, .. } = input
-            && self.model.grab().is_some_and(|g| g.seat == seat)
+            && let Some(grab) = self.model.grab().filter(|g| g.seat == seat)
         {
             self.config.moved = true;
+            self.config.handled.insert(grab.window);
         }
         self.model.apply(input);
         self.effects.extend(self.model.take_effects());
@@ -357,8 +401,115 @@ impl World {
                     note.restarted = true;
                 }
             }
+            Step::Answer(i, how) => {
+                if let Some(id) = self.window(*i) {
+                    self.answer(id, *how);
+                }
+            }
+            Step::Swipe(swipe) => self.swipe(*swipe),
+            Step::Gesture(spec) => {
+                self.swipe(Swipe::Begin(spec.fingers));
+                self.targets();
+                for &(dx, dy) in &spec.path {
+                    self.swipe(Swipe::Update(dx, dy));
+                    // An update between motions.
+                    self.targets();
+                }
+                match spec.end {
+                    SwipeEnd::Release(vx, vy) => self.swipe(Swipe::End {
+                        cancelled: false,
+                        vx,
+                        vy,
+                    }),
+                    SwipeEnd::Cancel => self.swipe(Swipe::End {
+                        cancelled: true,
+                        vx: 0.0,
+                        vy: 0.0,
+                    }),
+                    SwipeEnd::Never => {}
+                }
+            }
         }
         note
+    }
+
+    /// The scale of a window's output and the smallest scale of all
+    /// outputs.
+    pub fn scales_of(&self, id: WindowId) -> (f64, f64) {
+        let output = self
+            .model
+            .window(id)
+            .and_then(|w| self.model.output_of(w.workspace))
+            .map(|o| o.id);
+        let slots = || self.slots.iter().flatten();
+        let scale = slots().find(|s| Some(s.id) == output).map_or(1.0, |s| s.scale);
+        let least = slots().map(|s| s.scale).fold(f64::INFINITY, f64::min);
+        (scale, if least.is_finite() { least } else { 1.0 })
+    }
+
+    /// A window's client answers its last proposal the way `how` does on
+    /// its output's scale.
+    fn answer(&mut self, id: WindowId, how: Scaled) {
+        let targets = self.targets();
+        let Some(proposed) = targets.windows.get(&id).and_then(|t| t.rect).map(|r| r.size()) else {
+            return;
+        };
+        let current = self.sizes.get(&id).copied().unwrap_or_default();
+        let pick = |p: i32, c: i32| if p > 0 { p } else { c };
+        let proposed = Size::new(pick(proposed.w, current.w), pick(proposed.h, current.h));
+        if proposed.w <= 0 || proposed.h <= 0 {
+            return;
+        }
+        let (scale, least) = self.scales_of(id);
+        let size = how.answer(proposed, scale, least);
+        if size != current {
+            self.sizes.insert(id, size);
+            self.apply(Input::WindowResized { id, size });
+        }
+    }
+
+    /// A gesture's event as the connection takes it (`Wm::gesture_event`
+    /// in wire.rs, which needs a connection: what it does is repeated here
+    /// with the same pieces, `bindings::gesture::Gesture` and
+    /// `Model::strip_view`; tests/compositor runs the real one).
+    pub fn swipe(&mut self, swipe: Swipe) {
+        self.log.push(format!("{swipe:?}"));
+        match swipe {
+            Swipe::Begin(fingers) => {
+                // The overview lays the windows out itself: no strip moves.
+                let strip = if self.overview { None } else { self.model.strip_view() };
+                self.gesture = Some(Gesture::new(fingers, strip));
+            }
+            Swipe::Update(dx, dy) => {
+                if let Some(g) = &mut self.gesture {
+                    g.moved(dx, dy);
+                }
+            }
+            Swipe::End { cancelled, vx, vy } => {
+                let Some(g) = self.gesture.take() else {
+                    return;
+                };
+                let outcome = g.ended(cancelled, vx, vy);
+                if g.fingers == SWIPE_FINGERS && self.overview {
+                    return;
+                }
+                let command = match outcome {
+                    Outcome::Nothing => None,
+                    Outcome::Scroll(delta) => (self.model.strip_view().map(|v| v.workspace)
+                        == g.strip.map(|s| s.workspace))
+                    .then_some(Command::ScrollStrip(delta)),
+                    Outcome::Focus(side) => Some(Command::Focus(side.direction())),
+                    Outcome::Workspace(side) => Some(Command::SwitchWorkspace(side)),
+                    Outcome::Overview(open) => {
+                        self.overview = open;
+                        None
+                    }
+                };
+                if let Some(command) = command {
+                    self.apply(Input::Command(command));
+                }
+            }
+        }
     }
 
     /// A command with its indices made ids.
@@ -574,13 +725,16 @@ impl World {
                 }
                 let id = OutputId(self.next_output);
                 self.next_output += 1;
-                let geometry = geometry(geom);
+                let geom = self.placed(slot, geom);
                 let s = Slot {
                     id,
                     key: self.free_key(key, slot),
                     identity: identity.map(|i| IDENTITIES[i].to_owned()),
-                    geometry,
+                    geometry: geometry(geom),
                     bar: geom.bar,
+                    mode: geom.mode,
+                    scale: geom.scale,
+                    transform: geom.transform,
                 };
                 // As the connection does: the identity before the output,
                 // then its geometry.
@@ -593,11 +747,14 @@ impl World {
                     key: s.key.clone(),
                     area: s.area(),
                 });
-                self.apply(Input::OutputGeometry { id, rect: geometry });
+                self.apply(Input::OutputGeometry { id, rect: s.geometry });
                 self.slots[slot] = Some(s);
             }
             Out::Remove(slot) => {
                 if let Some(s) = self.slots[slot].take() {
+                    if self.primary == Some(s.id) {
+                        self.primary = None;
+                    }
                     self.apply(Input::OutputRemoved { id: s.id });
                 }
             }
@@ -616,19 +773,49 @@ impl World {
                     key: old.key.clone(),
                     area: old.area(),
                 });
+                // limen keeps the primary flag with the connector.
+                if self.primary == Some(old.id) {
+                    self.primary = Some(id);
+                    self.apply(Input::OutputPrimary { id, primary: true });
+                }
                 self.apply(Input::OutputGeometry { id, rect: old.geometry });
                 self.apply(Input::OutputRemoved { id: old.id });
                 self.slots[slot] = Some(Slot { id, ..old });
             }
             Out::Resize(slot, geom) => {
-                let Some(s) = self.slots[slot].as_mut() else {
+                let geom = self.placed(slot, geom);
+                self.reshape(slot, geom);
+            }
+            Out::Rescale(slot, scale, transform) => {
+                let Some(s) = self.slots[slot].as_ref() else {
                     return;
                 };
-                s.geometry = geometry(geom);
-                s.bar = geom.bar;
-                let (id, rect, area) = (s.id, s.geometry, s.area());
-                self.apply(Input::OutputGeometry { id, rect });
-                self.apply(Input::OutputChanged { id, area });
+                let geom = s.spec().rescaled(scale, transform);
+                self.reshape(slot, geom);
+            }
+            Out::Remode(slot, mode) => {
+                let Some(s) = self.slots[slot].as_ref() else {
+                    return;
+                };
+                let spec = s.spec();
+                let geom = GeomSpec::moded(spec.x, spec.y, mode, spec.scale, spec.transform, spec.bar);
+                self.reshape(slot, geom);
+            }
+            Out::Primary(slot) => {
+                let new = slot.and_then(|s| self.slots[s].as_ref()).map(|s| s.id);
+                if new == self.primary {
+                    return;
+                }
+                if let Some(old) = self.primary.take() {
+                    self.apply(Input::OutputPrimary {
+                        id: old,
+                        primary: false,
+                    });
+                }
+                if let Some(id) = new {
+                    self.primary = Some(id);
+                    self.apply(Input::OutputPrimary { id, primary: true });
+                }
             }
             Out::Bar(slot, bar) => {
                 let Some(s) = self.slots[slot].as_mut() else {
@@ -656,6 +843,33 @@ impl World {
                 self.apply(Input::OutputIdentity { id, identity });
             }
         }
+    }
+
+    /// A geometry placed beside another output, when it says so and that
+    /// one is there.
+    fn placed(&self, slot: usize, geom: GeomSpec) -> GeomSpec {
+        let other = geom.beside.map(|b| b % arb::SLOTS).filter(|&b| b != slot);
+        match other.and_then(|b| self.slots[b].as_ref()) {
+            Some(other) => GeomSpec {
+                x: other.geometry.right(),
+                y: other.geometry.y,
+                beside: None,
+                ..geom
+            },
+            None => GeomSpec { beside: None, ..geom },
+        }
+    }
+
+    /// An output takes another geometry: limen sends it, then the usable
+    /// area.
+    fn reshape(&mut self, slot: usize, geom: GeomSpec) {
+        let Some(s) = self.slots[slot].as_mut() else {
+            return;
+        };
+        s.set(geom);
+        let (id, rect, area) = (s.id, s.geometry, s.area());
+        self.apply(Input::OutputGeometry { id, rect });
+        self.apply(Input::OutputChanged { id, area });
     }
 
     /// A connector name no other output has (two outputs are never on one
@@ -745,6 +959,12 @@ impl World {
                 key: output.key.clone(),
                 area: output.area,
             });
+            if self.primary == Some(slot.id) {
+                model.apply(Input::OutputPrimary {
+                    id: slot.id,
+                    primary: true,
+                });
+            }
             model.apply(Input::OutputGeometry {
                 id: slot.id,
                 rect: output.geometry,
@@ -801,6 +1021,9 @@ impl World {
         self.log.push("restart".into());
         self.config = config;
         self.model = model;
+        // A new connection: its own gesture bindings, the overview closed.
+        self.gesture = None;
+        self.overview = false;
     }
 }
 

@@ -224,7 +224,7 @@ fn params() -> impl Strategy<Value = LayoutParams> {
 }
 
 proptest! {
-    #![proptest_config(config(256))]
+    #![proptest_config(config(1024))]
 
     /// I-L2 for every layout after any operations.
     #[test]

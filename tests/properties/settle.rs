@@ -485,7 +485,7 @@ fn run(mode: Mode, shapes: Vec<Shape>, moves: &[Move]) -> Result<(), String> {
 }
 
 proptest! {
-    #![proptest_config(config(48))]
+    #![proptest_config(config(1536))]
 
     /// I-D3: whatever the clients commit, and however late, a window gets
     /// at most `settle::LIMIT` proposals after the last external change,
