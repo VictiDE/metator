@@ -161,3 +161,73 @@ impl Proposals {
         self.sent.len()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const T0: Duration = Duration::ZERO;
+
+    fn s(w: i32, h: i32) -> Size {
+        Size::new(w, h)
+    }
+
+    #[test]
+    fn a_late_answer_to_a_replaced_proposal_is_stale() {
+        let mut p = Proposals::default();
+        p.proposed(s(508, 488), Some(s(400, 300)), T0);
+        p.proposed(s(508, 518), Some(s(400, 300)), T0);
+        assert_eq!(p.committed(s(508, 488), T0), Answer::Stale);
+        assert_eq!(p.committed(s(508, 518), T0), Answer::Newest);
+        assert_eq!(p.outstanding(), 0);
+    }
+
+    #[test]
+    fn a_rounded_answer_to_the_only_proposal_is_taken() {
+        let mut p = Proposals::default();
+        p.proposed(s(500, 400), Some(s(320, 240)), T0);
+        assert_eq!(p.committed(s(496, 391), T0), Answer::Own);
+        // Proposed back what it has: answered without a commit.
+        p.proposed(s(496, 391), Some(s(496, 391)), T0);
+        p.proposed(s(800, 600), Some(s(496, 391)), T0);
+        assert_eq!(
+            p.committed(s(792, 595), T0),
+            Answer::Own,
+            "the silent one is not waited for"
+        );
+    }
+
+    #[test]
+    fn rounded_answers_to_older_proposals_are_stale() {
+        let mut p = Proposals::default();
+        for w in [500, 520, 540] {
+            p.proposed(s(w, 400), Some(s(320, 240)), T0);
+        }
+        assert_eq!(p.committed(s(496, 391), T0), Answer::Stale);
+        assert_eq!(p.committed(s(512, 391), T0), Answer::Stale);
+        assert_eq!(p.committed(s(536, 391), T0), Answer::Own);
+    }
+
+    #[test]
+    fn there_and_back_is_answered_in_order() {
+        let mut p = Proposals::default();
+        p.proposed(s(800, 600), None, T0);
+        p.proposed(s(1920, 1040), None, T0);
+        p.proposed(s(800, 600), None, T0);
+        assert_eq!(p.committed(s(800, 600), T0), Answer::Stale);
+        assert_eq!(p.committed(s(1920, 1040), T0), Answer::Stale);
+        assert_eq!(p.committed(s(800, 600), T0), Answer::Newest);
+    }
+
+    #[test]
+    fn the_same_commit_again_is_the_same_answer_and_old_proposals_expire() {
+        let mut p = Proposals::default();
+        p.proposed(s(500, 400), None, T0);
+        p.proposed(s(600, 400), None, T0);
+        assert_eq!(p.committed(s(500, 400), T0), Answer::Stale);
+        assert_eq!(p.committed(s(500, 400), T0), Answer::Stale);
+        assert_eq!(p.outstanding(), 1);
+        assert_eq!(p.committed(s(700, 500), T0 + EXPIRY * 2), Answer::Own);
+        assert_eq!(p.newest(), None);
+    }
+}
