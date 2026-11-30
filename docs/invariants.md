@@ -30,6 +30,7 @@ Statements the design implies, each checked by `tests/properties` (the `properti
 ## Geometry
 
 - **I-G2** A tiled window has a slot and is never drawn outside it (smaller: centred in it; larger: clipped to it).
+- **I-G10** A tiled window of scrolling columns is proposed a size within its size hints as metator takes them (I-G9: sane, none beyond its output's usable area), in each dimension, unless its output cannot hold its minimum there: wider than the usable area less the outer gaps, or taller than its column's height once every window of the column (a tab: itself) has its minimum. A tiled window of any layout is never proposed more than its maximum (`tests/properties/hints.rs`, also over hinted windows stacked and tabbed in columns with hints changing while they are open; `tests/model/sizing.rs`).
 - **I-G3** On a shown workspace, tiles of list layouts stay inside the usable area minus the outer gap; columns keep the strip's height and show the focused column whole when it fits. Not on outputs of a few pixels, where tiles collapse.
 - **I-G4** Shown tiles do not overlap (a maximized window in a list layout is laid over the rest on purpose; a window moved with the pointer follows it). Without gaps, edges computed apart may round one pixel into each other. Not for tiles collapsed to a pixel (I-G9) or on outputs of a few pixels.
 - **I-G5** A fullscreen window covers its whole output, and the bar's layer there is hidden while it is shown.
@@ -57,7 +58,7 @@ Statements the design implies, each checked by `tests/properties` (the `properti
 ## Settling and round trips
 
 - **I-D1** A second update without input changes no target and has no effect. (Not on outputs a few pixels wide, where the strip's view may flip between two offsets with nothing on it.)
-- **I-D3** After the last external change (any input but what windows commit and say about themselves, any setting), one window gets at most `settle::LIMIT` (3) proposals, a new size or new states, whatever its client commits; `Model::settling` (the shell's `settling`) counts exactly them. A client that answers every proposal in order with the size proposed (the second soak's slow stubs) gets at most one, a size it took cut to its usable area (a drag may propose more): a late answer to a proposal replaced since is never proposed back. One that rounds or clamps may have its rounding taken, within the bound (several proposals of one size in flight, answered with a size that coincides with a later one, cannot be told apart from sizes alone). Once every client has answered everything, nothing more is proposed.
+- **I-D3** After the last external change (any input but what windows commit and say about themselves, any setting; new size hints are an external change, the window's request), one window gets at most `settle::LIMIT` (3) proposals, a new size or new states, whatever its client commits; `Model::settling` (the shell's `settling`) counts exactly them. A client that answers every proposal in order with the size proposed (the second soak's slow stubs) gets at most one, a size it took cut to its usable area (a drag may propose more): a late answer to a proposal replaced since is never proposed back. One that rounds or clamps may have its rounding taken, within the bound (several proposals of one size in flight, answered with a size that coincides with a later one, cannot be told apart from sizes alone). Once every client has answered everything, nothing more is proposed.
 - **I-D2** Stating the same fact twice (a size, an area, a connector name, a setting, rules, a layout, a click, a maximize, minimize or fullscreen request) is stating it once.
 - **I-M1** Tiling → stacking → tiling (and the other way) gives every window its place back.
 - **I-M2** Maximize, fullscreen, a keyboard snap and the opposite arrow undo themselves exactly; minimizing and bringing back a free window too.
@@ -105,7 +106,7 @@ Not generated with the model's alphabet: random sequences of right clicks on fra
 
 ## What is not asserted, and why
 
-- **Hints for tiled windows.** A tiled window is proposed its slot whatever its hints say; the documented rule is centring or clipping (I-G2), which is checked instead.
+- **Minimum sizes in list layouts** (master-stack, monocle, grid, spiral, dwindle, scripted): their cells are what the layout says; a window whose minimum is larger than its cell is proposed the cell and, keeping its minimum, clipped (I-G2). Nothing is logged and nothing is proposed again for it. Only columns size their cells by the hints (I-G10).
 - **Snapped and maximized free windows** are proposed their zone, whatever their hints say.
 - **Free windows the user left partly off an output** stay so; only output changes are checked to keep windows reachable (I-O3).
 - **Exact geometry after bringing back a minimized tiled window**: it opens next to the active window, not where it was (a design question below).
