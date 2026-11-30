@@ -13,12 +13,11 @@
 //! on them, so a state written a moment before or after the tags never
 //! moves a window. What it names that is not there is passed over.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
 use crate::layout::{self, Kind, Placed};
-use crate::rules;
 
 use super::{Mode, Model, WindowId, WorkspaceId};
 
@@ -241,16 +240,20 @@ impl Model {
                 .map(|o| o.id)
         {
             // Nothing had focus (limen told of no focused window): none
-            // has it now either. Windows a rule keeps from taking focus
-            // when they open, which the restore focused as it went, are kept
-            // from it again: nothing had focus with them shown, which is
-            // not focus lost (`Model::focus_lost`).
-            let rules = &self.rules;
-            let kept = self
-                .windows
-                .values()
-                .filter(|w| rules::resolve(rules, &w.info).focus == Some(false))
-                .map(|w| w.id);
+            // has it now either. The windows brought back that it shows
+            // were kept from focus (a rule, when they opened; the rules may
+            // have changed since): nothing having focus with them shown is
+            // not focus lost (`Model::focus_lost`), whatever the restore
+            // focused as it went.
+            let restored: BTreeSet<WorkspaceId> = self.restored.values().copied().collect();
+            let kept: Vec<WindowId> = self
+                .outputs
+                .iter()
+                .find(|x| x.id == o)
+                .and_then(|x| x.active_workspace())
+                .filter(|ws| restored.contains(&ws.id))
+                .map(|ws| ws.windows.clone())
+                .unwrap_or_default();
             self.kept_from_focus.extend(kept);
             self.focus = None;
             self.focused_output = Some(o);
