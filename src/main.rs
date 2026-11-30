@@ -239,7 +239,9 @@ fn main() -> ExitCode {
     options.resume_file = std::env::var_os("XDG_RUNTIME_DIR")
         .filter(|d| !d.is_empty())
         .zip(client_display.as_deref().or(display.as_deref()))
-        .and_then(|(runtime, name)| metator::resume_file::ResumeFile::for_display(std::path::Path::new(&runtime), name));
+        .and_then(|(runtime, name)| {
+            metator::resume_file::ResumeFile::for_display(std::path::Path::new(&runtime), name)
+        });
     options.spawn = Box::new(move |command| actions::spawn_on(command, client_display.as_deref()));
     if options.ipc_socket.is_none() {
         tracing::warn!("no socket for the shell: XDG_RUNTIME_DIR is not set");

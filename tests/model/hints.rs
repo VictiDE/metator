@@ -50,8 +50,14 @@ fn hints_of_nothing_are_no_hints() {
 fn hints_beyond_the_output_are_taken_at_its_size() {
     let area = IRect::new(0, 0, 1280, 720);
     let info = hinted((3000, 2000), (3000, 2000));
-    assert_eq!(info.hints_within(Some(area)), (Size::new(1280, 720), Size::new(1280, 720)));
-    assert_eq!(info.clamp_within(Size::new(5000, 100), Some(area)), Size::new(1280, 720));
+    assert_eq!(
+        info.hints_within(Some(area)),
+        (Size::new(1280, 720), Size::new(1280, 720))
+    );
+    assert_eq!(
+        info.clamp_within(Size::new(5000, 100), Some(area)),
+        Size::new(1280, 720)
+    );
     // A window that cannot be resized and is larger than the output floats
     // over the whole of it, not beyond.
     let mut model = model(Mode::Tiling);
@@ -84,10 +90,14 @@ fn a_size_of_nothing_is_not_taken_for_the_windows_size() {
             id: w(1),
             size: Size::new(640, 480),
         });
-        open(&mut model, 2, WindowInfo {
-            parent: Some(w(1)),
-            ..WindowInfo::default()
-        });
+        open(
+            &mut model,
+            2,
+            WindowInfo {
+                parent: Some(w(1)),
+                ..WindowInfo::default()
+            },
+        );
         if tiny {
             model.apply(Input::WindowResized {
                 id: w(2),

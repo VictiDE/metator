@@ -171,7 +171,13 @@ impl ResumeFile {
 /// modification time, which a compositor that binds the socket makes anew.
 pub fn session_of(socket: &Path) -> Option<String> {
     let meta = std::fs::metadata(socket).ok()?;
-    Some(format!("{}:{}:{}{:09}", meta.dev(), meta.ino(), meta.mtime(), meta.mtime_nsec()))
+    Some(format!(
+        "{}:{}:{}{:09}",
+        meta.dev(),
+        meta.ino(),
+        meta.mtime(),
+        meta.mtime_nsec()
+    ))
 }
 
 #[cfg(test)]

@@ -95,9 +95,7 @@ pub type StageFactory = Box<dyn FnOnce(&Connection, &GlobalList) -> Result<Box<d
 /// The scene runtime of the binary: scaena, with the scenes of the
 /// victi-shell checkout or installation at `root`.
 pub fn scaena(root: PathBuf) -> StageFactory {
-    Box::new(move |conn, globals| {
-        scaena::ScaenaStage::new(conn, globals, root).map(|s| Box::new(s) as Box<dyn Stage>)
-    })
+    Box::new(move |conn, globals| scaena::ScaenaStage::new(conn, globals, root).map(|s| Box::new(s) as Box<dyn Stage>))
 }
 
 /// How metator's own surfaces are set up for one run.
@@ -2847,7 +2845,12 @@ impl Wm {
         // The selected window (`win.N`, the cell `ov.sel` names), or with
         // no window the shown workspace's pill (`desk.K`).
         let zone = if self.chrome.overview.grid.cells.is_empty() {
-            let active = self.model.outputs().iter().find(|o| o.id == output).map_or(0, |o| o.active);
+            let active = self
+                .model
+                .outputs()
+                .iter()
+                .find(|o| o.id == output)
+                .map_or(0, |o| o.active);
             format!("desk.{active}")
         } else {
             format!("win.{}", self.chrome.overview.selected)

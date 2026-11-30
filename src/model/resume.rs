@@ -123,7 +123,11 @@ impl StashedWindow {
             column: self.column,
             row: self.row,
             width: self.width.filter(|w| w.is_finite()),
-            weight: if self.weight.is_finite() && self.weight > 0.0 { self.weight } else { 1.0 },
+            weight: if self.weight.is_finite() && self.weight > 0.0 {
+                self.weight
+            } else {
+                1.0
+            },
             tabbed: self.tabbed,
             column_active: self.column_active,
             active: self.active,
@@ -302,7 +306,10 @@ impl Model {
                     let Some(kind) = Kind::from_name(&s.layout) else {
                         continue;
                     };
-                    if stash.iter().any(|(l, _): &(Box<dyn layout::Layout>, f64)| l.name() == kind.name()) {
+                    if stash
+                        .iter()
+                        .any(|(l, _): &(Box<dyn layout::Layout>, f64)| l.name() == kind.name())
+                    {
                         continue;
                     }
                     let mut l = layout::make(kind, &params);

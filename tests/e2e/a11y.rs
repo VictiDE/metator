@@ -373,9 +373,7 @@ fn frames_and_the_overview_are_read_and_pressed_over_at_spi() {
 /// `name` (or the timeout): its name.
 fn focused_node(buses: &Buses, window: &str, name: impl Fn(&str) -> bool) -> Option<String> {
     let focused = |n: &Value| {
-        n["states"]
-            .as_array()
-            .is_some_and(|s| s.iter().any(|s| s == "focused"))
+        n["states"].as_array().is_some_and(|s| s.iter().any(|s| s == "focused"))
             && n["depth"].as_u64().is_some_and(|d| d > 0)
     };
     let nodes = buses.tree_until(window, |nodes| {
@@ -483,7 +481,10 @@ fn the_switcher_the_overview_and_the_menu_say_where_their_selection_is() {
     heard(&events, "stub a").unwrap_or_else(|h| panic!("the screen reader heard {h:?}, not stub a"));
     // Back to c and let go: c stays focused.
     tap(&mut s, KEY_TAB);
-    assert_eq!(focused_node(&buses, "Switch windows", stub("c")).as_deref(), Some("stub c"));
+    assert_eq!(
+        focused_node(&buses, "Switch windows", stub("c")).as_deref(),
+        Some("stub c")
+    );
     s.key(KEY_LEFTALT, false);
     s.wait_for("the switcher gone, c focused", |st| {
         super::frames::shells(st) == 0 && window(st, "c").is_some_and(|w| w["focused"] == true)
@@ -508,7 +509,9 @@ fn the_switcher_the_overview_and_the_menu_say_where_their_selection_is() {
         tap(&mut s, KEY_LEFT);
         other = focused_node(&buses, "Overview", moved);
     }
-    let other = other.filter(|n| moved(n)).expect("the overview's selection moved by an arrow");
+    let other = other
+        .filter(|n| moved(n))
+        .expect("the overview's selection moved by an arrow");
     heard(&events, &other).unwrap_or_else(|h| panic!("the screen reader heard {h:?}, not {other}"));
     tap(&mut s, KEY_ESC);
     s.wait_for("the overview left", |st| super::frames::shells(st) == 0);
@@ -537,8 +540,10 @@ fn the_switcher_the_overview_and_the_menu_say_where_their_selection_is() {
         Some("Minimize")
     );
     tap(&mut s, KEY_DOWN);
-    let second = focused_node(&buses, "Window menu", |n| n != "Minimize" && n != "Close" && !n.is_empty())
-        .expect("the second row focused");
+    let second = focused_node(&buses, "Window menu", |n| {
+        n != "Minimize" && n != "Close" && !n.is_empty()
+    })
+    .expect("the second row focused");
     tap(&mut s, KEY_UP);
     assert_eq!(
         focused_node(&buses, "Window menu", |n| n == "Minimize").as_deref(),
@@ -546,7 +551,9 @@ fn the_switcher_the_overview_and_the_menu_say_where_their_selection_is() {
         "back from {second}"
     );
     tap(&mut s, KEY_ESC);
-    s.wait_for("the menu closed", |st| super::frames::menu_popup(st, focused_app).is_none());
+    s.wait_for("the menu closed", |st| {
+        super::frames::menu_popup(st, focused_app).is_none()
+    });
 }
 
 /// limen's keymap in a private configuration folder.

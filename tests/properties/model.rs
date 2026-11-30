@@ -313,7 +313,11 @@ pub fn view(model: &Model, targets: &Targets, config: &Config) -> View {
                                     columns.push((p.width.map(|x| (x * 1000.0).round() as i64), p.tabbed, Vec::new()));
                                     last = Some(p.column);
                                 }
-                                columns.last_mut().expect("pushed").2.push((id, (p.weight * 1000.0).round() as i64));
+                                columns
+                                    .last_mut()
+                                    .expect("pushed")
+                                    .2
+                                    .push((id, (p.weight * 1000.0).round() as i64));
                             }
                             (l.name(), l.shape(), scroll.round() as i64, columns)
                         })

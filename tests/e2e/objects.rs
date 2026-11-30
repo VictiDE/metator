@@ -150,7 +150,9 @@ fn the_switcher_the_overview_and_the_menu_leave_nothing_behind() {
     };
     s.open_window("a", "c84040");
     s.open_window("b", "4060c8");
-    s.wait_for("the frames", |st| frame_of(st, "a").is_some() && frame_of(st, "b").is_some());
+    s.wait_for("the frames", |st| {
+        frame_of(st, "a").is_some() && frame_of(st, "b").is_some()
+    });
     let cycle = |s: &mut Session| {
         // The switcher, there and back.
         s.key(KEY_LEFTALT, true);

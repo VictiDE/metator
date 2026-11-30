@@ -309,8 +309,7 @@ fn hint_size() -> impl Strategy<Value = (Size, Size)> {
 /// Size hints that contradict each other, say nothing or exceed any output.
 pub fn extreme_hints() -> impl Strategy<Value = (Size, Size)> {
     let extreme = || prop::sample::select(vec![0, 1, 2, 50, 400, 3000, 100_000, i32::MAX / 4]);
-    (extreme(), extreme(), extreme(), extreme())
-        .prop_map(|(a, b, c, d)| (Size::new(a, b), Size::new(c, d)))
+    (extreme(), extreme(), extreme(), extreme()).prop_map(|(a, b, c, d)| (Size::new(a, b), Size::new(c, d)))
 }
 
 pub fn commit_size() -> impl Strategy<Value = Size> {
