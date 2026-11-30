@@ -484,8 +484,13 @@ fn metator_lays_out_windows_and_follows_bindings() {
     h.press(KEY_SPACE, SUPER);
     let log = h.update();
     assert_eq!(position(&log, "w2"), Some((486, 48)));
-    assert_eq!(position(&log, "w3"), None);
-    assert_eq!(position(&log, "w4"), None);
+    // w3 and w4 leave the strip's group where they are drawn: their
+    // targets in the new frame of reference are sent (limen keeps a node's
+    // target when it changes groups), and they do not move.
+    assert_eq!(position(&log, "w3"), Some((8, 48)));
+    assert_eq!(position(&log, "w4"), Some((964, 48)));
+    assert_eq!(h.fake.drawn("w3"), Some((8, 48)));
+    assert_eq!(h.fake.drawn("w4"), Some((964, 48)));
     for name in ["w2", "w3", "w4"] {
         assert!(log.contains(&Req::States(s(name), 0)), "{name} is no longer tiled");
     }

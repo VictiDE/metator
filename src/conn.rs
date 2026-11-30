@@ -688,7 +688,14 @@ impl Wm {
                         node.begin_direct();
                         node.set_direct_position(f64::from(at.x + dx), f64::from(at.y + dy));
                         node.end_direct(0.0, 0.0);
-                        window.sent.position = Some(Point::new(at.x + dx, at.y + dy));
+                        // Its target is still the one in the old frame (a
+                        // group left or destroyed added its position to
+                        // it): the target is sent below even where it is
+                        // where the node now is, or the node springs to the
+                        // old one (a fullscreen window at the output's
+                        // corner, taken over by a restarted metator, went
+                        // off by the strip's scroll).
+                        window.sent.position = None;
                     }
                 }
             }
