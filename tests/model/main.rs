@@ -4,6 +4,7 @@ mod attention;
 mod bindings;
 mod determinism;
 mod dock;
+mod dock_strip;
 mod fit;
 mod focus;
 mod grab;
