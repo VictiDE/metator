@@ -26,6 +26,19 @@
 //! back (drawn later, out of step) if the scene is not there by then.
 //! [`ScaenaStage::stop`] hands the scene to a thread that detaches and drops
 //! it, then runs what the caller gave it (destroying the `wl_surface`s).
+//!
+//! **A surface goes only once its scene has let go of it.** `detach` returns
+//! `false` when the render had not let go of the surface in 2 s (seconds
+//! behind under load, or stuck in the driver); dropping the instance then
+//! waits 5 s at most and leaves a render that has not stopped to finish by
+//! itself. Such a surface is destroyed when scaena says the render has let
+//! go of it (`Event::Detached`, heard in [`ScaenaStage::drain`]), not when
+//! the thread is done. Before, it was destroyed at once: a render that took
+//! the surface late painted it afterwards, set the viewport of a surface
+//! that was gone, and limen ended metator's connection for it
+//! (`wp_viewport.no_surface`, "the wl_surface was destroyed": a soak run, a
+//! burst of 50 mode toggles under load). Any protocol error on this
+//! connection ends the window manager.
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -35,7 +48,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use pleamar::embed::{self, Event, Events, Host, Instance, InstanceId, Options, Scene, Sheet};
+use pleamar::embed::{self, Event, Events, Host, Instance, InstanceId, Options, Scene, Sheet, SheetId};
 use wayland_client::Connection;
 use wayland_client::globals::GlobalList;
 
@@ -99,7 +112,17 @@ struct Shared {
     /// Scenes stopped while they started: what to do once their thread has
     /// let go of the surfaces (the closure `Stage::stop` was given).
     stopped_starting: HashMap<SceneId, Box<dyn FnOnce() + Send>>,
+    /// Scenes let go of whose render still held some of their surfaces:
+    /// the sheets it still holds, and what to run once it has let go of
+    /// every one (`Event::Detached`).
+    awaiting: Vec<(Vec<SheetId>, Box<dyn FnOnce() + Send>)>,
+    /// `Event::Detached` heard before its scene's thread was done (the
+    /// render let go just after the detach gave up): the last few.
+    detached: Vec<SheetId>,
 }
+
+/// How many early `Event::Detached` are kept for the threads still letting go.
+const DETACHED_KEPT: usize = 256;
 
 /// scaena on metator's connection.
 pub struct ScaenaStage {
@@ -320,16 +343,59 @@ fn apply(r: &Running, op: Op) {
 
 /// Lets go of a scene, on the calling thread: its sheets (each returns once
 /// the render let go of its surface, 2 s at most), then the instance (its
-/// render thread joined).
-fn let_go(r: Running, kind: &str) {
+/// render thread joined, 5 s at most). The sheets whose surface the render
+/// still held: they may be destroyed only once `Event::Detached` says it let
+/// go ([`then_when_let_go`]).
+fn let_go(r: Running, kind: &str) -> Vec<SheetId> {
     let t0 = Instant::now();
+    let mut held = Vec::new();
     for sheet in r.sheets {
-        r.instance.detach(sheet);
+        let id = sheet.id();
+        if !r.instance.detach(sheet) {
+            held.push(id);
+        }
     }
     slow(t0, kind, "detaching");
     let t0 = Instant::now();
     drop(r.instance);
     slow(t0, kind, "stopping");
+    held
+}
+
+/// Runs `then` (which destroys the surfaces) now if the render let go of
+/// every surface, else once scaena says it has (`Event::Detached`, in
+/// [`ScaenaStage::drain`]). Whether it ran now.
+fn then_when_let_go(
+    shared: &Mutex<Shared>,
+    mut held: Vec<SheetId>,
+    then: Box<dyn FnOnce() + Send>,
+    kind: &str,
+) -> bool {
+    if !held.is_empty() {
+        let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
+        held.retain(|id| match s.detached.iter().position(|d| d == id) {
+            Some(i) => {
+                s.detached.remove(i);
+                false
+            }
+            None => true,
+        });
+        if !held.is_empty() {
+            let scene = if kind.is_empty() {
+                "a".to_owned()
+            } else {
+                format!("a {kind}")
+            };
+            tracing::warn!(
+                "scaena: the render of {scene} scene had not let go of {} of its surfaces: they go once it has",
+                held.len()
+            );
+            s.awaiting.push((held, then));
+            return false;
+        }
+    }
+    then();
+    true
 }
 
 /// A redraw: scaena's commit once the scene has it.
@@ -452,7 +518,29 @@ impl Stage for ScaenaStage {
             let mut s = shared.lock().unwrap_or_else(|p| p.into_inner());
             let r = match started {
                 Ok(r) => r,
-                Err(e) => {
+                Err((e, held)) if !held.is_empty() => {
+                    // Its render still holds a surface it was attached to:
+                    // the failure is said (and the surfaces may go, in
+                    // `scene_lost` or by a stop meanwhile) once it has let
+                    // go of them. The slot stays until then, still starting.
+                    drop(s);
+                    let (later, wake) = (shared.clone(), waker.clone());
+                    let said = Box::new(move || {
+                        let mut s = later.lock().unwrap_or_else(|p| p.into_inner());
+                        let then = s.stopped_starting.remove(&id);
+                        if then.is_none() && s.slots.remove(&id).is_some() {
+                            s.failed.push((id, e));
+                        }
+                        drop(s);
+                        if let Some(then) = then {
+                            then();
+                        }
+                        let _ = (&*wake).write(&[1]);
+                    });
+                    then_when_let_go(&shared, held, said, kind.name());
+                    return;
+                }
+                Err((e, _)) => {
                     if s.slots.remove(&id).is_some() {
                         s.failed.push((id, e));
                     } else if let Some(then) = s.stopped_starting.remove(&id) {
@@ -475,9 +563,10 @@ impl Stage for ScaenaStage {
                 // surfaces.
                 let then = s.stopped_starting.remove(&id);
                 drop(s);
-                let_go(r, kind.name());
-                if let Some(then) = then {
-                    then();
+                let held = let_go(r, kind.name());
+                if let Some(then) = then
+                    && then_when_let_go(&shared, held, then, kind.name())
+                {
                     let _ = (&*waker).write(&[1]);
                 }
                 return;
@@ -655,16 +744,18 @@ impl Stage for ScaenaStage {
         drop(s);
         let hang = self.hanging.contains(&id);
         let waker = self.wake.1.clone();
+        let shared = self.shared.clone();
         spawn("metator-scene", move || {
             if hang {
                 tracing::warn!("{TEST_BREAK_VAR}: this scene hangs as it stops");
                 std::thread::sleep(HANG);
             }
-            let_go(r, "");
-            then();
+            let held = let_go(r, "");
             // What `then` asked of the connection is sent when the main loop
-            // flushes: wake it.
-            let _ = (&*waker).write(&[1]);
+            // flushes: wake it. (Run later from `drain`, on the main loop.)
+            if then_when_let_go(&shared, held, then, "") {
+                let _ = (&*waker).write(&[1]);
+            }
         })
     }
 
@@ -688,7 +779,33 @@ impl Stage for ScaenaStage {
             .into_iter()
             .map(|(id, e)| (id, StageEvent::Lost(e)))
             .collect();
+        let mut let_go_of: Vec<Box<dyn FnOnce() + Send>> = Vec::new();
         for (from, event) in self.events.drain() {
+            // A render that had not let go of a sheet's surface has: the
+            // surfaces of its scene go once it has let go of all of them.
+            if let Event::Detached { sheet } = event {
+                let mut found = false;
+                for (held, _) in s.awaiting.iter_mut() {
+                    if let Some(i) = held.iter().position(|h| *h == sheet) {
+                        held.remove(i);
+                        found = true;
+                    }
+                }
+                if found {
+                    let (done, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut s.awaiting)
+                        .into_iter()
+                        .partition(|(h, _)| h.is_empty());
+                    s.awaiting = waiting;
+                    let_go_of.extend(done.into_iter().map(|(_, then)| then));
+                } else {
+                    s.detached.push(sheet);
+                    let n = s.detached.len();
+                    if n > DETACHED_KEPT {
+                        s.detached.drain(..n - DETACHED_KEPT);
+                    }
+                }
+                continue;
+            }
             let Some(&id) = s.by_instance.get(&from) else {
                 continue;
             };
@@ -707,6 +824,16 @@ impl Stage for ScaenaStage {
                 _ => continue,
             };
             out.push((id, e));
+        }
+        drop(s);
+        if !let_go_of.is_empty() {
+            tracing::debug!(
+                "scaena: {} scenes' renders let go late: their surfaces go now",
+                let_go_of.len()
+            );
+        }
+        for then in let_go_of {
+            then();
         }
         out
     }
@@ -735,14 +862,16 @@ impl Stage for ScaenaStage {
 }
 
 /// Starts an instance and attaches it to its surfaces, on a scene's thread.
+/// Failing, what was attached is let go of: the sheets its render still
+/// held come with the error ([`let_go`]).
 fn start_now(
     scene: &Scene,
     events: &Events,
     host: &Host,
     views: Vec<View>,
     values: &[Value],
-) -> Result<Running, String> {
-    let instance = scene.start(events).map_err(|e| e.to_string())?;
+) -> Result<Running, (String, Vec<SheetId>)> {
+    let instance = scene.start(events).map_err(|e| (e.to_string(), Vec::new()))?;
     // Every value before the first frame: one change, no size.
     if !values.is_empty() {
         let _ = self::values(instance.change(), values).send();
@@ -758,8 +887,8 @@ fn start_now(
         match instance.attach(host, &v.surface, view) {
             Ok(sheet) => sheets.push(sheet),
             Err(e) => {
-                let_go(Running { instance, sheets }, "");
-                return Err(e.to_string());
+                let held = let_go(Running { instance, sheets }, "");
+                return Err((e.to_string(), held));
             }
         }
     }
