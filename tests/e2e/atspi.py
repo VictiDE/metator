@@ -9,6 +9,9 @@
 #   windows       prints the application's windows as JSON lines: name, role
 #   listen        registers an event listener (as a screen reader does),
 #                 prints "listening", and stays until killed
+#   follow        as listen, and prints every node that gets the focus as a
+#                 JSON line (name, role) as a screen reader hears it, until
+#                 killed
 import json, sys, time
 import gi
 gi.require_version("Atspi", "2.0")
@@ -63,6 +66,16 @@ def find(o, name):
     return None
 
 what = sys.argv[2]
+if what == "follow":
+    loop = GLib.MainLoop()
+    def heard(e):
+        if e.detail1 == 1:
+            print(json.dumps({"name": e.source.get_name(), "role": e.source.get_role_name()}), flush=True)
+    listener = Atspi.EventListener.new(heard)
+    listener.register("object:state-changed:focused")
+    print("listening", flush=True)
+    loop.run()
+    sys.exit(0)
 if what == "listen":
     loop = GLib.MainLoop()
     listener = Atspi.EventListener.new(lambda e: None)

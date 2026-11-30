@@ -75,6 +75,8 @@ enum Op {
     Expose(String, Role),
     Name(String),
     Position(Option<(i32, i32)>),
+    /// metator's own focus in the scene, for AT-SPI.
+    A11yFocus(Option<String>),
 }
 
 /// One scene: running, or still starting with what waits for it.
@@ -312,6 +314,7 @@ fn apply(r: &Running, op: Op) {
         }),
         Op::Name(name) => r.instance.set_accessible_name(&name),
         Op::Position(at) => r.instance.set_screen_position(at),
+        Op::A11yFocus(zone) => r.instance.set_focus(zone.as_deref()),
     }
 }
 
@@ -617,6 +620,10 @@ impl Stage for ScaenaStage {
 
     fn keyboard_focus(&mut self, id: SceneId, sheet: usize, focused: bool) {
         self.send(id, Op::Focus(sheet, focused));
+    }
+
+    fn set_focus(&mut self, id: SceneId, zone: Option<&str>) {
+        self.send(id, Op::A11yFocus(zone.map(str::to_owned)));
     }
 
     fn emit(&mut self, id: SceneId, event: &str, value: Option<f32>) {

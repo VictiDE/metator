@@ -219,6 +219,8 @@ struct Shell {
     rect: IRect,
     placed: Option<Point>,
     values: BTreeMap<String, Value>,
+    /// The zone metator last said its own focus is on (`Stage::set_focus`).
+    a11y_focus: Option<String>,
 }
 
 /// A live thumbnail of a window (`limen_view_v1`) in the switcher's card.
@@ -263,6 +265,8 @@ struct PopupMenu {
     /// Its scene, once the first configure was acked.
     scene: Option<SceneId>,
     values: BTreeMap<String, Value>,
+    /// The zone metator last said its own focus is on (`Stage::set_focus`).
+    a11y_focus: Option<String>,
 }
 
 /// The overview's surfaces: the backdrop below the windows and the overlay
@@ -403,6 +407,15 @@ fn icon_dir() -> Option<PathBuf> {
             .ok()?;
     }
     Some(dir)
+}
+
+/// Tells the scene where metator's own focus is (for AT-SPI) when it moved
+/// since it was last told.
+fn tell_focus(stage: &mut dyn Stage, scene: SceneId, told: &mut Option<String>, zone: Option<String>) {
+    if *told != zone {
+        stage.set_focus(scene, zone.as_deref());
+        *told = zone;
+    }
 }
 
 /// The content size, the look and the scale a frame is drawn for, with the
@@ -1881,6 +1894,7 @@ impl Wm {
                         rect: rects[0],
                         placed: None,
                         values: sent,
+                        a11y_focus: None,
                     },
                     rest.collect(),
                 ))
@@ -2110,12 +2124,14 @@ impl Wm {
         let Some(m) = self.chrome.menu.as_mut() else {
             return;
         };
+        let zone = m.selected.map(|i| format!("row.{i}"));
         let shell = m.shell.as_mut().expect("made above");
         Self::place_shell(shell, rect);
         shell.node.place_top();
         let values = changed(&mut shell.values, values);
         if let Some(stage) = self.chrome.stage.as_mut() {
             stage.set(shell.scene, &values);
+            tell_focus(stage.as_mut(), shell.scene, &mut shell.a11y_focus, zone);
         }
         if !m.focused {
             m.focused = true;
@@ -2167,14 +2183,17 @@ impl Wm {
                 acked: false,
                 scene: None,
                 values: BTreeMap::new(),
+                a11y_focus: None,
             });
             return;
         }
+        let zone = m.selected.map(|i| format!("row.{i}"));
         let p = m.popup.as_mut().expect("checked");
         if let Some(scene) = p.scene {
             let values = changed(&mut p.values, values);
             if let Some(stage) = self.chrome.stage.as_mut() {
                 stage.set(scene, &values);
+                tell_focus(stage.as_mut(), scene, &mut p.a11y_focus, zone);
             }
         } else if p.acked {
             // Its scene stopped: a new one on the same surface.
@@ -2223,6 +2242,8 @@ impl Wm {
                     .and_then(|m| m.popup.as_mut())
                     .expect("checked");
                 p.scene = Some(scene);
+                // A new scene knows nothing of metator's focus yet.
+                p.a11y_focus = None;
                 for v in values {
                     p.values.insert(v.name().to_owned(), v);
                 }
@@ -2419,6 +2440,9 @@ impl Wm {
                 }
             }
         }
+        // The selected row, for assistive technologies (`item.N` among the
+        // rows shown, as `sw.sel` counts it).
+        let zone = (!entries.is_empty()).then(|| format!("item.{}", selected.saturating_sub(first)));
         let shell = self.chrome.switcher_shell.as_mut().expect("made above");
         let resize = shell.rect.size() != rect.size();
         Self::place_shell(shell, rect);
@@ -2439,6 +2463,7 @@ impl Wm {
             } else {
                 stage.set(shell.scene, &values);
             }
+            tell_focus(stage.as_mut(), shell.scene, &mut shell.a11y_focus, zone);
         }
         let shell_node = shell.node.clone();
         // The keyboard once it has drawn; closed if it does not draw or the
@@ -2814,6 +2839,14 @@ impl Wm {
             return;
         };
         let mut values = self.overview_values(geometry.origin());
+        // The selected window (`win.N`, the cell `ov.sel` names), or with
+        // no window the shown workspace's pill (`desk.K`).
+        let zone = if self.chrome.overview.grid.cells.is_empty() {
+            let active = self.model.outputs().iter().find(|o| o.id == output).map_or(0, |o| o.active);
+            format!("desk.{active}")
+        } else {
+            format!("win.{}", self.chrome.overview.selected)
+        };
         values.push(Value::fact("ov.w", geometry.w));
         values.push(Value::fact("ov.h", geometry.h));
         let scale = self.output_scale(output);
@@ -2893,6 +2926,7 @@ impl Wm {
         let values = changed(&mut overlay.values, values);
         if let Some(stage) = self.chrome.stage.as_mut() {
             stage.set(overlay.scene, &values);
+            tell_focus(stage.as_mut(), overlay.scene, &mut overlay.a11y_focus, Some(zone));
         }
         let (scene, shell) = (overlay.scene, overlay.shell.clone());
         // The keyboard once the overlay has drawn; the overview leaves if

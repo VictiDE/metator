@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::Value;
 
-use super::frames::{KEY_ESC, frame_of, setup};
+use super::frames::{KEY_ESC, KEY_LEFTALT, KEY_TAB, frame_of, setup};
 use super::{Session, Setup, window};
 
 /// A private session bus with AT-SPI's bus launcher on it and assistive
@@ -155,6 +155,35 @@ impl Buses {
         let mut line = String::new();
         BufReader::new(child.stdout.take()?).read_line(&mut line).ok()?;
         line.contains("listening").then_some(child)
+    }
+
+    /// An event listener that also says every node that gets the focus, as
+    /// a screen reader hears it: (name, role) as they come.
+    fn follow(&self) -> Option<(Ended, std::sync::mpsc::Receiver<(String, String)>)> {
+        let mut c = self.client(&["metator", "follow"]);
+        c.stdout(Stdio::piped());
+        std::os::unix::process::CommandExt::process_group(&mut c, 0);
+        let mut child = c.spawn().ok()?;
+        let mut out = BufReader::new(child.stdout.take()?);
+        let mut line = String::new();
+        out.read_line(&mut line).ok()?;
+        if !line.contains("listening") {
+            return None;
+        }
+        let (send, heard) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for line in out.lines() {
+                let Ok(line) = line else { break };
+                if let Ok(v) = serde_json::from_str::<Value>(&line) {
+                    let name = v["name"].as_str().unwrap_or("").to_owned();
+                    let role = v["role"].as_str().unwrap_or("").to_owned();
+                    if send.send((name, role)).is_err() {
+                        break;
+                    }
+                }
+            }
+        });
+        Some((Ended(child), heard))
     }
 
     /// The nodes of a window, read until `ready` holds (or the timeout).
@@ -338,6 +367,186 @@ fn frames_and_the_overview_are_read_and_pressed_over_at_spi() {
     s.key(KEY_ESC, false);
     s.wait_for("the overview left", |st| super::frames::shells(st) == 0);
     drop(listener);
+}
+
+/// The node of a window AT-SPI says has the focus, read until it is named
+/// `name` (or the timeout): its name.
+fn focused_node(buses: &Buses, window: &str, name: impl Fn(&str) -> bool) -> Option<String> {
+    let focused = |n: &Value| {
+        n["states"]
+            .as_array()
+            .is_some_and(|s| s.iter().any(|s| s == "focused"))
+            && n["depth"].as_u64().is_some_and(|d| d > 0)
+    };
+    let nodes = buses.tree_until(window, |nodes| {
+        nodes
+            .iter()
+            .any(|n| focused(n) && n["name"].as_str().is_some_and(&name))
+    });
+    let found = nodes
+        .iter()
+        .find(|n| focused(n))
+        .and_then(|n| n["name"].as_str())
+        .map(str::to_owned);
+    if !found.as_deref().is_some_and(&name) {
+        show(&nodes);
+    }
+    found
+}
+
+/// Waits until the screen reader heard the focus go to a node named
+/// `name`, and says what it heard meanwhile.
+fn heard(from: &std::sync::mpsc::Receiver<(String, String)>, name: &str) -> Result<(), Vec<(String, String)>> {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let mut all = Vec::new();
+    while let Some(left) = deadline.checked_duration_since(Instant::now()) {
+        match from.recv_timeout(left) {
+            Ok(event) => {
+                let found = event.0 == name;
+                all.push(event);
+                if found {
+                    return Ok(());
+                }
+            }
+            Err(_) => break,
+        }
+    }
+    Err(all)
+}
+
+const KEY_HOME: u32 = 102;
+const KEY_UP: u32 = 103;
+const KEY_LEFT: u32 = 105;
+const KEY_RIGHT: u32 = 106;
+const KEY_END: u32 = 107;
+const KEY_DOWN: u32 = 108;
+
+/// metator keeps the selection of the switcher, the overview and the
+/// window menu itself (it decides what a released Alt, Return or a click
+/// picks), and says where it is to AT-SPI as it moves
+/// (`Instance::set_focus`): the switcher's selected window, the overview's
+/// selected window, the menu's selected row are the focused node of their
+/// window on the bus, and a screen reader hears the focus go there.
+#[test]
+fn the_switcher_the_overview_and_the_menu_say_where_their_selection_is() {
+    let Some((bin, scenes)) = setup() else {
+        return;
+    };
+    let Some(buses) = Buses::start("a11y-focus") else {
+        eprintln!("skipped: no dbus-daemon, at-spi-bus-launcher or python3 with Atspi here");
+        return;
+    };
+    let bus = buses.address.clone();
+    let mut s = Session::start_with(
+        &bin,
+        Setup {
+            name: "a11y-focus",
+            limen_args: &[],
+            outputs: None,
+            // Free windows have title bars, for the menu's right click.
+            config: "[[rules]]\napp_id = \"*\"\nfloating = true\nsize = [360, 240]\n",
+            scenes: Some(&scenes),
+            files: &[],
+            env: &[
+                ("DBUS_SESSION_BUS_ADDRESS", &bus),
+                ("DBUS_SYSTEM_BUS_ADDRESS", "unix:path=/nonexistent"),
+            ],
+        },
+    );
+    for (app, colour) in [("a", "c84040"), ("b", "40c860"), ("c", "4060c8")] {
+        s.open_window(app, colour);
+    }
+    s.wait_for("c focused and framed", |st| {
+        window(st, "c").is_some_and(|w| w["focused"] == true) && frame_of(st, "c").is_some()
+    });
+    let (_follower, events) = buses.follow().expect("a screen reader's listener");
+
+    // The switcher: the window before the focused one is selected (b),
+    // then Tab moves the selection to a, then on round to c.
+    s.key(KEY_LEFTALT, true);
+    tap(&mut s, KEY_TAB);
+    s.wait_for("the switcher", |st| super::frames::shells(st) >= 1);
+    buses.wait_window("Switch windows");
+    let stub = |id: &'static str| move |n: &str| n == format!("stub {id}");
+    assert_eq!(
+        focused_node(&buses, "Switch windows", stub("b")).as_deref(),
+        Some("stub b"),
+        "the switcher's selection"
+    );
+    heard(&events, "stub b").unwrap_or_else(|h| panic!("the screen reader heard {h:?}, not stub b"));
+    tap(&mut s, KEY_TAB);
+    assert_eq!(
+        focused_node(&buses, "Switch windows", stub("a")).as_deref(),
+        Some("stub a"),
+        "the switcher's selection after Tab"
+    );
+    heard(&events, "stub a").unwrap_or_else(|h| panic!("the screen reader heard {h:?}, not stub a"));
+    // Back to c and let go: c stays focused.
+    tap(&mut s, KEY_TAB);
+    assert_eq!(focused_node(&buses, "Switch windows", stub("c")).as_deref(), Some("stub c"));
+    s.key(KEY_LEFTALT, false);
+    s.wait_for("the switcher gone, c focused", |st| {
+        super::frames::shells(st) == 0 && window(st, "c").is_some_and(|w| w["focused"] == true)
+    });
+
+    // The overview: the focused window is selected; the arrows move it.
+    s.ipc().request("action toggle-overview");
+    s.wait_for("the overview", |st| {
+        super::frames::shells(st) == 2 && super::frames::shell_focused(st)
+    });
+    buses.wait_window("Overview");
+    assert_eq!(
+        focused_node(&buses, "Overview", stub("c")).as_deref(),
+        Some("stub c"),
+        "the overview's selection"
+    );
+    let moved = |n: &str| n.starts_with("stub ") && n != "stub c";
+    tap(&mut s, KEY_RIGHT);
+    let mut other = focused_node(&buses, "Overview", moved);
+    if !other.as_deref().is_some_and(moved) {
+        // c was the last cell: the selection moves left instead.
+        tap(&mut s, KEY_LEFT);
+        other = focused_node(&buses, "Overview", moved);
+    }
+    let other = other.filter(|n| moved(n)).expect("the overview's selection moved by an arrow");
+    heard(&events, &other).unwrap_or_else(|h| panic!("the screen reader heard {h:?}, not {other}"));
+    tap(&mut s, KEY_ESC);
+    s.wait_for("the overview left", |st| super::frames::shells(st) == 0);
+
+    // The window menu: End selects its last row (Close), Home the first
+    // (Minimize), Down the next, Up back.
+    let st = s.settle();
+    let focused_app = ["a", "b", "c"]
+        .into_iter()
+        .find(|a| window(&st, a).is_some_and(|w| w["focused"] == true))
+        .expect("a focused window");
+    let at = super::frames::title(&st, focused_app);
+    s.click(at, super::BTN_RIGHT);
+    s.wait_for("the menu", |st| super::frames::menu_popup(st, focused_app).is_some());
+    buses.wait_window("Window menu");
+    tap(&mut s, KEY_END);
+    assert_eq!(
+        focused_node(&buses, "Window menu", |n| n == "Close").as_deref(),
+        Some("Close"),
+        "the menu's selection after End"
+    );
+    heard(&events, "Close").unwrap_or_else(|h| panic!("the screen reader heard {h:?}, not Close"));
+    tap(&mut s, KEY_HOME);
+    assert_eq!(
+        focused_node(&buses, "Window menu", |n| n == "Minimize").as_deref(),
+        Some("Minimize")
+    );
+    tap(&mut s, KEY_DOWN);
+    let second = focused_node(&buses, "Window menu", |n| n != "Minimize" && n != "Close" && !n.is_empty())
+        .expect("the second row focused");
+    tap(&mut s, KEY_UP);
+    assert_eq!(
+        focused_node(&buses, "Window menu", |n| n == "Minimize").as_deref(),
+        Some("Minimize"),
+        "back from {second}"
+    );
+    tap(&mut s, KEY_ESC);
+    s.wait_for("the menu closed", |st| super::frames::menu_popup(st, focused_app).is_none());
 }
 
 /// limen's keymap in a private configuration folder.

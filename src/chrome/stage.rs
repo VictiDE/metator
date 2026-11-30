@@ -234,6 +234,16 @@ pub trait Stage {
         let _ = (id, at);
     }
 
+    /// Where metator's own focus is in an exposed scene, for assistive
+    /// technologies: the zone of that name (the switcher's selected row,
+    /// the overview's selected window, the menu's selected row), or `None`
+    /// for the scene's own. metator keeps that focus itself (it decides
+    /// what a released Alt, Return or a click picks); the scene only draws
+    /// it, so without this a screen reader would not hear it move.
+    fn set_focus(&mut self, id: SceneId, zone: Option<&str>) {
+        let _ = (id, zone);
+    }
+
     /// Fires an event of the scene.
     fn emit(&mut self, id: SceneId, event: &str, value: Option<f32>);
 
