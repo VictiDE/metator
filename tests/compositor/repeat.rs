@@ -2,7 +2,8 @@
 //! runs again at the keyboard's repeat delay and rate while its key is held,
 //! each run applied in an update metator asks for, and stops on the release,
 //! on another binding's press, when the bindings are made again, at the
-//! lock, and when keys stop repeating. A binding without `repeat` runs once.
+//! lock (unless the binding works there), and when keys stop repeating; not
+//! when the focus changes. A binding without `repeat` runs once.
 
 use super::*;
 
@@ -218,24 +219,105 @@ fn the_repeat_stops_when_the_bindings_are_made_again() {
     assert_eq!(h.finish(), Exit::Finished);
 }
 
-/// The lock stops a repeat, also of a binding that works at the lock screen
-/// (what was held for the session is not run for the lock); after the
-/// unlock it does not come back.
+/// metator with four windows, the focus on the first: Super+Right has
+/// somewhere to go three times.
+fn four_columns() -> Harness {
+    let (mut h, _shared) = Harness::with_stage_keyboard();
+    h.fast_repeat();
+    for name in ["w1", "w2", "w3", "w4"] {
+        h.add_window(name);
+    }
+    h.update();
+    for _ in 0..3 {
+        h.press(0xff51, SUPER);
+        h.update();
+    }
+    h
+}
+
+fn focus_requests(log: &[Req]) -> Vec<&Req> {
+    log.iter().filter(|r| matches!(r, Req::Focus(_))).collect()
+}
+
+/// The lock stops the repeat of a binding that does not work at the lock
+/// screen; after the unlock it does not come back.
 #[test]
 fn the_repeat_stops_at_the_lock() {
+    let mut h = four_columns();
+    h.hold(KEY_RIGHT, SUPER);
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("w2"))), "{log:?}");
+    let log = h.next_run();
+    assert!(log.contains(&Req::Focus(s("w3"))), "{log:?}");
+    h.manager().session_locked();
+    let log = h.quiet_for(Duration::from_millis(200));
+    assert!(focus_requests(&log).is_empty(), "moved behind the lock: {log:?}");
+    h.manager().session_unlocked();
+    let log = h.quiet_for(Duration::from_millis(100));
+    assert!(focus_requests(&log).is_empty(), "moved after the unlock: {log:?}");
+    h.let_go(KEY_RIGHT, SUPER);
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+/// Found in a soak run: a repeat's run queued for the next update when limen
+/// locks the session (`session_locked` comes in that update's events) is
+/// not applied behind the lock.
+#[test]
+fn a_repeat_queued_when_the_lock_comes_is_not_applied() {
+    let mut h = four_columns();
+    h.hold(KEY_RIGHT, SUPER);
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("w2"))), "{log:?}");
+    // The first repeat is queued: metator asks for the update to apply it.
+    let dirty = h.fake.dirty_requests;
+    h.pump_until("a repeat to be queued", |f| f.dirty_requests > dirty);
+    h.manager().session_locked();
+    let log = h.update();
+    assert!(focus_requests(&log).is_empty(), "the queued run was applied: {log:?}");
+    let log = h.quiet_for(Duration::from_millis(200));
+    assert!(focus_requests(&log).is_empty(), "{log:?}");
+    h.manager().session_unlocked();
+    h.let_go(KEY_RIGHT, SUPER);
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+/// A binding that works at the lock screen (the volume keys) goes on
+/// repeating through the lock: limen keeps its key the binding's and sends
+/// its release, which stops it there.
+#[test]
+fn a_binding_that_works_locked_repeats_through_the_lock_until_released() {
     let mut h = session();
     h.hold(VOLUME_UP, 0);
     h.update();
     h.next_run();
-    let runs = h.volume_ups();
+    assert_eq!(h.volume_ups(), 2);
     h.manager().session_locked();
+    h.next_run();
+    h.next_run();
+    assert_eq!(h.volume_ups(), 4, "it repeats while locked");
+    h.let_go(VOLUME_UP, 0);
     h.quiet_for(Duration::from_millis(200));
+    h.quiet_for(Duration::from_millis(50));
+    assert_eq!(h.volume_ups(), 4, "nothing runs after the release");
     h.manager().session_unlocked();
-    h.quiet_for(Duration::from_millis(100));
-    assert!(h.volume_ups() <= runs + 1, "{} runs after {runs}", h.volume_ups());
-    let after_lock = h.volume_ups();
-    h.quiet_for(Duration::from_millis(100));
-    assert_eq!(h.volume_ups(), after_lock);
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
+/// A focus change by other means (the socket, the pointer, a new window)
+/// does not stop a repeat: a held key goes on from the new focus, as in
+/// niri; only the release, another binding, the bindings going, the lock
+/// and a rate of 0 stop it.
+#[test]
+fn a_focus_change_by_other_means_does_not_stop_the_repeat() {
+    let mut h = session();
+    h.hold(VOLUME_UP, 0);
+    h.update();
+    h.add_window("w2");
+    h.update();
+    let runs = h.volume_ups();
+    h.next_run();
+    assert_eq!(h.volume_ups(), runs + 1);
+    h.let_go(VOLUME_UP, 0);
     assert_eq!(h.finish(), Exit::Finished);
 }
 

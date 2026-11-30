@@ -30,8 +30,16 @@
 //! - its binding object goes: a new list from the configuration or the
 //!   scripts, or its seat removed (limen sends no `released` for a binding
 //!   that is gone);
-//! - the session is locked (a binding that may work at the lock screen
-//!   repeats again once it is pressed there).
+//! - the session is locked, unless the binding works at the lock screen
+//!   (`allow_when_locked`: limen keeps its key the binding's through the
+//!   lock and sends its `released`, so it goes on until then). A run
+//!   already queued for the update that brings `session_locked` is dropped
+//!   ([`Pending::Repeat`]), and a run is queued only once the events read
+//!   are dispatched, so the lock is known first (found in a soak run).
+//!
+//! A focus change by other means (the pointer, the socket, a window opened
+//! or closed) does not stop a repeat, as in niri: a held volume key goes on,
+//! and a held focus or move binding goes on from the new focus.
 //!
 //! # The lock and shortcuts inhibitors
 //!
@@ -308,13 +316,24 @@ impl KeyBindings {
         self.repeat
     }
 
-    /// The session was locked or unlocked. The lock stops a repeat: what
-    /// was held down for the session is not run for the lock screen.
-    pub fn set_locked(&mut self, locked: bool) {
+    /// The session was locked or unlocked. The lock stops the repeat of a
+    /// binding that does not work at the lock screen: what was held down
+    /// for the session is not run behind the lock. One that does
+    /// (`allow_when_locked`) goes on until its key is released: limen keeps
+    /// the key the binding's through the lock and sends its `released`.
+    /// Whether a repeat goes on (false: none, or it stopped here, and a run
+    /// of it already queued is not to be applied).
+    pub fn set_locked(&mut self, locked: bool) -> bool {
         self.locked = locked;
-        if locked {
+        let works_locked = self
+            .held
+            .as_ref()
+            .and_then(|h| self.registered.get(&h.binding))
+            .is_some_and(|r| r.when_locked);
+        if locked && !works_locked {
             self.stop_repeat("the session was locked");
         }
+        self.held.is_some()
     }
 
     /// When the binding held down runs again, if one repeats.
@@ -401,10 +420,16 @@ impl Wm {
     /// Runs what a binding runs, as a press does: a chrome action at once
     /// (the switcher stays open while the chord's modifiers are held), the
     /// rest in the next update.
-    fn run_bound(&mut self, action: Bound, modifiers: u32) {
-        tracing::debug!("binding pressed: {:?}", action);
+    /// A repeat's run (`repeat`) is queued as [`Pending::Repeat`], so the
+    /// lock can take it back before its update.
+    fn run_bound(&mut self, action: Bound, modifiers: u32, repeat: bool) {
+        tracing::debug!("binding {}: {:?}", if repeat { "repeated" } else { "pressed" }, action);
         let action = match action {
             Bound::Action(action) => action,
+            Bound::Script(call) if repeat => {
+                self.pending.push(Pending::Repeat(Bound::Script(call)));
+                return;
+            }
             Bound::Script(call) => {
                 self.pending.push(Pending::Script(call));
                 return;
@@ -412,6 +437,7 @@ impl Wm {
         };
         match crate::chrome::settings::ChromeAction::of(&action) {
             Some(chrome) => self.chrome_action(chrome, Some(modifiers)),
+            None if repeat => self.pending.push(Pending::Repeat(Bound::Action(action))),
             None => self.pending.push(Pending::Action(action)),
         }
     }
@@ -420,7 +446,7 @@ impl Wm {
     /// and asks for the update that applies it.
     pub(crate) fn repeat_binding(&mut self) {
         if let Some((action, modifiers)) = self.bindings.repeat_now(Instant::now()) {
-            self.run_bound(action, modifiers);
+            self.run_bound(action, modifiers, true);
             self.manager.update_dirty();
         }
     }
@@ -438,7 +464,7 @@ impl Dispatch<LimenKeyBindingV1, ()> for Wm {
         match event {
             limen_key_binding_v1::Event::Pressed => {
                 if let Some((action, modifiers)) = wm.bindings.pressed(&proxy.id(), Instant::now()) {
-                    wm.run_bound(action, modifiers);
+                    wm.run_bound(action, modifiers, false);
                 }
             }
             limen_key_binding_v1::Event::Released => wm.bindings.released(&proxy.id()),

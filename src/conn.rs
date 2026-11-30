@@ -152,6 +152,9 @@ pub enum Pending {
     Script(crate::script::Call),
     /// A touchpad gesture (`bindings::gesture`).
     Gesture(crate::bindings::gesture::GestureEvent),
+    /// A held binding's repeated run (`bindings` module docs): dropped if
+    /// the session locks before the update that would apply it.
+    Repeat(crate::bindings::Bound),
 }
 
 /// How many of the model's last inputs the connection keeps for the log.
@@ -328,6 +331,7 @@ impl Wm {
             matches!(
                 p,
                 Pending::Action(_)
+                    | Pending::Repeat(_)
                     | Pending::Gesture(_)
                     | Pending::Input(Input::Command(_) | Input::PointerBinding { .. } | Input::PointerOpStarted { .. })
             )
@@ -356,6 +360,8 @@ impl Wm {
                 Pending::Action(action) => self.run_action(action),
                 Pending::Script(call) => self.scripts_call(&call),
                 Pending::Gesture(event) => self.gesture_event(event),
+                Pending::Repeat(crate::bindings::Bound::Action(action)) => self.run_action(action),
+                Pending::Repeat(crate::bindings::Bound::Script(call)) => self.scripts_call(&call),
             }
         }
         // The first update brought back the windows the previous metator
@@ -871,7 +877,12 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
             }
             Event::SessionLocked => {
                 tracing::info!("session locked");
-                wm.bindings.set_locked(true);
+                // A repeat's run already queued for the update that brings
+                // this event is not applied behind the lock
+                // (found in a soak run), unless its binding works at the lock screen.
+                if !wm.bindings.set_locked(true) {
+                    wm.pending.retain(|p| !matches!(p, Pending::Repeat(_)));
+                }
             }
             Event::SessionUnlocked => {
                 tracing::info!("session unlocked");
@@ -1015,6 +1026,9 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
             if let Err(e) = dispatched {
                 return dispatch_error(e);
             }
+            // A held binding's run, once the events read are dispatched: a
+            // `session_locked` read with them is known first.
+            wm.repeat_binding();
             wm.write_resume(false);
             if let Some(exit) = wm.exit {
                 wm.write_resume(true);
@@ -1113,7 +1127,6 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
                 wm.watchdog.end();
             }
 
-            wm.repeat_binding();
             // A held window was quiet long enough: its hold ends here, and
             // an update takes its newest hints.
             let now = wm.wire.now();
