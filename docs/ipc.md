@@ -87,6 +87,8 @@ The layout, column, snapping, workspace and scratchpad actions are `[[bindings]]
     {
       "name": "DP-1",
       "focused": true,
+      "primary": true,
+      "pointer": true,
       "rect": [0, 0, 1920, 1080],
       "usable_area": [0, 40, 1920, 1040],
       "workspaces": [
@@ -122,7 +124,7 @@ The layout, column, snapping, workspace and scratchpad actions are `[[bindings]]
 ```
 
 - `mode`: `tiling` or `stacking`, one for the whole system. `layout`: the layout of the focused output's shown workspace; `layouts`: every layout `set-layout` takes. Each workspace has its own layout: `layout` and `layout_state` of the workspace.
-- `outputs`, in the order they appeared. `name` is the connector name when metator could learn it from the output's `wl_output` (version 4, `name`); until then, and on compositors without it, `wl_output-N` (the global's name). `focused`: new windows open here. `primary`: the compositor's primary output (limen.toml `[[output]] primary = true`, else the one at the layout's origin): the session starts there, and workspaces whose output goes move there when no other output has focus. Rectangles are `[x, y, width, height]` in global logical pixels; `usable_area` is what is left beside the bar.
+- `outputs`, in the order they appeared. `name` is the connector name when metator could learn it from the output's `wl_output` (version 4, `name`); until then, and on compositors without it, `wl_output-N` (the global's name). `focused`: new windows open here. `primary`: the compositor's primary output (limen.toml `[[output]] primary = true`, else the one at the layout's origin): the session starts there, and workspaces whose output goes move there when no other output has focus. `pointer`: the pointer is on it (or, past every output's edge, it is the nearest), as limen last said where the pointer is: limen sends the position with every update it starts, so with the update that carries a key binding's press (the shell opens the launcher a key summons where the pointer is), a click on a window, a window that comes or goes; a move alone starts none (unless `[focus] follows_mouse`, whose pointer tracking starts one when the window under the pointer changes), so between updates it is where the pointer was at the last one. False on every output until limen first said; while the session is locked limen does not say it, and it stays where it was. Rectangles are `[x, y, width, height]` in global logical pixels; `usable_area` is what is left beside the bar.
 - `workspaces` of an output, top to bottom. Workspaces are dynamic: there is always exactly one empty workspace at the end, and an empty workspace elsewhere goes away once it is left, so `index` changes as workspaces come and go; `id` does not (ids are never reused). `active`: shown on its output (each output shows one). `occupied`: has windows. `urgent`: a window on it asks for attention. `focused`: holds the focused window.
 - `name` of a workspace: its name for a workspace named in the settings (which stays when empty), else `null`.
 - `layout_state` of a workspace, what its layout says about itself: `count` (tiled windows; for columns, columns), `index` (the active window's place from 1, for columns the active column's: monocle shows window `index` of `count`), `tabbed` (columns: the active column shows its windows as tabs), and for the layouts that have them `ratio` (master area, first split; two decimals), `masters`, `orientation` (`left`, `top`, `right`, `bottom`). Fields a layout has no notion of are left out.
@@ -138,7 +140,7 @@ After `subscribe`: `{"ok":true}`, then `{"event":"state","state":STATE}` with ev
 
 | Event | Fields | When |
 |---|---|---|
-| `workspaces` | `outputs` (as in the state) | outputs or workspaces changed: one appeared or went, shown, occupied, urgent, focused |
+| `workspaces` | `outputs` (as in the state) | outputs or workspaces changed: one appeared or went, shown, occupied, urgent, focused; the pointer crossed to another output (not a move on one) |
 | `focus` | `focus` (as in the state, or `null`) | another window has focus, or the focused one changed title, app id or state |
 | `mode` | `mode`, `layout` | the mode or the focused workspace's layout changed |
 | `attention` | `attention` (as in the state) | a window began or stopped asking for attention |
