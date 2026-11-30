@@ -44,13 +44,22 @@ pub enum ScriptRequest {
     },
 }
 
-/// What the IPC asks of a named output.
+/// What the IPC asks of a named output, or of a window named by its
+/// identifier (`windows[].id` in the state).
 #[derive(Debug, Clone, PartialEq)]
 pub enum OutputRequest {
     /// `focus-workspace N OUTPUT`: show workspace N (from 1) there and focus it.
     FocusWorkspace { workspace: usize, output: String },
     /// `focus-output NAME`.
     Focus(String),
+    /// `focus-window ID`: show its workspace, bring it back if it is
+    /// minimized, focus it (what the switcher and the overview do).
+    FocusWindow(String),
+    /// `close-window ID`: ask that window to close.
+    CloseWindow(String),
+    /// `minimize-window ID`: hide it until it is focused again, as its own
+    /// request to be minimized would.
+    MinimizeWindow(String),
 }
 
 /// Which keyboard layout `switch-layout` asks for (N from 0, as the

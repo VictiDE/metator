@@ -38,7 +38,7 @@ $ metator msg subscribe
 
 ### Actions
 
-Every action victi-config can bind, by the name `metator.toml` uses (the same names; the actions with arguments take them as words): `close-window`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `move-column-left`, `move-column-right`, `toggle-mode`, `toggle-floating`, `switch-workspace-up`, `switch-workspace-down`, `consume-into-column-left`, `consume-into-column-right`, `expel-from-column`, `grow-column`, `shrink-column`, `move-window-to-workspace-up`, `move-window-to-workspace-down`, `focus-output-left`, `focus-output-right`, `toggle-maximize`, `toggle-fullscreen`, `move-window-to-output-left`, `move-window-to-output-right`, `switcher-next`, `switcher-previous`, `toggle-overview`, `focus-workspace N`, `spawn PROGRAM [ARGS...]` and `switch-layout [next|N]` (a binding's `keyboard_layout`); and two that only the socket has, for outputs by name: `focus-workspace N OUTPUT` and `focus-output OUTPUT`. `toggle-maximize` and the ones after it do this:
+Every action victi-config can bind, by the name `metator.toml` uses (the same names; the actions with arguments take them as words): `close-window`, `focus-left`, `focus-right`, `focus-up`, `focus-down`, `move-column-left`, `move-column-right`, `toggle-mode`, `toggle-floating`, `switch-workspace-up`, `switch-workspace-down`, `consume-into-column-left`, `consume-into-column-right`, `expel-from-column`, `grow-column`, `shrink-column`, `move-window-to-workspace-up`, `move-window-to-workspace-down`, `focus-output-left`, `focus-output-right`, `toggle-maximize`, `toggle-fullscreen`, `move-window-to-output-left`, `move-window-to-output-right`, `switcher-next`, `switcher-previous`, `toggle-overview`, `focus-workspace N`, `spawn PROGRAM [ARGS...]` and `switch-layout [next|N]` (a binding's `keyboard_layout`); and the ones only the socket has, for outputs by name: `focus-workspace N OUTPUT` and `focus-output OUTPUT`; and for windows by their `id` (as `windows[].id` says): `focus-window ID`, `close-window ID` and `minimize-window ID`. `toggle-maximize` and the ones after it do this:
 
 | Action | What it does |
 |---|---|
@@ -48,6 +48,9 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
 | `focus-workspace N` | shows workspace N (from 1) of the focused output; past the last, the empty one at the end |
 | `focus-workspace N OUTPUT` | the same on the output with that connector name (`DP-1`, as `outputs[].name` says), which takes focus; an unknown name does nothing |
 | `focus-output OUTPUT` | focuses the output with that connector name and what had focus on its shown workspace |
+| `focus-window ID` | that window: its workspace is shown on its output, it is brought back if it is minimized, and it takes focus (what the switcher and the overview do); an unknown id does nothing |
+| `close-window ID` | asks that window to close (`xdg_toplevel.close`, so it may ask to save first); `close-window` alone is the focused window's |
+| `minimize-window ID` | hides that window as its own request to be minimized would (in either mode: it leaves the tiled layout; its workspace keeps it); `focus-window ID` brings it back |
 | `switch-layout next` / `switch-layout N` | the keyboard's next layout (after the last, the first; also `switch-layout` alone), or layout N (from 0, as `keyboard.layout` counts; one past the last is ignored), for every client (`limen_seat_v1.set_keyboard_layout`) |
 | `switcher-next`, `switcher-previous` | opens the window switcher, or moves its selection; from the socket no modifier is held, so it stays open until Return, Escape or a click |
 | `toggle-overview` | opens or leaves the overview of the focused output |
@@ -151,7 +154,7 @@ A client that reads too slowly does not hold metator up: events queue for it; a 
 
 ## Versioning
 
-`version` (in the state and the `version` reply) is 1. Additions that old clients can ignore (a new field, a new event, a new request, a new action) keep the version. Added within version 1 so far: `layouts`, `windows[].pid`, `switch-layout` without an argument, each workspace's `layout`, `layout_state`, `name` and `window_ids`, `windows` and its event, metator's own actions, `focus-workspace NAME`, `script` requests and events, scripts' actions and layouts by name. Anything that changes or removes what is described here raises it. Clients should ignore fields and events they do not know.
+`version` (in the state and the `version` reply) is 1. Additions that old clients can ignore (a new field, a new event, a new request, a new action) keep the version. Added within version 1 so far: `layouts`, `focus-window ID`, `close-window ID`, `minimize-window ID`, `windows[].pid`, `switch-layout` without an argument, each workspace's `layout`, `layout_state`, `name` and `window_ids`, `windows` and its event, metator's own actions, `focus-workspace NAME`, `script` requests and events, scripts' actions and layouts by name. Anything that changes or removes what is described here raises it. Clients should ignore fields and events they do not know.
 
 ## Later: `ext-workspace-v1`
 

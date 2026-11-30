@@ -259,6 +259,8 @@ pub enum Input {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Command {
     CloseWindow,
+    /// Ask this window to close (the shell's dock, by its identifier).
+    CloseWindowId(WindowId),
     Focus(Direction),
     MoveColumn(Horizontal),
     ToggleMode,
@@ -1572,6 +1574,11 @@ impl Model {
             Command::CloseWindow => {
                 if let Some(focus) = self.focus {
                     self.effects.push(Effect::Close(focus));
+                }
+            }
+            Command::CloseWindowId(id) => {
+                if self.windows.contains_key(&id) {
+                    self.effects.push(Effect::Close(id));
                 }
             }
             Command::Focus(direction) => self.focus_direction(direction),

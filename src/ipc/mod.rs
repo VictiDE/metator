@@ -77,7 +77,8 @@ pub enum Request {
     Subscribe,
     Action(victi_config::Action),
     /// An action on a named output (`focus-workspace N OUTPUT`,
-    /// `focus-output NAME`).
+    /// `focus-output NAME`) or window (`focus-window ID`, `close-window ID`,
+    /// `minimize-window ID`).
     OnOutput(crate::inbox::OutputRequest),
     /// `script list|reload|disable NAME|enable NAME|eval CODE`, or an
     /// action whose name only a script may know; answered by the main
@@ -165,6 +166,17 @@ pub fn parse(line: &str) -> Result<Request, String> {
                 ("focus-output", [output]) => return Ok(Request::OnOutput(OutputRequest::Focus(output.clone()))),
                 ("focus-output", _) => {
                     return Err("action \"focus-output\" needs an output name: focus-output NAME".into());
+                }
+                ("focus-window", [id]) => return Ok(Request::OnOutput(OutputRequest::FocusWindow(id.clone()))),
+                ("focus-window", _) => {
+                    return Err("action \"focus-window\" needs a window's id: focus-window ID".into());
+                }
+                ("close-window", [id]) => return Ok(Request::OnOutput(OutputRequest::CloseWindow(id.clone()))),
+                ("minimize-window", [id]) => {
+                    return Ok(Request::OnOutput(OutputRequest::MinimizeWindow(id.clone())));
+                }
+                ("minimize-window", _) => {
+                    return Err("action \"minimize-window\" needs a window's id: minimize-window ID".into());
                 }
                 _ => {}
             }
@@ -538,6 +550,33 @@ mod tests {
             Ok(Request::OnOutput(crate::inbox::OutputRequest::Focus("HDMI-A-1".into())))
         );
         assert!(parse("action focus-output").is_err());
+        assert_eq!(
+            parse("action focus-window limen-window-7"),
+            Ok(Request::OnOutput(crate::inbox::OutputRequest::FocusWindow(
+                "limen-window-7".into()
+            )))
+        );
+        assert!(parse("action focus-window").is_err());
+        assert_eq!(
+            parse("action close-window limen-window-7"),
+            Ok(Request::OnOutput(crate::inbox::OutputRequest::CloseWindow(
+                "limen-window-7".into()
+            )))
+        );
+        assert!(
+            matches!(
+                parse("action close-window"),
+                Ok(Request::Action(victi_config::Action::CloseWindow))
+            ),
+            "without an id it is the focused window's, as before"
+        );
+        assert_eq!(
+            parse("action minimize-window w2"),
+            Ok(Request::OnOutput(crate::inbox::OutputRequest::MinimizeWindow(
+                "w2".into()
+            )))
+        );
+        assert!(parse("action minimize-window").is_err());
         assert!(parse("action").is_err());
         assert!(parse("").is_err());
     }

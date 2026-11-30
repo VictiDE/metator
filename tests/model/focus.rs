@@ -99,6 +99,18 @@ fn close_window_asks_the_focused_window_to_close() {
 }
 
 #[test]
+fn close_window_id_asks_that_window_to_close() {
+    let mut model = model(Mode::Tiling);
+    add(&mut model, 1);
+    add(&mut model, 2);
+    command(&mut model, Command::CloseWindowId(w(1)));
+    assert_eq!(model.take_effects(), [Effect::Close(w(1))], "not the focused one");
+    assert_eq!(model.focus(), Some(w(2)));
+    command(&mut model, Command::CloseWindowId(w(9)));
+    assert!(model.take_effects().is_empty(), "a window that is not there");
+}
+
+#[test]
 fn moving_a_column_moves_the_focused_window() {
     let mut model = model(Mode::Tiling);
     add(&mut model, 1);

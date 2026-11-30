@@ -867,22 +867,35 @@ impl Wm {
                 },
                 Inbound::OnOutput(request) => {
                     use crate::inbox::OutputRequest;
+                    use crate::model::Command;
                     let id = |name: &str| self.model.outputs().iter().find(|o| o.key == name).map(|o| o.id);
-                    let command = match &request {
-                        OutputRequest::FocusWorkspace { workspace, output } => {
-                            id(output).map(|output| crate::model::Command::FocusWorkspaceOn {
+                    let window = |ident: &str| {
+                        self.model
+                            .windows()
+                            .find(|w| w.info.identifier.as_deref() == Some(ident))
+                            .map(|w| w.id)
+                    };
+                    let input = match &request {
+                        OutputRequest::FocusWorkspace { workspace, output } => id(output).map(|output| {
+                            Input::Command(Command::FocusWorkspaceOn {
                                 output,
                                 workspace: *workspace,
                             })
-                        }
-                        OutputRequest::Focus(output) => id(output).map(crate::model::Command::FocusOutputId),
+                        }),
+                        OutputRequest::Focus(output) => id(output).map(|o| Input::Command(Command::FocusOutputId(o))),
+                        OutputRequest::FocusWindow(w) => window(w).map(|w| Input::Command(Command::FocusWindow(w))),
+                        OutputRequest::CloseWindow(w) => window(w).map(|w| Input::Command(Command::CloseWindowId(w))),
+                        OutputRequest::MinimizeWindow(w) => window(w).map(|id| Input::Request {
+                            id,
+                            request: crate::model::Request::Minimize,
+                        }),
                     };
-                    match command {
-                        Some(command) => {
-                            self.pending.push(Pending::Input(Input::Command(command)));
+                    match input {
+                        Some(input) => {
+                            self.pending.push(Pending::Input(input));
                             dirty = true;
                         }
-                        None => tracing::info!("ipc: {request:?}: no such output"),
+                        None => tracing::info!("ipc: {request:?}: no such output or window"),
                     }
                 }
                 Inbound::Chrome(message) => self.chrome_message(message),
