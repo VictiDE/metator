@@ -704,6 +704,9 @@ fn a_flick_on_another_output_moves_its_strip_only() {
     assert_eq!(s % 318.0, 0.0, "a snap point: {s}");
     assert!(s < 1272.0);
     let r = rect(&t, m.focus().unwrap().0);
-    assert!(r.x >= 1920 && r.x + r.w <= 1920 + 1280, "shown whole on its output: {r:?}");
+    assert!(
+        r.x >= 1920 && r.x + r.w <= 1920 + 1280,
+        "shown whole on its output: {r:?}"
+    );
     assert_eq!((1..=3).map(|n| rect(&t, n)).collect::<Vec<_>>(), left);
 }
