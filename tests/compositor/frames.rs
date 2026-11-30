@@ -338,7 +338,7 @@ impl Harness {
         let stage_shared = shared;
         self.connect_with(MetatorConfig::default(), None, move |options| {
             setup(options);
-            options.chrome.stage = Some(Box::new(move |_| {
+            options.chrome.stage = Some(Box::new(move |_, _| {
                 let (wake, waker) = UnixStream::pair().map_err(|e| e.to_string())?;
                 wake.set_nonblocking(true).map_err(|e| e.to_string())?;
                 *stage_shared.waker.lock().unwrap() = Some(waker);

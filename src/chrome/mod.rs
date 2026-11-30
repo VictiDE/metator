@@ -86,13 +86,18 @@ use geometry::{ButtonLayout, Clip, Insets, Look, LookState, Metrics};
 use settings::{ChromeAction, ChromeSettings, Hint};
 use stage::{Committed, Kind, Role, SceneId, Stage, StageEvent, Ticket, Value, View};
 
-/// Makes the scene runtime once the connection is up.
-pub type StageFactory = Box<dyn FnOnce(&Connection) -> Result<Box<dyn Stage>, String> + Send>;
+/// Makes the scene runtime once the connection is up, with metator's own
+/// registry's globals: the runtime binds what it needs through them, so the
+/// connection keeps one `wl_registry` (the protocol cannot destroy one, and
+/// the compositor keeps every registry for as long as the connection lives).
+pub type StageFactory = Box<dyn FnOnce(&Connection, &GlobalList) -> Result<Box<dyn Stage>, String> + Send>;
 
 /// The scene runtime of the binary: scaena, with the scenes of the
 /// victi-shell checkout or installation at `root`.
 pub fn scaena(root: PathBuf) -> StageFactory {
-    Box::new(move |conn| scaena::ScaenaStage::new(conn, root).map(|s| Box::new(s) as Box<dyn Stage>))
+    Box::new(move |conn, globals| {
+        scaena::ScaenaStage::new(conn, globals, root).map(|s| Box::new(s) as Box<dyn Stage>)
+    })
 }
 
 /// How metator's own surfaces are set up for one run.
@@ -419,7 +424,7 @@ impl Chrome {
                 tracing::warn!("chrome: no wl_compositor on this connection; windows keep their own decorations");
                 None
             }
-            (Some(make), Some(_)) => match make(conn) {
+            (Some(make), Some(_)) => match make(conn, globals) {
                 Ok(stage) => Some(stage),
                 Err(e) => {
                     tracing::warn!("chrome: no scene runtime ({e}); windows keep their own decorations");

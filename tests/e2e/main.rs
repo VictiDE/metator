@@ -29,6 +29,7 @@ mod frames;
 mod gestures;
 mod maximize;
 mod menu;
+mod objects;
 mod outputs;
 mod polish;
 mod script;

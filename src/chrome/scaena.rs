@@ -37,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use pleamar::embed::{self, Event, Events, Host, Instance, InstanceId, Options, Scene, Sheet};
 use wayland_client::Connection;
+use wayland_client::globals::GlobalList;
 
 use super::stage::{
     BeforeCommit, Committed, Kind, Pointer, Role, SceneId, Stage, StageEvent, Ticket, Typed, Value, View,
@@ -174,10 +175,11 @@ fn spawn(name: &str, f: impl FnOnce() + Send + 'static) {
 }
 
 impl ScaenaStage {
-    /// scaena's side of the connection; the scenes are read from `root`
-    /// (victi-shell) when first needed.
-    pub fn new(conn: &Connection, root: PathBuf) -> Result<ScaenaStage, String> {
-        let host = Host::new(conn).map_err(|e| format!("scaena: {e}"))?;
+    /// scaena's side of the connection, bound through metator's own registry
+    /// (`globals`); the scenes are read from `root` (victi-shell) when first
+    /// needed.
+    pub fn new(conn: &Connection, globals: &GlobalList, root: PathBuf) -> Result<ScaenaStage, String> {
+        let host = Host::with_globals(conn, globals).map_err(|e| format!("scaena: {e}"))?;
         let events = Events::new().map_err(|e| format!("scaena: {e}"))?;
         let (to_break, to_hang) = kinds_to_break();
         let (wake, waker) = UnixStream::pair().map_err(|e| format!("scaena: {e}"))?;
