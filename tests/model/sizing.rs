@@ -334,3 +334,32 @@ fn other_layouts_propose_at_most_the_maximum_and_keep_their_cells() {
     assert_eq!(targets.windows[&w(3)].clip, Some(Size::new(slot.w, slot.h)));
     assert_eq!(rect(&targets, 3).size(), slot.size());
 }
+
+/// The dock's minimize and `focus-window` (bring back): the window comes
+/// back as a new column next to the active one, sized by its hints as a new
+/// window would be, and leaves no width behind when it is minimized.
+#[test]
+fn a_window_the_dock_brings_back_gets_a_column_its_hints_allow() {
+    use metator::model::Request;
+    let mut model = model(Mode::Tiling);
+    add(&mut model, 1);
+    open(&mut model, 2, (1200, 0), (0, 0));
+    add(&mut model, 3);
+    model.targets();
+    model.apply(Input::Request {
+        id: w(2),
+        request: Request::Minimize,
+    });
+    let targets = model.targets();
+    assert_eq!(rect(&targets, 1).w, 948);
+    assert_eq!(rect(&targets, 3).w, 948);
+    command(&mut model, Command::FocusWindow(w(1)));
+    command(&mut model, Command::FocusWindow(w(2)));
+    let targets = model.targets();
+    assert_eq!(model.focus(), Some(w(2)));
+    let r = rect(&targets, 2);
+    assert_eq!(r.w, 1200, "its minimum: {r:?}");
+    assert!(r.x >= 0 && r.x + r.w <= 1920, "shown whole: {r:?}");
+    // Its column is next to 1's, before 3's.
+    assert!(rect(&targets, 1).x < r.x && r.x < rect(&targets, 3).x);
+}
