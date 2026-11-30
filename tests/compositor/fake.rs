@@ -590,6 +590,9 @@ impl Dispatch<LimenNodeV1, NodeData> for Fake {
         use limen_node_v1::Request;
         let name = data.window.clone();
         if let Request::Destroy = request {
+            // A node destroyed in direct mode leaves it, as with end_direct
+            // (limen_node_v1.destroy).
+            state.direct.remove(&name);
             state.record(Req::NodeDestroyed(name));
             return;
         }

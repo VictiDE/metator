@@ -5,6 +5,8 @@
 //! cancelled swipe springing back, and a layout without a strip. Four
 //! fingers and the overview are in `frames.rs` (they need the scenes).
 
+use proptest::prelude::*;
+
 use super::*;
 
 impl Harness {
@@ -231,4 +233,200 @@ fn three_fingers_across_without_a_strip_focus_a_neighbour() {
     assert_eq!(focus_of(&log), None, "{log:#?}");
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
     assert_eq!(h.finish(), Exit::Finished);
+}
+
+/// What happens between two updates in the property below.
+#[derive(Debug, Clone)]
+enum Op {
+    Open,
+    /// The n-th open window commits a size.
+    Commit(usize, i32, i32),
+    Close(usize),
+    /// One of the default key bindings (the n-th that does not start a
+    /// program), pressed and released.
+    Key(usize),
+    Begin(u32),
+    Move(f64, f64),
+    End(bool, f64, f64),
+    /// A second output comes (beside the first) or goes.
+    Output,
+    /// A configuration reload: centring, the default layout, gaps.
+    Reload(u8, u8, u8),
+    /// An update between the events.
+    Update,
+}
+
+fn op() -> impl Strategy<Value = Op> {
+    let motion = prop_oneof![-40.0..40.0f64, -900.0..900.0f64, Just(-20000.0), Just(20000.0)];
+    prop_oneof![
+        3 => Just(Op::Open),
+        2 => (0..8usize, 50..2400i32, 50..1400i32).prop_map(|(i, w, h)| Op::Commit(i, w, h)),
+        2 => (0..8usize).prop_map(Op::Close),
+        4 => (0..64usize).prop_map(Op::Key),
+        3 => prop_oneof![3 => Just(3u32), 1 => Just(4u32)].prop_map(Op::Begin),
+        5 => (motion.clone(), motion).prop_map(|(dx, dy)| Op::Move(dx, dy)),
+        3 => (prop::bool::weighted(0.2), -4000.0..4000.0f64, -4000.0..4000.0f64)
+            .prop_map(|(c, vx, vy)| Op::End(c, vx, vy)),
+        1 => Just(Op::Output),
+        1 => (0..3u8, 0..3u8, 0..3u8).prop_map(|(a, b, c)| Op::Reload(a, b, c)),
+        5 => Just(Op::Update),
+    ]
+}
+
+/// The default bindings that do not start a program: (keysym, modifiers).
+fn keys() -> Vec<(u32, u32)> {
+    MetatorConfig::default()
+        .bindings
+        .iter()
+        .filter(|b| !matches!(b.action, victi_config::Action::Spawn { .. }))
+        .filter_map(|b| metator::bindings::keys::chord(&b.chord))
+        .collect()
+}
+
+fn reloaded(centre: u8, layout: u8, gap: u8) -> MetatorConfig {
+    let mut config = MetatorConfig::default();
+    config.columns.centre = [
+        victi_config::Centre::Never,
+        victi_config::Centre::Always,
+        victi_config::Centre::OnOverflow,
+    ][centre as usize % 3];
+    config.layout.default = [
+        victi_config::LayoutKind::Columns,
+        victi_config::LayoutKind::Monocle,
+        victi_config::LayoutKind::MasterStack,
+    ][layout as usize % 3];
+    config.columns.gap = f64::from(gap) * 8.0;
+    config
+}
+
+/// Swipes against the real connection (`Wm::gesture_event`,
+/// `Wm::sync_gesture`), begun, moved and ended between anything else:
+/// windows opening, committing and closing, key bindings (focus, mode,
+/// layouts, workspaces, outputs, fullscreen, tabs), a second output coming
+/// and going, configuration reloads; gestures that overlap, never end, or
+/// lose their strip, workspace or output on the way. After every update:
+/// no protocol error (direct mode opened twice, positions or an end
+/// outside it), at most one strip in direct mode while a gesture is under
+/// way, and none once it ended (I-E4).
+fn swipes(ops: &[Op]) -> Result<(), String> {
+    let keys = keys();
+    let (tx, rx) = mpsc::channel();
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), Some(rx));
+    desktop(&mut h);
+    h.update();
+    let mut open: Vec<String> = Vec::new();
+    let mut next = 0;
+    let mut second: Option<LimenOutputV1> = None;
+    let mut fingers: Option<u32> = None;
+    let mut current = MetatorConfig::default();
+    for (i, op) in ops.iter().enumerate() {
+        match op {
+            Op::Open => {
+                next += 1;
+                let name = format!("w{next}");
+                h.add_window(&name);
+                open.push(name);
+            }
+            Op::Commit(n, w, hh) => {
+                if !open.is_empty() {
+                    let name = open[n % open.len()].clone();
+                    h.resize(&name, *w, *hh);
+                }
+            }
+            Op::Close(n) => {
+                if !open.is_empty() {
+                    let name = open.remove(n % open.len());
+                    h.close(&name);
+                }
+            }
+            Op::Key(k) => {
+                let (keysym, modifiers) = keys[k % keys.len()];
+                if h.fake.binding(keysym, modifiers).is_some() {
+                    h.press(keysym, modifiers);
+                }
+            }
+            Op::Begin(f) => {
+                // limen ends one gesture before it begins the next; a
+                // binding that never saw the end is ended by a cancel.
+                if let Some(old) = fingers.take() {
+                    h.swipe_end(old, true, 0.0, 0.0);
+                }
+                h.swipe_begin(*f);
+                fingers = Some(*f);
+            }
+            Op::Move(dx, dy) => {
+                if let Some(f) = fingers {
+                    h.swipe_move(f, *dx, *dy);
+                }
+            }
+            Op::End(cancelled, vx, vy) => {
+                if let Some(f) = fingers.take() {
+                    h.swipe_end(f, *cancelled, *vx, *vy);
+                }
+            }
+            Op::Output => match second.take() {
+                Some(output) => output.removed(),
+                None => second = Some(h.add_output(31, (1920, 0, 1280, 720), (1920, 0, 1280, 720))),
+            },
+            Op::Reload(c, l, g) => {
+                let config = reloaded(*c, *l, *g);
+                if config != current {
+                    current = config.clone();
+                    let asked = h.fake.dirty_requests;
+                    tx.send(ConfigEvent::Updated(config)).unwrap();
+                    h.pump_until("update_dirty", |f| f.dirty_requests > asked);
+                }
+            }
+            Op::Update => {}
+        }
+        if matches!(
+            op,
+            Op::Update | Op::Open | Op::Close(_) | Op::Key(_) | Op::Output | Op::Reload(..)
+        ) || i == ops.len() - 1
+        {
+            h.update();
+            let errors = std::mem::take(&mut h.fake.errors);
+            if !errors.is_empty() {
+                return Err(format!("op {i} {op:?}: protocol errors {errors:?}"));
+            }
+            let direct = h.fake.direct.clone();
+            if fingers.is_none() && !direct.is_empty() {
+                return Err(format!("op {i} {op:?}: no gesture, but {direct:?} in direct mode"));
+            }
+            if direct.len() > 1 {
+                return Err(format!("op {i} {op:?}: {direct:?} in direct mode at once"));
+            }
+        }
+    }
+    // The fingers come up: nothing stays in direct mode.
+    if let Some(f) = fingers {
+        h.swipe_end(f, false, 0.0, 0.0);
+        h.update();
+        if !h.fake.direct.is_empty() {
+            return Err(format!(
+                "the last gesture ended, but {:?} in direct mode",
+                h.fake.direct
+            ));
+        }
+    }
+    if !h.fake.errors.is_empty() {
+        return Err(format!("protocol errors {:?}", h.fake.errors));
+    }
+    assert_eq!(h.finish(), Exit::Finished);
+    Ok(())
+}
+
+proptest! {
+    #![proptest_config(proptest::test_runner::Config {
+        cases: std::env::var("METATOR_PROPTEST_CASES").ok().and_then(|v| v.parse().ok()).unwrap_or(16),
+        failure_persistence: Some(Box::new(proptest::test_runner::FileFailurePersistence::Off)),
+        ..proptest::test_runner::Config::default()
+    })]
+
+    /// I-E4 against the real connection.
+    #[test]
+    fn swipes_between_anything_leave_no_strip_in_direct_mode(ops in prop::collection::vec(op(), 1..60)) {
+        swipes(&ops).map_err(proptest::test_runner::TestCaseError::fail)?;
+    }
 }
