@@ -75,6 +75,9 @@ pub struct Wire {
     /// A keyboard layout asked for from the shell's socket, sent in the
     /// next update.
     pub(crate) switch_layout: Option<crate::inbox::LayoutChoice>,
+    /// `toggle-keyboard-shortcuts-inhibit` ran: sent in the next update
+    /// (`limen_seat_v1.toggle_shortcuts_inhibitor`).
+    pub(crate) toggle_inhibitor: bool,
     /// Inputs that follow the one just given to the model (where a window
     /// that was there before metator goes: [`Input::Restore`]).
     pub(crate) after: Vec<Input>,
@@ -129,6 +132,7 @@ impl Wire {
             last_direct: BTreeMap::new(),
             groups: BTreeMap::new(),
             switch_layout: None,
+            toggle_inhibitor: false,
             after: Vec::new(),
             bells: Vec::new(),
             proposals: BTreeMap::new(),
@@ -641,6 +645,14 @@ impl Wm {
                 seat.proxy.set_keyboard_layout(index);
             }
         }
+        // The focused surface's shortcuts inhibitor let go, or taken
+        // again: the compositor acts on whichever surface has the keyboard
+        // once this update's focus is applied, on each seat.
+        if std::mem::take(&mut self.wire.toggle_inhibitor) {
+            for seat in self.mirror.seats.values() {
+                seat.proxy.toggle_shortcuts_inhibitor();
+            }
+        }
         // Focus follows the mouse: limen starts an update when the window
         // under the pointer changes, and reports where the pointer is with
         // it (a move alone starts none). Off, the window under the pointer
@@ -872,6 +884,8 @@ impl Wm {
                     name: seat.layouts.get(layout as usize).cloned().unwrap_or_default(),
                     layouts: seat.layouts.clone(),
                     layout,
+                    caps_lock: seat.locks & 1 != 0,
+                    num_lock: seat.locks & 2 != 0,
                 })
             });
             state.overlays = self.chrome_overlays();

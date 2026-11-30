@@ -1,10 +1,10 @@
 //! Seats as the compositor reports them.
 
 use limen_protocols::window_management::client::limen_seat_v1::{self, LimenSeatV1};
-use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
+use wayland_client::{Connection, Dispatch, Proxy, QueueHandle, WEnum};
 
 use crate::conn::{Pending, Wm};
-use crate::model::{Input, WindowId};
+use crate::model::{Input, SwitchKind, WindowId};
 
 use super::{Mirror, SeatId};
 
@@ -27,6 +27,9 @@ pub struct MirrorSeat {
     /// and the active one (`keyboard_layout`), for the shell.
     pub layouts: Vec<String>,
     pub layout: Option<u32>,
+    /// The lock keys that are on (`keyboard_locks`: 1 Caps Lock, 2 Num
+    /// Lock).
+    pub locks: u32,
 }
 
 impl Mirror {
@@ -44,6 +47,7 @@ impl Mirror {
                 tracking: None,
                 layouts: Vec::new(),
                 layout: None,
+                locks: 0,
             },
         );
         id
@@ -135,6 +139,28 @@ impl Dispatch<LimenSeatV1, ()> for Wm {
             Event::KeyboardLayout { index } => {
                 if let Some(seat) = wm.mirror.seats.get_mut(&id) {
                     seat.layout = Some(index);
+                }
+            }
+            // Each starts an update of its own, after which the shell hears
+            // it (the `keyboard` event, `switches`).
+            Event::KeyboardLocks { locks } => {
+                if let Some(seat) = wm.mirror.seats.get_mut(&id) {
+                    seat.locks = match locks {
+                        WEnum::Value(l) => l.bits(),
+                        WEnum::Unknown(bits) => bits,
+                    } & 3;
+                }
+            }
+            Event::SwitchToggled { kind, state } => {
+                let kind = match kind {
+                    WEnum::Value(limen_seat_v1::SwitchKind::Lid) => Some(SwitchKind::Lid),
+                    WEnum::Value(limen_seat_v1::SwitchKind::TabletMode) => Some(SwitchKind::TabletMode),
+                    _ => None,
+                };
+                let on = matches!(state, WEnum::Value(limen_seat_v1::SwitchState::On));
+                match kind {
+                    Some(kind) => wm.pending.push(Pending::Input(Input::Switch { kind, on })),
+                    None => tracing::debug!("seat {}: a switch of a kind not known: {kind:?}", id.0),
                 }
             }
             other => tracing::trace!("seat {}: ignored {other:?}", id.0),

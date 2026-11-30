@@ -63,6 +63,25 @@ pub enum Vertical {
     Down,
 }
 
+/// A switch of the seat's input devices (`limen_seat_v1.switch_kind`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum SwitchKind {
+    /// A laptop's lid: on while it is closed.
+    Lid,
+    /// A convertible's tablet mode: on while it is in tablet mode.
+    TabletMode,
+}
+
+impl SwitchKind {
+    /// Its name on the shell's socket and in scripts.
+    pub fn name(self) -> &'static str {
+        match self {
+            SwitchKind::Lid => "lid",
+            SwitchKind::TabletMode => "tablet_mode",
+        }
+    }
+}
+
 /// Which output, from another one: beside it, above or below it, or the
 /// next or previous one in the order of their places (left to right, then
 /// top to bottom, round).
@@ -268,6 +287,14 @@ pub enum Input {
     /// have focus asks for attention until it gets it.
     Bell {
         id: WindowId,
+    },
+    /// A switch of a seat's input devices changed (`limen_seat_v1.switch_toggled`):
+    /// a laptop's lid closed (`on`) or opened, a convertible put in tablet
+    /// mode or out of it. metator only keeps it, for the shell and the
+    /// scripts' `switch` hook; the compositor acts on it by its own policy.
+    Switch {
+        kind: SwitchKind,
+        on: bool,
     },
     Command(Command),
     /// New layout parameters from the configuration.
@@ -558,6 +585,14 @@ pub struct Model {
     focus: Option<WindowId>,
     /// How many times focus went to another window ([`Window::focused_at`]).
     focus_count: u64,
+    /// The switches the compositor said, as it last said them
+    /// ([`Input::Switch`]); a kind no device has is not here.
+    switches: BTreeMap<SwitchKind, bool>,
+    /// Every switch change in order, numbered from 1 (the last 64): the
+    /// scripts' `switch` hook hears each, also a lid closed and opened
+    /// again within one update.
+    switch_log: std::collections::VecDeque<(u64, SwitchKind, bool)>,
+    switch_count: u64,
     focused_output: Option<OutputId>,
     /// The primary output ([`Input::OutputPrimary`]).
     primary: Option<OutputId>,
@@ -661,6 +696,9 @@ impl Model {
             restored_mode: false,
             focus_chosen: false,
             focus_count: 0,
+            switches: BTreeMap::new(),
+            switch_log: std::collections::VecDeque::new(),
+            switch_count: 0,
             restored_tiles: BTreeMap::new(),
             restored_seen: BTreeMap::new(),
             restored_full: BTreeSet::new(),
@@ -760,6 +798,26 @@ impl Model {
         self.focus
     }
 
+    /// A switch's state as the compositor last said it (on: the lid
+    /// closed, tablet mode), `None` when it said nothing of that kind.
+    pub fn switch(&self, kind: SwitchKind) -> Option<bool> {
+        self.switches.get(&kind).copied()
+    }
+
+    /// How many switch changes there have been.
+    pub fn switch_count(&self) -> u64 {
+        self.switch_count
+    }
+
+    /// The switch changes after the first `count`, in order (at most the
+    /// last 64).
+    pub fn switch_changes_since(&self, count: u64) -> impl Iterator<Item = (SwitchKind, bool)> + '_ {
+        self.switch_log
+            .iter()
+            .filter(move |(n, ..)| *n > count)
+            .map(|&(_, k, on)| (k, on))
+    }
+
     pub fn focused_output(&self) -> Option<OutputId> {
         self.focused_output
     }
@@ -850,6 +908,7 @@ impl Model {
                 | Input::WindowInfo { .. }
                 | Input::Urgent { .. }
                 | Input::Bell { .. }
+                | Input::Switch { .. }
         ) {
             self.external = true;
         }
@@ -927,6 +986,14 @@ impl Model {
                 if let Some(window) = self.windows.get_mut(&id) {
                     window.urgent |= !focused;
                 }
+            }
+            Input::Switch { kind, on } => {
+                self.switches.insert(kind, on);
+                self.switch_count += 1;
+                if self.switch_log.len() == 64 {
+                    self.switch_log.pop_front();
+                }
+                self.switch_log.push_back((self.switch_count, kind, on));
             }
             Input::Command(command) => self.command(command),
             Input::Params(params) => {

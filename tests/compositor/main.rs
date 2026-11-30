@@ -12,6 +12,7 @@ mod gestures;
 mod menu;
 mod popups;
 mod repeat;
+mod rev5;
 mod script;
 mod sizing;
 mod takeover;

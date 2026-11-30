@@ -33,10 +33,21 @@
 //! - the session is locked (a binding that may work at the lock screen
 //!   repeats again once it is pressed there).
 //!
+//! # The lock and shortcuts inhibitors
+//!
+//! Each binding tells the compositor its switches once it is made
+//! (`limen_key_binding_v1.set_switches`, revision 5 of the protocol):
+//! `when_locked` from `allow_when_locked` (only `spawn` and `switch-layout`
+//! may have it; the compositor still keeps every key a password could need),
+//! `not_inhibitable` from `allow_inhibiting = false` (the lock, the session
+//! menu and `toggle-keyboard-shortcuts-inhibit` by default, so the way out
+//! of a window that takes every key always works). A binding with neither
+//! sends nothing: none is the protocol's default. A reload makes every
+//! binding again, so its switches go with it.
+//!
 //! A `pressed` that comes while the session is locked runs nothing unless
-//! the binding has `allow_when_locked`: limen sends none today (revision 4
-//! of the protocol triggers no binding while locked); this is metator's own
-//! check, the same rule the compositor applies.
+//! the binding has `allow_when_locked`: the compositor sends none for the
+//! others; this is metator's own check of the same rule.
 
 pub mod actions;
 pub mod gesture;
@@ -46,7 +57,7 @@ pub mod pointer;
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use limen_protocols::window_management::client::limen_key_binding_v1::{self, LimenKeyBindingV1};
+use limen_protocols::window_management::client::limen_key_binding_v1::{self, LimenKeyBindingV1, Switches};
 use limen_protocols::window_management::client::limen_seat_v1::{LimenSeatV1, Modifiers};
 use victi_config::{Action, Binding, Chord};
 use wayland_client::backend::ObjectId;
@@ -124,6 +135,23 @@ struct Entry {
     action: Bound,
     repeat: bool,
     when_locked: bool,
+    /// `allow_inhibiting = false`: it works over a window that inhibits
+    /// keyboard shortcuts.
+    not_inhibitable: bool,
+}
+
+impl Entry {
+    /// The switches the compositor is told (`set_switches`).
+    fn switches(&self) -> Switches {
+        let mut flags = Switches::None;
+        if self.when_locked {
+            flags |= Switches::WhenLocked;
+        }
+        if self.not_inhibitable {
+            flags |= Switches::NotInhibitable;
+        }
+        flags
+    }
 }
 
 impl KeyBindings {
@@ -148,6 +176,7 @@ impl KeyBindings {
                 action: Bound::Action(b.action.clone()),
                 repeat: b.repeat,
                 when_locked: b.allow_when_locked,
+                not_inhibitable: !b.allow_inhibiting,
             })
             .collect();
         for (chord, bound) in &self.scripted {
@@ -157,6 +186,7 @@ impl KeyBindings {
                     action: bound.clone(),
                     repeat: false,
                     when_locked: false,
+                    not_inhibitable: false,
                 });
             }
         }
@@ -202,11 +232,15 @@ impl KeyBindings {
                 tracing::warn!("no keysym known for the key of \"{}\"; binding skipped", entry.chord);
                 continue;
             };
-            // `allow_when_locked` and `allow_inhibiting` are the
-            // compositor's to apply; revision 4 of the protocol has no way
-            // to say them (limen's docs/lock-security.md).
             let proxy = seat.get_key_binding(keysym, Modifiers::from_bits_truncate(modifiers), qh, ());
             proxy.enable();
+            // `allow_when_locked` and `allow_inhibiting` are the
+            // compositor's to apply (limen's docs/lock-security.md); none
+            // is its default.
+            let switches = entry.switches();
+            if !switches.is_empty() {
+                proxy.set_switches(switches);
+            }
             self.registered.insert(
                 proxy.id(),
                 Registered {

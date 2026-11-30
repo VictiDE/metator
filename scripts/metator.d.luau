@@ -177,6 +177,7 @@ export type EventName =
 	| "output-removed"
 	| "title-changed"
 	| "urgent"
+	| "switch"
 
 export type Event = {
 	event: EventName,
@@ -185,6 +186,10 @@ export type Event = {
 	old: string?,
 	output: { id: number, name: string }?,
 	workspace: { id: number, index: number, name: string? }?,
+	-- "switch": which ("lid", "tablet_mode") and whether it is on (the lid
+	-- closed, in tablet mode).
+	kind: string?,
+	on: boolean?,
 }
 
 export type WindowRef = number | { id: number }

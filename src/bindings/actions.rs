@@ -209,8 +209,8 @@ pub enum Dispatch {
     /// sent with the update).
     KeyboardLayout(LayoutChoice),
     /// Let the focused window's keyboard shortcuts inhibitor go, or take
-    /// effect again: the compositor's to do, and revision 4 of the
-    /// window-management protocol has no request for it.
+    /// effect again: the compositor's to do
+    /// (`limen_seat_v1.toggle_shortcuts_inhibitor`).
     ShortcutsInhibitor,
 }
 

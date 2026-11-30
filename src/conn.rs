@@ -489,9 +489,14 @@ impl Wm {
                     self.model.apply(Input::Command(command));
                 }
             }
-            actions::Dispatch::ShortcutsInhibitor => tracing::info!(
-                "toggle-keyboard-shortcuts-inhibit: the compositor cannot be asked for it yet (it needs the next revision of the window-management protocol)"
-            ),
+            actions::Dispatch::ShortcutsInhibitor => {
+                // Update state: sent in this update (`sync_more`), or in
+                // the next one when this runs after it.
+                self.wire.toggle_inhibitor = true;
+                if !self.in_update {
+                    self.manager.update_dirty();
+                }
+            }
             actions::Dispatch::KeyboardLayout(choice) => {
                 // Update state: sent in this update (`sync_more`), or in
                 // the next one when this runs after it.

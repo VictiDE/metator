@@ -492,3 +492,48 @@ fn the_stores_go_into_the_state_file_beside_the_remembered_places() {
     assert!(metator::state_file::load_scripts(&path).is_empty());
     let _ = std::fs::remove_file(&path);
 }
+
+/// A laptop's lid and tablet mode (`limen_seat_v1.switch_toggled`): the
+/// `switch` hook hears every change in order, a lid closed and opened
+/// again within one update too, and may act on it.
+#[test]
+fn the_switch_hook_hears_every_change_of_a_switch() {
+    use metator::model::SwitchKind;
+    let scripts = scripts(&[(
+        "lid",
+        r#"
+metator.store.log = {}
+metator.on("switch", function(ev)
+    table.insert(metator.store.log, ev.kind .. (if ev.on then " on" else " off"))
+    if ev.kind == "lid" and ev.on then metator.run("toggle-mode") end
+end)
+"#,
+    )]);
+    let mut model = model(&scripts);
+    assert_eq!(model.switch(SwitchKind::Lid), None);
+    let mode = model.mode();
+    update(&mut model, &scripts, |m| {
+        m.apply(Input::Switch {
+            kind: SwitchKind::Lid,
+            on: true,
+        });
+        m.apply(Input::Switch {
+            kind: SwitchKind::Lid,
+            on: false,
+        });
+        m.apply(Input::Switch {
+            kind: SwitchKind::TabletMode,
+            on: true,
+        });
+    });
+    assert_eq!(
+        store(&scripts, "lid")["log"],
+        json!(["lid on", "lid off", "tablet_mode on"])
+    );
+    assert_ne!(model.mode(), mode, "the hook ran an action");
+    assert_eq!(model.switch(SwitchKind::Lid), Some(false));
+    assert_eq!(model.switch(SwitchKind::TabletMode), Some(true));
+    // Nothing new: no event.
+    update(&mut model, &scripts, |_| {});
+    assert_eq!(store(&scripts, "lid")["log"].as_array().map(Vec::len), Some(3));
+}

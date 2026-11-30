@@ -34,6 +34,8 @@ pub struct State {
     /// The keyboard's layouts and the active one, once the compositor has
     /// said them (`limen_seat_v1.keyboard_layouts`).
     pub keyboard: Option<KeyboardState>,
+    /// The seat's switches: a laptop's lid, tablet mode.
+    pub switches: SwitchesState,
     /// How far the windows are from settling (`crate::settle`).
     pub settling: SettlingState,
     /// Which of metator's own overlays (the switcher, the overview, the
@@ -88,13 +90,25 @@ pub struct SettlingState {
 }
 
 /// The keyboard layouts of the (first) seat: their names as xkb gives them
-/// (`English (US)`), the active one's index and name. Caps lock and num
-/// lock are not in the window-management protocol: not here.
+/// (`English (US)`), the active one's index and name; whether Caps Lock and
+/// Num Lock are on, as the keyboard's lights show them
+/// (`limen_seat_v1.keyboard_locks`; off until the compositor says).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct KeyboardState {
     pub layouts: Vec<String>,
     pub layout: u32,
     pub name: String,
+    pub caps_lock: bool,
+    pub num_lock: bool,
+}
+
+/// The seat's switches as the compositor last said them: `true` on (the
+/// lid closed, in tablet mode), `false` off, `null` when no device has that
+/// switch.
+#[derive(Debug, Clone, PartialEq, Default, Serialize)]
+pub struct SwitchesState {
+    pub lid: Option<bool>,
+    pub tablet_mode: Option<bool>,
 }
 
 /// One window with where it is drawn and what it is (`windows` in the
@@ -387,6 +401,10 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
         attention,
         windows,
         keyboard: None,
+        switches: SwitchesState {
+            lid: model.switch(crate::model::SwitchKind::Lid),
+            tablet_mode: model.switch(crate::model::SwitchKind::TabletMode),
+        },
         settling: SettlingState {
             limit: crate::settle::LIMIT,
             windows: model

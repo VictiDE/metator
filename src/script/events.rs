@@ -25,6 +25,7 @@ pub const NAMES: &[&str] = &[
     "output-removed",
     "title-changed",
     "urgent",
+    "switch",
 ];
 
 #[derive(Debug, Clone, PartialEq)]
@@ -47,6 +48,8 @@ pub struct Digest {
     windows: BTreeMap<WindowId, WindowDigest>,
     focus: Option<WindowId>,
     outputs: BTreeMap<OutputId, OutputDigest>,
+    /// How many switch changes the model had seen.
+    switches: u64,
 }
 
 /// The model's digest now.
@@ -67,6 +70,7 @@ pub fn digest(model: &Model) -> Digest {
             })
             .collect(),
         focus: model.focus(),
+        switches: model.switch_count(),
         outputs: model
             .outputs()
             .iter()
@@ -150,6 +154,12 @@ pub fn between(before: &Digest, after: &Digest, model: &Model) -> Vec<(&'static 
     for (id, o) in &before.outputs {
         if !after.outputs.contains_key(id) {
             out.push(("output-removed", json!({ "output": output_json(*id, o) })));
+        }
+    }
+    // Every change of a switch, in order, none merged.
+    if after.switches > before.switches {
+        for (kind, on) in model.switch_changes_since(before.switches) {
+            out.push(("switch", json!({ "kind": kind.name(), "on": on })));
         }
     }
     out

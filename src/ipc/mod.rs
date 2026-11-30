@@ -263,10 +263,14 @@ pub fn events(old: Option<&State>, new: &State) -> Vec<Value> {
     if old.is_none_or(|o| o.windows != new.windows) {
         out.push(json!({ "event": "windows", "windows": new.windows }));
     }
-    // The active layout (the shell's on-screen display shows it as it
-    // changes); caps lock and num lock are not in limen's protocol.
+    // The active layout and the lock keys (the shell's on-screen display
+    // shows them as they change).
     if new.keyboard.is_some() && old.is_none_or(|o| o.keyboard != new.keyboard) {
         out.push(json!({ "event": "keyboard", "keyboard": new.keyboard }));
+    }
+    // A lid closed or opened, tablet mode on or off.
+    if old.is_some_and(|o| o.switches != new.switches) {
+        out.push(json!({ "event": "switches", "switches": new.switches }));
     }
     // The shell's dock hides while the switcher, the overview or the
     // window menu is open.

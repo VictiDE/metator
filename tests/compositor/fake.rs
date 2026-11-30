@@ -109,6 +109,10 @@ pub enum Req {
     Confine(String, Option<u32>, bool),
     /// `set_keyboard_layout`.
     KeyboardLayout(u32),
+    /// `set_switches` of a key binding (keysym, modifiers, flags).
+    Switches(u32, u32, u32),
+    /// `toggle_shortcuts_inhibitor`.
+    ToggleInhibitor,
     /// `set_pointer_tracking` (0 none, 1 windows).
     PointerTracking(u32),
     Other(String),
@@ -223,6 +227,8 @@ pub struct BindingState {
     pub modifiers: u32,
     pub enabled: bool,
     pub destroyed: bool,
+    /// Its switches (`set_switches`): 1 when locked, 2 not inhibitable.
+    pub switches: u32,
 }
 
 /// The compositor's state.
@@ -763,6 +769,7 @@ impl Dispatch<limen_seat_v1::LimenSeatV1, ()> for Fake {
                     modifiers,
                     enabled: false,
                     destroyed: false,
+                    switches: 0,
                 });
                 state.record(Req::NewBinding(keysym, modifiers));
             }
@@ -810,6 +817,7 @@ impl Dispatch<limen_seat_v1::LimenSeatV1, ()> for Fake {
                     }
                     Request::ClearFocus => state.record(Req::ClearFocus),
                     Request::SetKeyboardLayout { index } => state.record(Req::KeyboardLayout(index)),
+                    Request::ToggleShortcutsInhibitor => state.record(Req::ToggleInhibitor),
                     Request::SetPointerTracking { mode } => {
                         let mode = match mode {
                             wayland_server::WEnum::Value(m) => m as u32,
@@ -866,6 +874,16 @@ impl Dispatch<LimenKeyBindingV1, BindingData> for Fake {
                 if state.update_state("key binding disable") {
                     state.bindings[data.index].enabled = false;
                     state.record(Req::Disable(keysym, modifiers));
+                }
+            }
+            Request::SetSwitches { flags } => {
+                if state.update_state("key binding set_switches") {
+                    let flags = match flags {
+                        wayland_server::WEnum::Value(f) => f.bits(),
+                        wayland_server::WEnum::Unknown(f) => f,
+                    };
+                    state.bindings[data.index].switches = flags;
+                    state.record(Req::Switches(keysym, modifiers, flags));
                 }
             }
             other => state.record(Req::Other(format!("binding {other:?}"))),
