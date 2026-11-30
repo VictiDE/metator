@@ -29,7 +29,7 @@ Statements the design implies, each checked by `tests/properties` (the `properti
 - **I-F2** The focused output is the focused window's.
 - **I-F3** A workspace's focus history holds its own windows, once each, none minimized; what it remembers as focused is one of its windows.
 - **I-F5** Nothing has focus only when the focused output shows no window that can take it (not minimized, not hidden by its layout, not one a rule kept from taking focus when it opened, nor one a restart brought back while nothing had focus: `Model::focus_lost`). The connection checks it after the inputs of every update and repairs it, logging once (found in a soak run); the tests check it without the repair.
-- **I-F6** The focused window is seen: no window that covers its output (a fullscreen window its workspace's focus is on, `Model::covers_output`) hides it, unless it is that window's dialog (down the chain). Nothing else may cover it either way: a fullscreen window its workspace's focus left is shown in its own place (I-G5). The session's lock is limen's: it covers everything on purpose and is not the model's.
+- **I-F6** The focused window is seen: no window that covers its output (a fullscreen window its workspace's focus is on, `Model::covers_output`) hides it, unless it is that window's dialog (down the chain); and in the stacking order limen is told (`Targets::stack`), no fullscreen window of its output, covering or shown in its own place, is above it where its middle is drawn, among free windows and over tiled ones (its own dialogs and the windows it is a dialog of aside). The second half was added after the soak found a floating (or stacking-mode) fullscreen window stacked over a new window that took focus (`victi-soak loop fullscreen 60 --seed 967`): the first half only knew covering windows, and a fullscreen window that focus left was stacked as the others. The session's lock is limen's: it covers everything on purpose and is not the model's.
 - **I-F7** Every window can be reached: from where any sequence ends, focus-left/right/up/down on the focused output's strip of columns reach every tiled window of its shown workspace (the first column, up and down each column, right to the next), and `focus-window` (the switcher, the overview, the dock) reaches every window that is not minimized, on any workspace and output; every step keeps every invariant, I-F6 among them (`model::reach_every_window`). Found broken by the maintainer on 0.2.3 (focus went under the fullscreen window, which stayed over the output); written down then.
 - **I-F4** A window with a modal dialog open is not focused (the dialog is). Not asserted for dialogs that became modal, or got their parent, after they opened, nor while rules keep windows from taking focus.
 
@@ -52,7 +52,7 @@ Statements the design implies, each checked by `tests/properties` (the `properti
 
 ## Stacking
 
-- **I-S1** A fullscreen window that covers its output (I-G5) is above every window not its own dialog; one its workspace's focus left is stacked as the others.
+- **I-S1** A fullscreen window that covers its output (I-G5) is above every window not its own dialog; one its workspace's focus left is below every window but its dialogs (one that is a dialog itself stays above its parent).
 - **I-S2** A dialog is above its parent.
 - **I-S3** A window kept on top is above the others (fullscreen windows and dialogs aside).
 - **I-S4** In tiling mode, floating windows are above tiled ones.
