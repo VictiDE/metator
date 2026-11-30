@@ -168,6 +168,11 @@ impl Input {
     }
 
     /// Where the pointer is on a window's frame, if it is there.
+    /// Which of metator's surfaces has the keyboard.
+    pub fn keyboard_on(&self) -> Option<Owner> {
+        self.keyboard_on
+    }
+
     pub fn pointer_on_frame(&self, id: WindowId) -> Option<(f64, f64)> {
         (self.pointer_on == Some(Owner::Frame(id))).then_some(self.at)
     }

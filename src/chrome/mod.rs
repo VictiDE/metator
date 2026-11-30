@@ -2238,6 +2238,12 @@ impl Wm {
         match stage.start(Kind::Menu, vec![view], &values) {
             Ok(scene) => {
                 stage.expose(scene, MENU_NAME, Role::Dialog);
+                // limen gives the popup the keyboard with its grab, which
+                // may be before its scene started: told now, so the menu is
+                // the active window for assistive technologies.
+                if self.chrome.input.keyboard_on() == Some(input::Owner::Menu) {
+                    stage.keyboard_focus(scene, 0, true);
+                }
                 let p = self
                     .chrome
                     .menu
