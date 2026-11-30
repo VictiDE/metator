@@ -36,6 +36,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
+use std::time::{Duration, Instant};
 
 use limen_protocols::window_management::client::limen_decoration_v1::LimenDecorationV1;
 use limen_protocols::window_management::client::limen_layer_v1::LimenLayerV1;
@@ -77,6 +78,9 @@ pub struct Options {
     /// Where the shell's socket listens (`crate::ipc::socket_path`); none
     /// without it.
     pub ipc_socket: Option<PathBuf>,
+    /// Where what a restarted metator takes back is kept
+    /// (`crate::resume_file`); none: nothing is kept.
+    pub resume_file: Option<crate::resume_file::ResumeFile>,
     /// Frames, the switcher and the overview (`crate::chrome`); nothing is
     /// drawn without a scene runtime.
     pub chrome: ChromeOptions,
@@ -96,6 +100,7 @@ impl Options {
             config_events: None,
             spawn: Box::new(actions::spawn),
             ipc_socket: None,
+            resume_file: None,
             chrome: ChromeOptions::default(),
             scripts: crate::script::Settings::default(),
             script_texts: Vec::new(),
@@ -149,6 +154,16 @@ pub enum Pending {
     Gesture(crate::bindings::gesture::GestureEvent),
 }
 
+/// The state file of `crate::resume_file`, as the connection keeps it.
+#[derive(Default)]
+struct Resuming {
+    file: Option<crate::resume_file::ResumeFile>,
+    /// What the previous metator kept, until the first update applies it.
+    read: Option<crate::model::Resume>,
+    written: Option<crate::model::Resume>,
+    due: Option<Instant>,
+}
+
 /// The window manager's state on one connection.
 pub struct Wm {
     pub(crate) manager: LimenWindowManagerV1,
@@ -174,6 +189,10 @@ pub struct Wm {
     /// Where the remembered sizes and places (and the scripts' stores) go,
     /// and the versions written.
     state_file: Option<(PathBuf, (u64, u64))>,
+    /// The state file a restarted metator reads (`crate::resume_file`):
+    /// what was read from it, for the first update; what was written last;
+    /// when the next write is due.
+    resume: Resuming,
     /// The mirror's stacking order may differ from the compositor's: a node
     /// was made after the first update for a window placed before metator
     /// bound, which keeps its old place in the compositor's order. The next
@@ -235,6 +254,7 @@ impl Wm {
             in_update: false,
             updates: 0,
             state_file: state_file.map(|p| (p, (0, 0))),
+            resume: Resuming::default(),
             stack_unknown: false,
             exit: None,
         })
@@ -304,6 +324,14 @@ impl Wm {
                 Pending::Gesture(event) => self.gesture_event(event),
             }
         }
+        // The first update brought back the windows the previous metator
+        // left, by their tags, and which had focus: then what the state
+        // file kept (with none, the layouts still take back their active
+        // windows once the focus is known).
+        if self.updates == 0 {
+            let state = self.resume.read.take().unwrap_or_default();
+            self.model.apply(Input::Resume(Box::new(state)));
+        }
         // The scripts' hooks for what this update changed; their bindings.
         self.watchdog.step("the scripts' hooks");
         self.scripts_end(before, qh);
@@ -343,6 +371,44 @@ impl Wm {
         self.scripts_after();
         self.watchdog.step("the state file");
         self.save_state_file();
+        self.resume_changed();
+    }
+
+    /// The state for a restarted metator changed: written a moment later
+    /// (`resume_file::DEBOUNCE`), so a burst of changes is written once.
+    fn resume_changed(&mut self) {
+        if self.resume.file.is_none() || self.resume.due.is_some() {
+            return;
+        }
+        let now = self.model.resume_state();
+        if self.resume.written.as_ref() != Some(&now) {
+            self.resume.due = Some(Instant::now() + crate::resume_file::DEBOUNCE);
+        }
+    }
+
+    /// How long the main loop may sleep before the state file is due.
+    fn resume_timeout(&self) -> Option<Duration> {
+        self.resume.due.map(|at| at.saturating_duration_since(Instant::now()))
+    }
+
+    /// Writes the state file when it is due (and now, with `force`).
+    fn write_resume(&mut self, force: bool) {
+        let due = self.resume.due.is_some_and(|at| at <= Instant::now());
+        if !(due || (force && self.resume.due.is_some())) {
+            return;
+        }
+        self.resume.due = None;
+        let Some(file) = &self.resume.file else {
+            return;
+        };
+        let now = self.model.resume_state();
+        if self.resume.written.as_ref() == Some(&now) {
+            return;
+        }
+        match file.write(&now) {
+            Ok(()) => self.resume.written = Some(now),
+            Err(e) => tracing::warn!("state file {}: not written ({e})", file.path.display()),
+        }
     }
 
     /// Runs an action (a binding's, the socket's, a script's).
@@ -836,6 +902,12 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
         Wire::new(globals, wire_options, model)
     })
     .map_err(Error::Io)?;
+    if let Some(file) = options.resume_file {
+        wm.resume.read = file.load();
+        // What it says now is what it said: nothing to write until a change.
+        wm.resume.written = wm.resume.read.clone();
+        wm.resume.file = Some(file);
+    }
     wm.chrome_start_watchers();
     if let Some(scripts) = wm.model.scripts().cloned() {
         wm.script = crate::script::glue::Glue::start(&scripts, || wm.wire.inbox_sender());
@@ -852,7 +924,9 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
             if let Err(e) = dispatched {
                 return dispatch_error(e);
             }
+            wm.write_resume(false);
             if let Some(exit) = wm.exit {
+                wm.write_resume(true);
                 wm.teardown();
                 let _ = conn.flush();
                 return Ok(exit);
@@ -889,7 +963,12 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
                     fds.push(PollFd::from_borrowed_fd(feed.wake.as_fd(), PollFlags::IN));
                     fds.len() - 1
                 });
-                match poll(&mut fds, None) {
+                // Until the state file is due, at the latest.
+                let timeout = wm.resume_timeout().map(|d| rustix::event::Timespec {
+                    tv_sec: d.as_secs() as _,
+                    tv_nsec: d.subsec_nanos() as _,
+                });
+                match poll(&mut fds, timeout.as_ref()) {
                     Ok(_) => {}
                     Err(rustix::io::Errno::INTR) => continue,
                     Err(e) => return Err(Error::Io(e.into())),
@@ -958,6 +1037,8 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
         }
     };
     let result = serve();
+    // What changed in the last moment is kept for the next metator.
+    wm.write_resume(true);
     if matches!(result, Ok(Exit::Disconnected) | Err(Error::Wayland(_))) {
         // The scenes drew on this connection: their surfaces went with it.
         // They are not stopped in order (a render thread that noticed may

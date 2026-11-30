@@ -1,0 +1,376 @@
+//! What a restarted metator takes back that the windows' tags cannot hold
+//! (`saved.rs` is the rest): each workspace's earlier layouts
+//! (`Workspace::stash`), the workspace each output showed before
+//! (`focus-workspace-previous`), the focused output while no window has
+//! focus, the mode while no window carries it, what a workspace without
+//! windows keeps (its layout, where the shown one is), and the scroll a
+//! maximized column gives back. The connection keeps
+//! it in a small file in the runtime directory (`crate::resume_file`).
+//!
+//! Tags stay the source of truth for windows: this names windows only by
+//! the compositor's identifier (`limen_window_v1.identifier`, the same for
+//! the compositor's whole life) and workspaces by their name or by a window
+//! on them, so a state written a moment before or after the tags never
+//! moves a window. What it names that is not there is passed over.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::layout::{self, Kind, Placed};
+
+use super::{Mode, Model, WindowId, WorkspaceId};
+
+/// Everything a restarted metator takes back from the state file.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Resume {
+    pub mode: Option<Mode>,
+    /// The focused output's key.
+    pub focused_output: Option<String>,
+    #[serde(default)]
+    pub outputs: Vec<OutputResume>,
+}
+
+/// One output's part, by its key.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct OutputResume {
+    pub key: String,
+    /// The workspace it showed before the one it shows.
+    pub previous: Option<WsRef>,
+    /// Where the shown workspace is when it is an empty unnamed one (no
+    /// window's tag says it was shown): a restart would otherwise show the
+    /// first workspace, or the empty one at the end.
+    pub shown_empty: Option<usize>,
+    #[serde(default)]
+    pub workspaces: Vec<WsResume>,
+}
+
+/// A workspace, as a restarted metator finds it again: by name, as the
+/// empty one at the end, as the shown empty one, or as the one a window of
+/// it is on.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WsRef {
+    pub name: Option<String>,
+    #[serde(default)]
+    pub last: bool,
+    #[serde(default)]
+    pub shown: bool,
+    /// Identifiers of its windows.
+    #[serde(default)]
+    pub windows: Vec<String>,
+}
+
+/// What one workspace keeps.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct WsResume {
+    pub at: WsRef,
+    /// For a workspace without windows (no tag says it): its layout and the
+    /// layout's own numbers (`Layout::shape`).
+    pub layout: Option<String>,
+    pub shape: Option<String>,
+    /// Its earlier layouts, oldest first.
+    #[serde(default)]
+    pub stash: Vec<Stashed>,
+    /// The scroll its strip had before each of its maximized tiled windows
+    /// was maximized, by window: given back when it is not any more.
+    #[serde(default)]
+    pub before_max: Vec<(String, f64)>,
+}
+
+/// One earlier layout of a workspace.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+pub struct Stashed {
+    pub layout: String,
+    pub shape: Option<String>,
+    pub scroll: f64,
+    /// Its windows in its order, each with its place (`Layout::placed`).
+    #[serde(default)]
+    pub windows: Vec<StashedWindow>,
+}
+
+/// A window's place in an earlier layout.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct StashedWindow {
+    pub id: String,
+    pub column: usize,
+    pub row: usize,
+    pub width: Option<f64>,
+    pub weight: f64,
+    #[serde(default)]
+    pub tabbed: bool,
+    #[serde(default)]
+    pub column_active: bool,
+    #[serde(default)]
+    pub active: bool,
+}
+
+impl StashedWindow {
+    fn of(id: String, p: Placed) -> StashedWindow {
+        StashedWindow {
+            id,
+            column: p.column,
+            row: p.row,
+            width: p.width,
+            weight: p.weight,
+            tabbed: p.tabbed,
+            column_active: p.column_active,
+            active: p.active,
+        }
+    }
+
+    fn placed(&self) -> Placed {
+        Placed {
+            column: self.column,
+            row: self.row,
+            width: self.width.filter(|w| w.is_finite()),
+            weight: if self.weight.is_finite() && self.weight > 0.0 { self.weight } else { 1.0 },
+            tabbed: self.tabbed,
+            column_active: self.column_active,
+            active: self.active,
+        }
+    }
+}
+
+impl Model {
+    /// What the state file keeps now.
+    pub fn resume_state(&self) -> Resume {
+        let ident = |id: &WindowId| self.windows.get(id).and_then(|w| w.info.identifier.clone());
+        let mut outputs = Vec::new();
+        for output in &self.outputs {
+            let last = output.workspaces.len().saturating_sub(1);
+            let reference = |i: usize| {
+                let ws = &output.workspaces[i];
+                WsRef {
+                    name: ws.name.clone(),
+                    last: i == last && ws.is_disposable(),
+                    shown: i == output.active && ws.is_disposable(),
+                    windows: ws.windows.iter().filter_map(ident).collect(),
+                }
+            };
+            let previous = output
+                .previous
+                .and_then(|p| output.workspaces.iter().position(|w| w.id == p))
+                .map(reference)
+                .filter(|r| r.name.is_some() || r.last || r.shown || !r.windows.is_empty());
+            let shown_empty = output
+                .workspaces
+                .get(output.active)
+                .is_some_and(|w| w.is_disposable())
+                .then_some(output.active);
+            let mut workspaces = Vec::new();
+            for (i, ws) in output.workspaces.iter().enumerate() {
+                let at = reference(i);
+                let stash: Vec<Stashed> = ws
+                    .stash
+                    .iter()
+                    .map(|(l, scroll)| Stashed {
+                        layout: l.name().to_owned(),
+                        shape: l.shape(),
+                        scroll: if scroll.is_finite() { *scroll } else { 0.0 },
+                        windows: l
+                            .windows()
+                            .iter()
+                            .filter_map(|w| Some(StashedWindow::of(ident(w)?, l.placed(*w)?)))
+                            .collect(),
+                    })
+                    .collect();
+                // Its layout when no window's tag says it: a named one, or
+                // the shown one (the empty one at the end, not shown, has
+                // the default layout).
+                let own = ws.is_empty() && (ws.name.is_some() || i == output.active);
+                let (layout, shape) = if own {
+                    (Some(ws.layout.name().to_owned()), ws.layout.shape())
+                } else {
+                    (None, None)
+                };
+                let before_max: Vec<(String, f64)> = ws
+                    .scroll_before_max
+                    .iter()
+                    .filter(|(_, s)| s.is_finite())
+                    .filter_map(|(w, s)| Some((ident(w)?, *s)))
+                    .collect();
+                let findable = at.name.is_some() || at.shown || !at.windows.is_empty();
+                if findable && (layout.is_some() || !ws.is_empty() || !stash.is_empty()) {
+                    workspaces.push(WsResume {
+                        at,
+                        layout,
+                        shape,
+                        stash,
+                        before_max,
+                    });
+                }
+            }
+            outputs.push(OutputResume {
+                key: output.key.clone(),
+                previous,
+                shown_empty,
+                workspaces,
+            });
+        }
+        Resume {
+            mode: Some(self.mode),
+            focused_output: self
+                .focused_output
+                .and_then(|o| self.outputs.iter().find(|x| x.id == o))
+                .map(|o| o.key.clone()),
+            outputs,
+        }
+    }
+
+    /// Takes back what a previous metator kept in the state file, once the
+    /// windows it left are back by their tags (the first update): the mode
+    /// unless a tag said it, the focused output unless a window took
+    /// focus, each workspace's earlier layouts, an empty workspace's own
+    /// layout and place, the workspace each output showed before.
+    pub(super) fn resume(&mut self, state: &Resume) {
+        if let Some(mode) = state.mode
+            && !self.restored_mode
+        {
+            self.mode = mode;
+        }
+        if !self.focus_chosen
+            && let Some(o) = state
+                .focused_output
+                .as_ref()
+                .and_then(|key| self.outputs.iter().find(|o| &o.key == key))
+                .map(|o| o.id)
+        {
+            // Nothing had focus (limen told of no focused window): none
+            // has it now either.
+            self.focus = None;
+            self.focused_output = Some(o);
+        }
+        // The focus is what it will be: each workspace's layout gets back
+        // the active window its tags said, where the focus is not on one
+        // of its tiled windows (a window focused while the restore went on,
+        // before limen said which had focus, made itself active).
+        let restored: Vec<WindowId> = self.restored_tiles.keys().copied().collect();
+        for id in restored {
+            self.settle_active(id);
+        }
+        let by_ident: BTreeMap<String, WindowId> = self
+            .windows
+            .values()
+            .filter_map(|w| Some((w.info.identifier.clone()?, w.id)))
+            .collect();
+        for out in &state.outputs {
+            let Some(o) = self.outputs.iter().position(|x| x.key == out.key) else {
+                continue;
+            };
+            // The shown workspace was an empty unnamed one: shown again
+            // where it was, unless a window's tag says another was shown
+            // (an empty one is shown now: a named one, the first, or the
+            // empty one at the end).
+            if let Some(at) = out.shown_empty {
+                let output = &mut self.outputs[o];
+                let last = output.workspaces.len().saturating_sub(1);
+                if output.workspaces.get(output.active).is_some_and(|w| w.is_empty()) {
+                    let from = if output.workspaces[output.active].is_disposable() {
+                        output.active
+                    } else {
+                        last
+                    };
+                    let at = at.min(last);
+                    if output.workspaces[from].is_disposable() {
+                        let ws = output.workspaces.remove(from);
+                        output.workspaces.insert(at, ws);
+                        output.active = at;
+                        self.normalize_all();
+                    }
+                }
+            }
+            for saved in &out.workspaces {
+                let Some(ws_id) = self.find_workspace(o, &saved.at, &by_ident) else {
+                    continue;
+                };
+                if let Some(kind) = saved.layout.as_deref().and_then(Kind::from_name)
+                    && self.workspace(ws_id).is_some_and(|w| w.is_empty())
+                {
+                    self.set_workspace_layout(ws_id, kind);
+                    if let Some(shape) = &saved.shape
+                        && let Some(ws) = self.workspace_mut(ws_id)
+                    {
+                        ws.layout.set_shape(shape);
+                    }
+                }
+                let params = self.params;
+                let Some(ws) = self.workspace_mut(ws_id) else {
+                    continue;
+                };
+                let mut stash = Vec::new();
+                for s in &saved.stash {
+                    let Some(kind) = Kind::from_name(&s.layout) else {
+                        continue;
+                    };
+                    if stash.iter().any(|(l, _): &(Box<dyn layout::Layout>, f64)| l.name() == kind.name()) {
+                        continue;
+                    }
+                    let mut l = layout::make(kind, &params);
+                    let mut placed = Vec::new();
+                    for w in &s.windows {
+                        if let Some(&id) = by_ident.get(&w.id)
+                            && ws.windows.contains(&id)
+                            && !l.contains(id)
+                        {
+                            l.insert(id);
+                            placed.push((id, w.placed()));
+                        }
+                    }
+                    l.restore(&placed);
+                    if let Some(shape) = &s.shape {
+                        l.set_shape(shape);
+                    }
+                    let scroll = if s.scroll.is_finite() { s.scroll } else { 0.0 };
+                    stash.push((l, scroll));
+                }
+                ws.stash = stash;
+                for (w, scroll) in &saved.before_max {
+                    if let Some(&id) = by_ident.get(w)
+                        && ws.windows.contains(&id)
+                        && scroll.is_finite()
+                    {
+                        ws.scroll_before_max.insert(id, *scroll);
+                    }
+                }
+            }
+            if let Some(prev) = &out.previous
+                && let Some(ws) = self.find_workspace(o, prev, &by_ident)
+            {
+                let output = &mut self.outputs[o];
+                if output.workspaces.get(output.active).is_none_or(|w| w.id != ws) {
+                    output.previous = Some(ws);
+                }
+            }
+        }
+    }
+
+    /// A workspace of output `o` (or, by name, of any output) that a
+    /// reference names.
+    fn find_workspace(&self, o: usize, r: &WsRef, by_ident: &BTreeMap<String, WindowId>) -> Option<WorkspaceId> {
+        let output = &self.outputs[o];
+        // By name, while the settings still name it; else as any other.
+        if let Some(name) = &r.name
+            && let Some(ws) = self
+                .outputs
+                .iter()
+                .flat_map(|x| x.workspaces.iter())
+                .find(|w| w.name.as_ref() == Some(name))
+        {
+            return Some(ws.id);
+        }
+        if let Some(id) = r.windows.iter().find_map(|i| by_ident.get(i)) {
+            return self.windows.get(id).map(|w| w.workspace);
+        }
+        if r.shown {
+            return output
+                .workspaces
+                .get(output.active)
+                .filter(|w| w.is_disposable())
+                .map(|w| w.id);
+        }
+        if r.last {
+            return output.workspaces.last().filter(|w| w.is_disposable()).map(|w| w.id);
+        }
+        None
+    }
+}

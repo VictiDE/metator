@@ -707,6 +707,73 @@ fn windows_carry_where_they_are_to_the_next_metator() {
     assert_eq!(h.finish(), Exit::Finished);
 }
 
+/// What no window's tag can hold goes to the state file in the runtime
+/// directory (`resume_file.rs`): written a moment after a change (not in
+/// the update), private, and taken back by the next metator of the same
+/// compositor session. Here the mode with no window at all: stacking, set
+/// by the first metator, is the second one's (its configuration says
+/// tiling), so its first window is free, not tiled. A file of another
+/// session is not taken.
+#[test]
+fn the_state_no_tag_holds_reaches_the_next_metator() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("metator-resume-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("wayland-test"), "").unwrap();
+    let file = metator::resume_file::ResumeFile::for_display(&dir, "wayland-test").unwrap();
+    let path = file.path.clone();
+
+    let mut h = Harness::new();
+    let f = file.clone();
+    h.connect_with(MetatorConfig::default(), None, move |o| o.resume_file = Some(f));
+    desktop(&mut h);
+    h.update();
+    // Stacking, with no window to carry it in a tag.
+    h.press(KEY_SPACE, SUPER);
+    h.update();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let written = loop {
+        if let Ok(state) = file.read()
+            && state.mode == Some(metator::model::Mode::Stacking)
+        {
+            break state;
+        }
+        assert!(Instant::now() < deadline, "the state file was not written");
+        thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(written.focused_output.as_deref(), Some("wl_output-30"), "{written:?}");
+    let mode = std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+    assert_eq!(mode, 0o600, "private");
+    assert_eq!(h.finish(), Exit::Finished);
+
+    // The next metator of this session: stacking, so a new window is free.
+    let f = file.clone();
+    h.connect_with(MetatorConfig::default(), None, move |o| o.resume_file = Some(f));
+    desktop(&mut h);
+    h.update();
+    h.add_window("w1");
+    let log = h.update();
+    assert!(log.contains(&Req::States(s("w1"), 0)), "w1 is free: {log:#?}");
+    assert_eq!(h.finish(), Exit::Finished);
+
+    // A compositor that bound the socket anew: another session, whose
+    // metator does not take the file, and tiles.
+    thread::sleep(Duration::from_millis(20));
+    std::fs::remove_file(dir.join("wayland-test")).unwrap();
+    std::fs::write(dir.join("wayland-test"), "").unwrap();
+    let other = metator::resume_file::ResumeFile::for_display(&dir, "wayland-test").unwrap();
+    assert_ne!(other.session, file.session);
+    h.connect_with(MetatorConfig::default(), None, move |o| o.resume_file = Some(other));
+    desktop(&mut h);
+    h.update();
+    h.add_window("w1");
+    let log = h.update();
+    assert!(log.contains(&Req::States(s("w1"), TILED)), "w1 is tiled: {log:#?}");
+    assert_eq!(h.finish(), Exit::Finished);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn activation_and_urgency_from_limen_reach_the_model() {
     let mut h = Harness::new();

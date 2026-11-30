@@ -750,6 +750,11 @@ impl World {
         if let Some(focus) = self.model.focus() {
             model.apply(Input::WindowClicked { id: focus });
         }
+        // Then what the old one kept in the state file, written and read
+        // as the file has it (JSON).
+        let kept = serde_json::to_string(&self.model.resume_state()).expect("the state as JSON");
+        let kept: metator::model::Resume = serde_json::from_str(&kept).expect("the state read back");
+        model.apply(Input::Resume(Box::new(kept)));
         // A new connection: no operation, no direct mode.
         model.take_effects();
         self.effects.clear();

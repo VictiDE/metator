@@ -643,3 +643,54 @@ fn a_restart_keeps_a_dialog_that_has_not_drawn_over_its_parent() {
     let after = after.targets();
     assert_eq!(after.windows[&w(2)].rect, before.windows[&w(2)].rect);
 }
+
+// The state file (I-R3) -------------------------------------------------------
+
+/// A restart with a fullscreen (and maximized) tiled window, another tiled
+/// one active in the layout and a floating one focused: the fullscreen
+/// window took focus as it was restored and made itself the layout's active
+/// window, the tags' active window was not given back (the focus was on a
+/// tiled window then), and limen's focused window (the floating one) came
+/// after: the strip showed another view. The active windows are now given
+/// back once the focus is known (`Input::Resume`, also without a state
+/// file). Found by the property with 1000 cases; it failed before.
+#[test]
+fn a_restart_gives_the_layout_its_active_window_once_the_focus_is_known() {
+    use super::arb::{GeomSpec, OpenSpec, Out, Req, Step};
+    let open = || {
+        Step::Open(OpenSpec {
+            parent: None,
+            modal: false,
+            app: None,
+            title: None,
+            min: Size::default(),
+            max: Size::default(),
+            commit: None,
+            bare: false,
+        })
+    };
+    let steps = vec![
+        Step::Output(Out::Add {
+            slot: 0,
+            geom: GeomSpec {
+                x: 0,
+                y: 0,
+                w: 640,
+                h: 480,
+                bar: 0,
+            },
+            key: 0,
+            identity: Some(0),
+        }),
+        open(),
+        Step::Request(0, Req::Fullscreen(None)),
+        open(),
+        Step::Request(0, Req::Maximize),
+        open(),
+        Step::Command(Command::ToggleFloating),
+        Step::Restart,
+    ];
+    if let Err(e) = super::model::run(Mode::Tiling, &steps) {
+        panic!("{e}");
+    }
+}

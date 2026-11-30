@@ -13,6 +13,7 @@ pub mod focus;
 pub mod grab;
 pub mod mode;
 mod open;
+pub mod resume;
 pub mod saved;
 mod script;
 mod stacking;
@@ -31,6 +32,7 @@ use crate::transition;
 pub use focus::{Activation, FocusPolicy};
 pub use grab::{DropHint, Grab, GrabKind, PointerAction};
 pub use mode::Mode;
+pub use resume::Resume;
 pub use saved::{Saved, Tag};
 pub use script::{ScriptCommand, Target};
 pub use stacking::Remembered;
@@ -226,6 +228,10 @@ pub enum Input {
         minimized: bool,
         saved: Option<Box<Saved>>,
     },
+    /// What the metator before this one kept in the state file ([`Resume`]):
+    /// given once, after the windows it left are back ([`Input::Restore`])
+    /// and limen said which had focus.
+    Resume(Box<Resume>),
     /// A window asked to be activated (xdg-activation).
     Activation {
         id: WindowId,
@@ -472,6 +478,10 @@ pub struct Model {
     restored_shown: BTreeSet<WorkspaceId>,
     /// The mode was taken from a tag.
     restored_mode: bool,
+    /// A window was focused as if picked (limen's `focused_window` in the
+    /// first update, a click): a restarted metator then keeps that focus
+    /// rather than the focused output the state file says ([`Resume`]).
+    focus_chosen: bool,
     /// Restored windows' places in their layouts and focus histories, from
     /// their tags, and the windows whose tags said all of it.
     restored_tiles: BTreeMap<WindowId, layout::Placed>,
@@ -523,6 +533,7 @@ impl Model {
             restored: BTreeMap::new(),
             restored_shown: BTreeSet::new(),
             restored_mode: false,
+            focus_chosen: false,
             restored_tiles: BTreeMap::new(),
             restored_seen: BTreeMap::new(),
             restored_full: BTreeSet::new(),
@@ -724,6 +735,7 @@ impl Model {
             Input::WindowClosed { id } => self.remove_window(id),
             Input::WindowClicked { id } => {
                 if self.is_visible(id) {
+                    self.focus_chosen = true;
                     self.set_focus(id);
                 }
             }
@@ -744,6 +756,7 @@ impl Model {
                 minimized,
                 saved,
             } => self.restore(id, place, name.as_deref(), shown, minimized, saved.as_deref()),
+            Input::Resume(state) => self.resume(&state),
             Input::Activation { id } => self.activation(id),
             Input::Urgent { id, urgent } => {
                 let focused = self.focus == Some(id);

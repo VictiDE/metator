@@ -34,14 +34,7 @@ pub fn play(world: &mut World, step: &Step) -> Result<(), String> {
     let free_before = free_places(&world.model);
     let view_before = matches!(step, Step::Restart).then(|| {
         let targets = world.model.targets();
-        // The mode goes with the windows' tags: with no window on an
-        // output there is nothing to carry it, and the configuration's
-        // comes back.
-        let tagged = world
-            .model
-            .windows()
-            .any(|w| world.model.output_of(w.workspace).is_some());
-        (view(&world.model, &targets), tagged)
+        view(&world.model, &targets, &world.config)
     });
     let note = world.step(step);
     let targets = world.targets();
@@ -98,12 +91,6 @@ pub fn play(world: &mut World, step: &Step) -> Result<(), String> {
                 }
             }
         }
-        // limen tells a new metator the focused window, not the focused
-        // output: with nothing focused, the first output's window may take
-        // focus.
-        if before.focus.is_none() {
-            after.focus = None;
-        }
         // Focusing a window with a modal dialog open focuses the dialog
         // (and its own, down the chain).
         if let Some(f) = before.focus {
@@ -128,9 +115,14 @@ pub fn play(world: &mut World, step: &Step) -> Result<(), String> {
             ));
         }
         // I-R3: and it is invisible: every window where it was, as it was.
-        if let Some((view_before, tagged)) = view_before {
-            let view_after = view(&world.model, &targets);
-            if let Some(diff) = view_before.differs(&view_after, before.focus.is_none(), tagged) {
+        if let Some(view_before) = view_before {
+            let mut view_after = view(&world.model, &targets, &world.config);
+            // limen's focused window with a modal dialog open (kept from
+            // focus by a rule) focuses the dialog, as above.
+            if view_after.focus != view_before.focus && after.focus == before.focus {
+                view_after.focus = view_before.focus;
+            }
+            if let Some(diff) = view_before.differs(&view_after) {
                 errors.push(format!("I-R3: a restart changed the layout: {diff}"));
             }
         }
@@ -200,7 +192,10 @@ pub fn placement(world: &World) -> Placement {
 /// What a restart must leave as it was: the mode; per output the shown
 /// workspace's windows and each workspace's layout; every window's target
 /// (where, shown, tiled, maximized, fullscreen), floating and minimized;
-/// the focus.
+/// the focus. And what the state file keeps (`model::resume`): the focused
+/// output, each workspace's earlier layouts, the workspace each output
+/// showed before, the layout of a workspace without windows and where an
+/// empty shown one is.
 #[derive(Debug)]
 pub struct View {
     /// The workspaces as they are, for the message.
@@ -209,6 +204,32 @@ pub struct View {
     outputs: BTreeMap<String, OutputView>,
     windows: BTreeMap<WindowId, WindowView>,
     focus: Option<WindowId>,
+    focused_output: Option<String>,
+    kept: BTreeMap<String, Kept>,
+}
+
+/// An earlier layout of a workspace as switching back to it finds it: its
+/// name, its own numbers, its scroll, its live windows by column (the
+/// column's width, each window's height share, tabs).
+type StashView = (&'static str, Option<String>, i64, Vec<StashColumn>);
+
+/// A column of an earlier layout: its own width, tabbed, its windows with
+/// their height shares (in thousandths).
+type StashColumn = (Option<i64>, bool, Vec<(WindowId, i64)>);
+
+/// What one output keeps through the state file.
+#[derive(Debug, PartialEq)]
+struct Kept {
+    /// Each workspace with windows: its earlier layouts.
+    stashes: Vec<(BTreeSet<WindowId>, Vec<StashView>)>,
+    /// The workspace shown before, by its windows (or empty).
+    previous: Option<BTreeSet<WindowId>>,
+    /// Workspaces without windows that keep their own layout (named, or
+    /// the shown one): the layout and its numbers.
+    empty: Vec<(Option<String>, &'static str, Option<String>)>,
+    /// Where an empty shown workspace is, without named workspaces (whose
+    /// places the settings decide).
+    shown_at: Option<usize>,
 }
 
 /// An output's shown windows, and each workspace's windows and layout.
@@ -217,12 +238,20 @@ type OutputView = (BTreeSet<WindowId>, Vec<(BTreeSet<WindowId>, &'static str)>);
 type WindowView = (Option<IRect>, bool, bool, bool, bool, bool, bool);
 
 impl View {
-    /// What differs, if anything (the focus not when there was none:
-    /// limen tells a new metator the focused window only).
-    fn differs(&self, after: &View, no_focus: bool, tagged: bool) -> Option<String> {
+    /// What differs, if anything.
+    fn differs(&self, after: &View) -> Option<String> {
         let mut diff = Vec::new();
-        if self.mode != after.mode && tagged {
+        if self.mode != after.mode {
             diff.push(format!("mode {:?} -> {:?}", self.mode, after.mode));
+        }
+        if self.focused_output != after.focused_output {
+            diff.push(format!(
+                "focused output {:?} -> {:?}",
+                self.focused_output, after.focused_output
+            ));
+        }
+        if self.kept != after.kept {
+            diff.push(format!("kept {:?} -> {:?}", self.kept, after.kept));
         }
         if self.outputs != after.outputs {
             diff.push(format!("outputs {:?} -> {:?}", self.outputs, after.outputs));
@@ -230,15 +259,11 @@ impl View {
         for (id, w) in &self.windows {
             let a = after.windows.get(id);
             // A minimized window's slot is the one it had: it comes back
-            // next to the active window, wherever that is then. With no
-            // focus before, the restarted metator focuses what the first
-            // output shows (limen tells it the focused window, not the
-            // focused output), which may scroll a strip there: tiled
-            // windows' places are not compared then.
+            // next to the active window, wherever that is then.
             let same = |a: &WindowView| {
                 let mut a = *a;
                 let mut b = *w;
-                if b.6 || (no_focus && b.2) {
+                if b.6 {
                     a.0 = None;
                     b.0 = None;
                 }
@@ -251,7 +276,7 @@ impl View {
                 ));
             }
         }
-        if !no_focus && self.focus != after.focus {
+        if self.focus != after.focus {
             diff.push(format!("focus {:?} -> {:?}", self.focus, after.focus));
         }
         if !diff.is_empty() {
@@ -261,8 +286,96 @@ impl View {
     }
 }
 
-pub fn view(model: &Model, targets: &Targets) -> View {
+pub fn view(model: &Model, targets: &Targets, config: &Config) -> View {
+    let live = |w: &WindowId| model.window(*w).is_some();
+    let kept = model
+        .outputs()
+        .iter()
+        .map(|o| {
+            let stashes = o
+                .workspaces
+                .iter()
+                .filter(|w| !w.is_empty())
+                .map(|w| {
+                    let stash = w
+                        .stashed()
+                        .map(|(l, scroll)| {
+                            let mut columns: Vec<StashColumn> = Vec::new();
+                            let mut last = None;
+                            // The windows switching back finds: the
+                            // workspace's tiled ones (`layout::reconcile`).
+                            let here = |id: &WindowId| w.layout().contains(*id);
+                            for id in l.windows().into_iter().filter(live).filter(here) {
+                                let Some(p) = l.placed(id) else { continue };
+                                // Live windows only, and their columns as
+                                // groups (a closed window's column is gone).
+                                if last != Some(p.column) {
+                                    columns.push((p.width.map(|x| (x * 1000.0).round() as i64), p.tabbed, Vec::new()));
+                                    last = Some(p.column);
+                                }
+                                columns.last_mut().expect("pushed").2.push((id, (p.weight * 1000.0).round() as i64));
+                            }
+                            (l.name(), l.shape(), scroll.round() as i64, columns)
+                        })
+                        .collect();
+                    (w.windows.iter().copied().collect(), stash)
+                })
+                .collect();
+            // A named workspace only where the settings make it again (see
+            // I-R1's names above).
+            let made_here = |name: &String| {
+                config.named.iter().any(|n| {
+                    &n.name == name
+                        && match &n.output {
+                            None => model.outputs().len() == 1,
+                            Some(k) => k == &o.key,
+                        }
+                })
+            };
+            let previous = o
+                .previous
+                .and_then(|p| o.workspaces.iter().find(|w| w.id == p))
+                .filter(|w| !w.is_empty() || w.name.as_ref().is_some_and(made_here))
+                .map(|w| w.windows.iter().copied().collect());
+            let empty = o
+                .workspaces
+                .iter()
+                .enumerate()
+                // The shown unnamed one only without named workspaces
+                // (which the settings place).
+                .filter(|(i, w)| w.is_empty() && (w.name.is_some() || (*i == o.active && config.named.is_empty())))
+                .filter(|(_, w)| w.name.as_ref().is_none_or(made_here))
+                .map(|(_, w)| (w.name.clone(), w.layout().name(), w.layout().shape()))
+                // In any order: the settings order named workspaces.
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let shown_at = o
+                .active_workspace()
+                .filter(|w| w.is_disposable() && config.named.is_empty())
+                .map(|_| o.active);
+            (
+                o.key.clone(),
+                Kept {
+                    stashes,
+                    previous,
+                    empty,
+                    shown_at,
+                },
+            )
+        })
+        .collect();
+    // The state file names windows by the compositor's identifier: one the
+    // model never learnt (a window opened before anything was known of it,
+    // which limen never does) is not found again, nor its workspace.
+    let named = model.windows().all(|w| w.info.identifier.is_some());
+    let kept = if named { kept } else { BTreeMap::new() };
     View {
+        focused_output: model
+            .focused_output()
+            .and_then(|f| model.outputs().iter().find(|o| o.id == f))
+            .map(|o| o.key.clone()),
+        kept,
         detail: format!(
             "{:?}",
             model

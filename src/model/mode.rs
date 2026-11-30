@@ -1,7 +1,8 @@
 //! Tiling or stacking: one value for the whole system.
 
 /// The arrangement in use for every window that is not floating.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Mode {
     /// Windows sit in their slots of the tiled layout.
     #[default]

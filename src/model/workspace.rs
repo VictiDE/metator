@@ -108,6 +108,12 @@ impl Workspace {
         self.layout.as_ref()
     }
 
+    /// The layouts it had before, with their scroll offsets, oldest first
+    /// (switching back to one finds it again).
+    pub fn stashed(&self) -> impl Iterator<Item = (&dyn Layout, f64)> {
+        self.stash.iter().map(|(l, s)| (l.as_ref(), *s))
+    }
+
     /// Whether the layout's last arrangement hides a tiled window behind
     /// another (monocle, a tabbed column).
     pub fn covers(&self, id: WindowId) -> bool {
