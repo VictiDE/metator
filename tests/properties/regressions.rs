@@ -836,3 +836,45 @@ fn a_restart_shows_the_tab_that_was_shown() {
     holds(&steps);
 }
 
+// What free windows are asked (I-G11) -----------------------------------------
+
+/// A new window in stacking mode that says it needs at least 361 pixels
+/// of height was proposed the size new windows get (half the area: 360).
+/// A free window is now asked for a size within its hints.
+#[test]
+fn a_new_free_window_is_proposed_its_minimum_size() {
+    let mut model = Model::new(Mode::Stacking, LayoutParams::default());
+    output(&mut model, 1, "DP-1", IRect::new(0, 0, 704, 480));
+    open_with(
+        &mut model,
+        1,
+        WindowInfo {
+            min_size: Size::new(100, 361),
+            ..WindowInfo::default()
+        },
+    );
+    let r = model.targets().windows[&w(1)].rect.expect("a size");
+    assert!(r.h >= 361 && r.w >= 100, "{r:?}");
+}
+
+/// A tiled window narrower than its minimum width (tiles do not honour
+/// hints) kept its tile's size when stacking mode made it free.
+#[test]
+fn a_tile_made_free_is_proposed_within_its_hints() {
+    let mut model = model(Mode::Tiling);
+    open_with(
+        &mut model,
+        1,
+        WindowInfo {
+            min_size: Size::new(309, 100),
+            ..WindowInfo::default()
+        },
+    );
+    open(&mut model, 2);
+    open(&mut model, 3);
+    model.targets();
+    command(&mut model, Command::ToggleMode);
+    let r = model.targets().windows[&w(1)].rect.expect("a size");
+    assert!(r.w >= 309, "{r:?}");
+}
+

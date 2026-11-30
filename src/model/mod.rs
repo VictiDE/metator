@@ -2254,7 +2254,8 @@ impl Model {
                 && let Some(area) = area
             {
                 let shown = window.slot.map(|slot| shown_in_slot(slot, window.size));
-                window.free = Some(transition::free_from_slot(shown, area, &occupied));
+                let free = transition::free_from_slot(shown, area, &occupied);
+                window.free = Some(transition::within_hints(window, free, area));
             }
             window.slot = None;
         }
@@ -2983,7 +2984,11 @@ impl Model {
                         // The size the window chose, if it has committed one;
                         // a column-sized window would leave no room to
                         // cascade.
-                        let size = window.size.unwrap_or_else(|| place::fallback_size(output.area));
+                        let size = window.size.unwrap_or_else(|| {
+                            window
+                                .info
+                                .clamp_within(place::fallback_size(output.area), Some(output.area))
+                        });
                         let free = place::cascade(output.area, size, &occupied);
                         occupied.push(free.origin());
                         window.free = Some(free);

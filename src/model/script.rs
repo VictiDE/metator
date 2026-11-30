@@ -195,7 +195,8 @@ impl Model {
                 && let Some(area) = area
             {
                 let shown = window.slot.map(|slot| shown_in_slot(slot, window.size));
-                window.free = Some(transition::free_from_slot(shown, area, &occupied));
+                let free = transition::free_from_slot(shown, area, &occupied);
+                window.free = Some(transition::within_hints(window, free, area));
             }
             window.slot = None;
         } else {
