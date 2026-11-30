@@ -878,3 +878,33 @@ fn a_tile_made_free_is_proposed_within_its_hints() {
     assert!(r.w >= 309, "{r:?}");
 }
 
+// The scroll a maximized column gives back (I-M5) ---------------------------
+
+/// A maximized window sent to the scratchpad stops being maximized there,
+/// but its strip kept the scroll to give back for it (in the state file
+/// too), and gave it back whenever it was maximized and unmaximized again.
+#[test]
+fn nothing_is_kept_for_a_window_that_is_not_maximized_any_more() {
+    let mut model = model(Mode::Tiling);
+    open_with(
+        &mut model,
+        1,
+        WindowInfo {
+            identifier: Some("w1".into()),
+            ..WindowInfo::default()
+        },
+    );
+    model.targets();
+    command(&mut model, Command::ToggleMaximize);
+    model.targets();
+    command(&mut model, Command::MoveToScratchpad);
+    model.targets();
+    assert!(
+        model
+            .resume_state()
+            .outputs
+            .iter()
+            .flat_map(|o| &o.workspaces)
+            .all(|w| w.before_max.is_empty())
+    );
+}

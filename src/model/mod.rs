@@ -857,6 +857,7 @@ impl Model {
         self.note_shown();
         self.arrange();
         self.place_free_windows();
+        self.forget_scrolls_before_max();
 
         let mut targets = Targets {
             focus: self.focus,
@@ -1600,11 +1601,16 @@ impl Model {
         let (ws_id, tiled) = (window.workspace, !self.uses_free(window));
         self.windows.get_mut(&id).expect("checked").maximized = on;
         // The strip goes back to where it was before a tiled window took
-        // the whole width.
-        if tiled && let Some(ws) = self.workspace_mut(ws_id) {
-            if on {
+        // the whole width. A window that stops being maximized while it is
+        // free (floating, or sent to the scratchpad) gives nothing back,
+        // and nothing is kept for it.
+        if let Some(ws) = self.workspace_mut(ws_id) {
+            if on && tiled {
                 ws.scroll_before_max.insert(id, ws.scroll);
-            } else if let Some(scroll) = ws.scroll_before_max.remove(&id) {
+            } else if !on
+                && let Some(scroll) = ws.scroll_before_max.remove(&id)
+                && tiled
+            {
                 ws.scroll = scroll;
             }
         }
@@ -2964,6 +2970,23 @@ impl Model {
                     }
                 }
             }
+        }
+    }
+
+    /// The scroll a strip gives back is kept only for windows that are
+    /// still maximized: one that stopped being maximized some other way
+    /// than `set_maximized` (grabbed, snapped, sent to the scratchpad)
+    /// gives nothing back later.
+    fn forget_scrolls_before_max(&mut self) {
+        let windows = &self.windows;
+        for ws in self
+            .outputs
+            .iter_mut()
+            .flat_map(|o| o.workspaces.iter_mut())
+            .chain(self.homeless.iter_mut())
+        {
+            ws.scroll_before_max
+                .retain(|w, _| windows.get(w).is_some_and(|w| w.maximized));
         }
     }
 
