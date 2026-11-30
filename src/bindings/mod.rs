@@ -74,6 +74,9 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 use crate::conn::{Pending, Wm};
 use crate::mirror::SeatId;
 
+/// XKB's Escape.
+const ESCAPE: u32 = 0xff1b;
+
 /// What a key binding runs: one of victi-config's actions, or a script's
 /// (`crate::script`: `metator.bind` with a function, a script's action, a
 /// scripted layout).
@@ -135,6 +138,12 @@ pub struct KeyBindings {
     repeat: RepeatInfo,
     /// The session is locked (`session_locked` until `session_unlocked`).
     locked: bool,
+    /// A plain Escape on every seat, enabled only while the overview is
+    /// open and its overlay does not hold the keyboard yet ([`set_escape`]).
+    ///
+    /// [`set_escape`]: KeyBindings::set_escape
+    escape: Vec<(SeatId, LimenKeyBindingV1)>,
+    escape_on: bool,
 }
 
 /// One binding as registered: chord, what it runs, its switches.
@@ -171,6 +180,8 @@ impl KeyBindings {
             held: None,
             repeat: RepeatInfo::default(),
             locked: false,
+            escape: Vec::new(),
+            escape_on: false,
         }
     }
 
@@ -261,6 +272,37 @@ impl KeyBindings {
                 },
             );
         }
+        // Made last, so it wins over a configured plain Escape while it is
+        // enabled.
+        let escape = seat.get_key_binding(ESCAPE, Modifiers::empty(), qh, ());
+        if self.escape_on {
+            escape.enable();
+        }
+        self.escape.push((seat_id, escape));
+    }
+
+    /// Enables the Escape that closes an overview whose overlay does not
+    /// hold the keyboard yet (`chrome/hold.rs`: until its first picture is
+    /// on screen the focused window keeps the keyboard, and an Escape typed
+    /// then went to the window, leaving the overview open; found in a soak
+    /// run), or disables it. Enabling is update state: inside an update.
+    pub fn set_escape(&mut self, on: bool) {
+        if self.escape_on == on {
+            return;
+        }
+        self.escape_on = on;
+        for (_, proxy) in &self.escape {
+            if on {
+                proxy.enable();
+            } else {
+                proxy.disable();
+            }
+        }
+    }
+
+    /// Whether this binding is the Escape of [`KeyBindings::set_escape`].
+    fn is_escape(&self, id: &ObjectId) -> bool {
+        self.escape.iter().any(|(_, p)| &p.id() == id)
     }
 
     /// Destroys every binding of a seat that went away.
@@ -275,6 +317,12 @@ impl KeyBindings {
                 r.proxy.destroy();
             }
             r.seat != seat
+        });
+        self.escape.retain(|(s, p)| {
+            if *s == seat {
+                p.destroy();
+            }
+            *s != seat
         });
     }
 
@@ -297,6 +345,9 @@ impl KeyBindings {
         self.stop_repeat("the bindings were made again");
         for (_, r) in self.registered.drain() {
             r.proxy.destroy();
+        }
+        for (_, p) in self.escape.drain(..) {
+            p.destroy();
         }
     }
 
@@ -462,6 +513,9 @@ impl Dispatch<LimenKeyBindingV1, ()> for Wm {
         _: &QueueHandle<Self>,
     ) {
         match event {
+            limen_key_binding_v1::Event::Pressed if wm.bindings.is_escape(&proxy.id()) => {
+                wm.escape_pressed();
+            }
             limen_key_binding_v1::Event::Pressed => {
                 if let Some((action, modifiers)) = wm.bindings.pressed(&proxy.id(), Instant::now()) {
                     wm.run_bound(action, modifiers, false);

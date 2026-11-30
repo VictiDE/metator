@@ -393,6 +393,38 @@ fn frames_under_limen() {
     let st = s.wait_for("b picked", |st| shells(st) == 0 && focused(st, "b"));
     assert_eq!(rect(&st, "b"), after, "back where it was, at full scale");
 
+    // Super+Tab and Escape at once, before the overview's overlay can hold
+    // the keyboard: the overview leaves (found in a soak run, where the Escape
+    // reached the focused window and the overview stayed open).
+    s.key(KEY_LEFTMETA, true);
+    s.key(KEY_TAB, true);
+    s.key(KEY_TAB, false);
+    s.key(KEY_LEFTMETA, false);
+    s.key(KEY_ESC, true);
+    s.key(KEY_ESC, false);
+    // It did open (metator says when it closes) and is closed for good.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let open = ipc.request("state")["state"]["overlays"]["overview"]["open"] == true;
+        if !open {
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the overview still open 5 s after an Escape right after Super+Tab"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    assert_eq!(
+        ipc.request("state")["state"]["overlays"]["overview"]["open"],
+        false,
+        "the overview opened again"
+    );
+    s.wait_for("the overview's surfaces gone, b where it was", |st| {
+        shells(st) == 0 && rect(st, "b") == after
+    });
+
     // The close button closes the window.
     let close = button(&st, "a", Button::Close);
     s.click(close, BTN_LEFT);

@@ -88,7 +88,7 @@ Statements the design implies, each checked by `tests/properties` (the `properti
 
 Not generated: metator's own surfaces against the fake compositor, with a stage that draws or does not (found in a soak run).
 
-- **I-K1** The switcher and the overview's overlay get the keyboard only once their first picture is on screen; one that has not drawn within `KeyHold::FIRST_FRAME` (3 s) of being made closes (the overview leaves), and the focused window kept the keyboard meanwhile.
+- **I-K1** The switcher and the overview's overlay get the keyboard only once their first picture is on screen; one that has not drawn within `KeyHold::FIRST_FRAME` (3 s) of being made closes (the overview leaves), and the focused window kept the keyboard meanwhile, except a plain Escape while the overview waits, which makes it leave.
 - **I-K2** One that was given the keyboard and has not had it enter within `KeyHold::ENTER` (1 s) closes; one that loses it (to a lock screen, an exclusive layer) closes. Neither stays open without the keyboard where metator has a keyboard to see it with.
 - **I-K3** Closing never waits for a key release: a switcher whose modifiers were let go before it had the keyboard reads them from the modifiers that come with the keyboard's `enter`, and switches.
 

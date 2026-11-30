@@ -2669,6 +2669,23 @@ impl Wm {
     }
 
     /// Leaves the overview, focusing a window if one was picked.
+    /// The overview is open and its overlay does not hold the keyboard yet
+    /// (`hold.rs`): an Escape typed now would reach the focused window, so
+    /// a binding of its own takes it (`KeyBindings::set_escape`).
+    pub(crate) fn overview_waits_for_keys(&self) -> bool {
+        self.chrome.overview.open && self.chrome.overview_hold.waits_for_keys()
+    }
+
+    /// The Escape of `KeyBindings::set_escape` was pressed: the overview
+    /// leaves, as an Escape in its overlay makes it (found in a soak run: an
+    /// Escape right after the overview was asked for left it open).
+    pub(crate) fn escape_pressed(&mut self) {
+        if self.chrome.overview.open {
+            tracing::debug!("Escape before the overview held the keyboard: the overview leaves");
+            self.leave_overview(None);
+        }
+    }
+
     pub(crate) fn leave_overview(&mut self, pick: Option<WindowId>) {
         if !self.chrome.overview.open {
             return;

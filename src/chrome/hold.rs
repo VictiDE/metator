@@ -91,6 +91,12 @@ impl KeyHold {
         self.entered = true;
     }
 
+    /// Whether it is made and the keyboard has not entered it yet: keys
+    /// typed now go elsewhere.
+    pub fn waits_for_keys(&self) -> bool {
+        self.made.is_some() && !self.entered
+    }
+
     /// Whether it was given the keyboard.
     pub fn focus_sent(&self) -> bool {
         self.focus_sent.is_some()

@@ -1308,6 +1308,49 @@ fn an_overview_that_does_not_draw_leaves() {
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 
+/// Found in a soak run: an Escape typed after the overview was asked for and
+/// before its overlay held the keyboard (it had not drawn yet, so the
+/// focused window kept the keyboard) reached the window and left the
+/// overview open. metator's own Escape binding takes it while the overlay
+/// waits for the keyboard, and lets it go again.
+#[test]
+fn an_escape_before_the_overview_holds_the_keyboard_closes_it() {
+    const ESCAPE: u32 = 0xff1b;
+    let (mut h, stage) = Harness::with_stage_keyboard();
+    h.add_window("w1");
+    h.update();
+    h.resize("w1", 944, 1020);
+    h.update();
+    assert!(h.fake.binding(ESCAPE, 0).is_none(), "Escape is the windows' at first");
+    // The overlay does not draw: it waits for the keyboard.
+    stage.make_blank();
+    h.press(0xff09, 64); // Super+Tab
+    let log = h.update();
+    let shells: Vec<u32> = log
+        .iter()
+        .filter_map(|r| match r {
+            Req::ShellSurface(n, _) => Some(*n),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(shells.len(), 2, "{log:?}");
+    assert!(!log.iter().any(|r| matches!(r, Req::FocusShell(_))), "{log:?}");
+    assert!(
+        h.fake.binding(ESCAPE, 0).is_some(),
+        "Escape is metator's while the overview waits for the keyboard"
+    );
+    h.press(ESCAPE, 0);
+    let log = h.update();
+    let log2 = h.update();
+    let both: Vec<Req> = log.into_iter().chain(log2).collect();
+    for n in shells {
+        assert!(both.contains(&Req::ShellDestroyed(n)), "the overview left: {both:?}");
+    }
+    assert!(both.contains(&Req::Scale(s("w1"), 1.0)), "{both:?}");
+    assert!(h.fake.binding(ESCAPE, 0).is_none(), "Escape is the windows' again");
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
 /// A switcher given the keyboard that the keyboard never reaches closes
 /// within its bound, and the focused window gets the keyboard back.
 #[test]

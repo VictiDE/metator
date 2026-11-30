@@ -433,7 +433,9 @@ fn metator_lays_out_windows_and_follows_bindings() {
     assert!(log.contains(&Req::Focus(s("w2"))), "the newest window has focus");
     // victi-config's defaults, the chords of metator's own actions included.
     let defaults = MetatorConfig::default().bindings.len();
-    assert_eq!(count(&log, |r| matches!(r, Req::NewBinding(..))), defaults);
+    // And metator's own Escape, enabled only while an overview waits for
+    // the keyboard (`KeyBindings::set_escape`).
+    assert_eq!(count(&log, |r| matches!(r, Req::NewBinding(..))), defaults + 1);
     assert_eq!(count(&log, |r| matches!(r, Req::Enable(..))), defaults);
     assert!(log.contains(&Req::Enable(KEY_SPACE, SUPER)));
     assert!(log.contains(&Req::Enable(KEY_Q, SUPER)));
@@ -571,13 +573,15 @@ fn configuration_changes_apply_live() {
     assert_eq!(h.fake.dirty_requests, 1);
 
     let log = h.update();
+    // Every binding is made again, metator's own Escape among them
+    // (`KeyBindings::set_escape`, disabled while no overview waits).
     assert_eq!(
         count(&log, |r| matches!(r, Req::BindingDestroyed(..))),
-        MetatorConfig::default().bindings.len()
+        MetatorConfig::default().bindings.len() + 1
     );
     assert!(log.contains(&Req::Enable(KEY_SPACE, SUPER)));
     assert!(log.contains(&Req::Enable(KEY_T, SUPER)));
-    assert_eq!(h.fake.live_bindings(), 2);
+    assert_eq!(h.fake.live_bindings(), 3);
     // Gaps of 16: columns of 952, windows 936 × 1008.
     assert_eq!(position(&log, "w1"), Some((16, 56)));
     assert_eq!(position(&log, "w2"), Some((968, 56)));

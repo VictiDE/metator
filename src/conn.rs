@@ -402,6 +402,8 @@ impl Wm {
         for effect in self.model.take_effects() {
             self.effect(effect);
         }
+        let escape = self.overview_waits_for_keys();
+        self.bindings.set_escape(escape);
 
         self.manager.update_finish();
         self.in_update = false;
