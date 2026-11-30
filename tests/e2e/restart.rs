@@ -71,6 +71,89 @@ fn a_restart_keeps_a_shown_empty_workspace_where_it_was() {
     assert_eq!(state["focus"], Value::Null, "{state}");
 }
 
+/// The mode is what it was when metator went, however
+/// soon after the change. With windows, their tags carry it (the state
+/// file removed here: tags alone); without any, the state file does, now
+/// written at once on a change of mode (it waited a moment,
+/// `resume_file::DEBOUNCE`, and a metator killed meanwhile left the old
+/// mode). In the soak the restarted metator came back "tiling" after 50
+/// toggles from stacking: the toggles not yet handled when limen ended it
+/// went with its connection, so an odd number of them had taken effect.
+#[test]
+fn a_restart_keeps_the_mode_however_soon_after_it_changed() {
+    let Ok(bin) = binaries() else {
+        eprintln!("skipping: no limen or stub-client");
+        return;
+    };
+    let mut s = Session::start_with(
+        &bin,
+        Setup {
+            name: "restart-mode",
+            config: STACKING,
+            scenes: None,
+            files: &[],
+            env: &[],
+            outputs: None,
+            limen_args: &[],
+        },
+    );
+    let state_file = s.runtime.join(format!("metator-{SOCKET}.state"));
+    let mode = |s: &mut Session| s.ipc().request("state")["state"]["mode"].clone();
+    // The socket's action is taken in the next update: until the model has
+    // it, then killed at once.
+    let toggled_to = |s: &mut Session, want: &str| {
+        s.ipc().request("action toggle-mode");
+        let until = Instant::now() + Duration::from_secs(10);
+        while mode(s) != want {
+            assert!(Instant::now() < until, "the mode did not become {want}");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // What the restarted metator has once its first update took back the
+    // windows and the state file (it may answer the socket before).
+    let comes_back = |s: &mut Session, want: &str| {
+        let until = Instant::now() + Duration::from_secs(5);
+        loop {
+            let now = mode(s);
+            if now == want {
+                return;
+            }
+            assert!(
+                Instant::now() < until,
+                "the restarted metator's mode is {now}, not {want}"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    };
+    // No window: only the state file can keep it.
+    toggled_to(&mut s, "tiling");
+    s.stop_metator(libc::SIGKILL);
+    s.spawn_metator();
+    comes_back(&mut s, "tiling");
+    // Windows: their tags keep it, the state file gone.
+    s.open_window("a", "4080c0");
+    s.open_window("b", "c08040");
+    let windows = |s: &mut Session| {
+        s.ipc().request("state")["state"]["windows"]
+            .as_array()
+            .map_or(0, Vec::len)
+    };
+    for want in ["stacking", "tiling", "stacking"] {
+        // The windows are back (their tags read) before the next toggle.
+        let until = Instant::now() + Duration::from_secs(20);
+        while windows(&mut s) < 2 {
+            assert!(Instant::now() < until, "the windows did not come back");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        s.settle();
+        toggled_to(&mut s, want);
+        s.stop_metator(libc::SIGKILL);
+        let _ = std::fs::remove_file(&state_file);
+        s.spawn_metator();
+        comes_back(&mut s, want);
+    }
+}
+
 /// A window whose client paints slowly (the showcase pattern, computed
 /// pixel by pixel) made wider than its output by a Super + right drag, and
 /// a little shorter, in stacking mode: limen settles, and metator sends it
