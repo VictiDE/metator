@@ -123,6 +123,10 @@ pub struct OutputState {
     /// The compositor's primary output (limen.toml `[[output]] primary`):
     /// where the session starts and workspaces go when theirs leaves.
     pub primary: bool,
+    /// The pointer is on it, as the compositor last said where the pointer
+    /// is (with every update: a key binding's press among them); false
+    /// everywhere until it said.
+    pub pointer: bool,
     /// x, y, width, height in global logical pixels.
     pub rect: [i32; 4],
     pub usable_area: [i32; 4],
@@ -221,6 +225,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
             name: output.key.clone(),
             focused: model.focused_output() == Some(output.id),
             primary: model.primary() == Some(output.id),
+            pointer: model.pointer_output() == Some(output.id),
             rect: rect(output.geometry),
             usable_area: rect(output.area),
             workspaces: output

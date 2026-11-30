@@ -629,7 +629,9 @@ impl Wm {
         }
         // Focus follows the mouse: limen starts an update when the window
         // under the pointer changes, and reports where the pointer is with
-        // it (a move alone starts none). Off, nothing is reported.
+        // it (a move alone starts none). Off, the window under the pointer
+        // is not reported; the position still comes with every update (the
+        // shell's `outputs[].pointer`).
         let follows = self.model.focus_policy().follows_mouse;
         for seat in self.mirror.seats.values_mut() {
             if seat.tracking.unwrap_or(false) != follows {

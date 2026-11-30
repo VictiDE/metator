@@ -898,6 +898,77 @@ fn the_session_starts_on_the_primary_output() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// The output the pointer is on (`outputs[].pointer`), from the position
+/// limen sends before an update (a key binding's press comes in one), with
+/// the focus following clicks only: the shell opens what a key summons
+/// there. Subscribers hear it when the pointer crosses to another output,
+/// not when it moves on one.
+#[test]
+fn the_shell_sees_the_output_the_pointer_is_on() {
+    let path = socket_path("pointer");
+    let mut h = Harness::new();
+    let socket = path.clone();
+    h.connect_with(MetatorConfig::default(), None, move |o| o.ipc_socket = Some(socket));
+    let (left, _) = h.add_wl_output("DP-1");
+    let (right, _) = h.add_wl_output("HDMI-A-1");
+    h.add_output(left, (0, 0, 1920, 1080), (0, 0, 1920, 1080));
+    h.add_output(right, (1920, 0, 1920, 1080), (1920, 0, 1920, 1080));
+    h.add_seat();
+    h.update();
+    h.add_window("w1");
+    h.update();
+    let pointer_on = |state: &Value| -> Vec<String> {
+        state["outputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|o| o["pointer"] == true)
+            .map(|o| o["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut ipc = Ipc::connect(&path);
+    let state = ipc.request("state");
+    assert!(pointer_on(&state["state"]).is_empty(), "not said yet: {state}");
+
+    h.pointer_at(100.0, 100.0);
+    h.update();
+    let state = ipc.request("state");
+    assert_eq!(pointer_on(&state["state"]), ["DP-1"], "{state}");
+
+    let mut events = Ipc::connect(&path);
+    events.request("subscribe");
+    events.read(); // the whole state
+    h.pointer_at(2400.0, 500.0);
+    h.update();
+    let event = events.read();
+    assert_eq!(event["event"], "workspaces", "{event}");
+    assert_eq!(pointer_on(&event), ["HDMI-A-1"], "{event}");
+    let focused: Vec<_> = event["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["focused"] == true)
+        .map(|o| o["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(focused, ["DP-1"], "the focus stays with its window: {event}");
+
+    // Moving on the same output says nothing.
+    h.pointer_at(2600.0, 700.0);
+    h.update();
+    events
+        .reader
+        .get_ref()
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let mut line = String::new();
+    assert!(
+        events.reader.read_line(&mut line).is_err(),
+        "no event for a move on one output: {line}"
+    );
+    assert_eq!(h.finish(), Exit::Finished);
+    let _ = std::fs::remove_file(&path);
+}
+
 /// The keyboard's layouts reach the shell (state and a `keyboard` event),
 /// and `switch-layout next|N` from the socket switches it.
 #[test]
