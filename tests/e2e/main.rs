@@ -32,6 +32,7 @@ mod menu;
 mod objects;
 mod outputs;
 mod polish;
+mod restart;
 mod script;
 mod stall;
 mod strip;
@@ -78,6 +79,11 @@ struct Session {
     stubs: Vec<(String, Child)>,
     debug: BufReader<UnixStream>,
     stub_bin: PathBuf,
+    /// How metator was started, for a restart: its scenes, its environment.
+    scenes: Option<PathBuf>,
+    env: Vec<(String, String)>,
+    /// metator's starts so far.
+    starts: usize,
 }
 
 /// A process of a session, with nothing of the caller's desktop session:
@@ -236,15 +242,29 @@ impl Session {
             stubs: Vec::new(),
             debug,
             stub_bin: bin.stub.clone(),
+            scenes: setup.scenes.map(Path::to_path_buf),
+            env: setup.env.iter().map(|(k, v)| (k.to_string(), v.to_string())).collect(),
+            starts: 0,
         };
 
-        let (stdout, stderr) = log(&session.out, "metator.log");
+        session.spawn_metator();
+        session
+    }
+
+    /// Starts metator (again), and waits until it has bound.
+    fn spawn_metator(&mut self) {
+        self.starts += 1;
+        let name = match self.starts {
+            1 => "metator.log".to_owned(),
+            n => format!("metator-{n}.log"),
+        };
+        let (stdout, stderr) = log(&self.out, &name);
         // `E2E_METATOR` runs another build (an installed one) in the same test.
         let program = std::env::var_os("E2E_METATOR")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from(env!("CARGO_BIN_EXE_metator")));
-        let mut metator = command(&program, &session.runtime);
-        match setup.scenes {
+        let mut metator = command(&program, &self.runtime);
+        match &self.scenes {
             Some(dir) => metator.arg("--scenes").arg(dir),
             None => metator.arg("--no-scenes"),
         };
@@ -258,16 +278,28 @@ impl Session {
                     .unwrap_or_else(|_| "debug,naga=warn,wgpu_core=warn,wgpu_hal=warn".into()),
             )
             .env("PLEAMAR_NO_PORTAL", "1")
-            .envs(setup.env.iter().copied())
+            .envs(self.env.iter().map(|(k, v)| (k.as_str(), v.as_str())))
             .arg("--config-dir")
-            .arg(session.runtime.join("config"))
+            .arg(self.runtime.join("config"))
             .stdout(stdout)
             .stderr(stderr)
             .spawn()
             .expect("starting metator");
-        session.metator = Some(metator);
-        session.wait_for("metator to bind", |s| s["wm"]["bound"] == true);
-        session
+        self.metator = Some(metator);
+        self.wait_for("metator to bind", |s| s["wm"]["bound"] == true);
+    }
+
+    /// Ends metator with `signal`, as a crash or the soak would
+    /// ([`Session::spawn_metator`] starts it again, as the session launcher
+    /// does).
+    fn stop_metator(&mut self, signal: i32) {
+        if let Some(mut metator) = self.metator.take() {
+            // SAFETY: kill(2) on a child of this process, which it has not
+            // reaped yet.
+            unsafe { libc::kill(metator.id() as i32, signal) };
+            let _ = metator.wait();
+        }
+        self.wait_for("limen to let metator go", |s| s["wm"]["bound"] != true);
     }
 
     fn fail(&self, message: &str) -> ! {
