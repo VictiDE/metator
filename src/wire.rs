@@ -573,8 +573,8 @@ impl Wm {
                 id,
                 size: self.chrome.outer_size(id, size),
             },
-            Input::WindowClicked { .. } => {
-                self.chrome_window_clicked();
+            Input::WindowClicked { id } => {
+                self.chrome_window_clicked(id);
                 input
             }
             input => input,

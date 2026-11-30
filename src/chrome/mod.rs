@@ -1995,6 +1995,11 @@ impl Wm {
             ))
         });
         let Some(at) = at else {
+            tracing::debug!(
+                "window {}: no menu, the pointer is not on its frame (on the frame: {:?})",
+                id.0,
+                self.chrome.input.pointer_on_frame(id)
+            );
             return;
         };
         let area = self
@@ -3170,8 +3175,15 @@ impl Wm {
         }
     }
 
-    pub(crate) fn chrome_window_clicked(&mut self) {
-        if self.chrome.menu.is_some() {
+    /// limen says a window was pressed (`window_interaction`).
+    pub(crate) fn chrome_window_clicked(&mut self, id: WindowId) {
+        // The press on a frame that opens its window's menu is one too, and
+        // its report may come after the scene asked for the menu: that
+        // menu stays. A press anywhere else while the menu is a grabbing
+        // popup is limen's to answer (`popup_done`); without xdg-shell the
+        // menu is a shell surface that only this closes.
+        let opened_by_it = self.chrome.wm_base.is_some() && self.chrome.menu.as_ref().is_some_and(|m| m.window == id);
+        if self.chrome.menu.is_some() && !opened_by_it {
             self.close_menu();
         }
         if self.chrome.switcher.is_open() {
@@ -3247,7 +3259,10 @@ impl Dispatch<XdgPopup, ()> for Wm {
                 }
             }
             // A press elsewhere (limen's grab), or the grab was refused.
-            xdg_popup::Event::PopupDone if ours(wm) => wm.close_menu(),
+            xdg_popup::Event::PopupDone if ours(wm) => {
+                tracing::debug!("the window menu was dismissed (popup_done)");
+                wm.close_menu();
+            }
             _ => {}
         }
     }
