@@ -7,6 +7,36 @@
 //! The list is `[[bindings]]` of `metator.toml`, whose defaults include the
 //! chords of metator's own actions. Pointer bindings are in `pointer.rs`, the touchpad's
 //! gestures in `gesture.rs`.
+//!
+//! # Held bindings repeat
+//!
+//! limen sends `pressed` once per press and `released` when the key comes
+//! up; a key's own repeat is never sent. A binding with `repeat` (victi-
+//! config's per-binding switch) is run again by metator while its key is
+//! held: first after the keyboard's repeat delay, then at its repeat rate,
+//! both as limen tells every keyboard (`wl_keyboard.repeat_info`, which is
+//! limen.toml's `[input.keyboard]`; limen.toml's defaults while metator has
+//! no keyboard). Each run asks for an update (`update_dirty`) and is applied
+//! in it, like a press; a run is not queued again before the update that
+//! applies the last one, so a slow update makes fewer runs, not a burst.
+//!
+//! Only the binding pressed last repeats, as only the key pressed last does
+//! on a keyboard. The repeat stops, and nothing of it is left to run, when:
+//!
+//! - its key is released (`released`, which limen sends whatever has the
+//!   keyboard then and whatever layout is active, and also for every held
+//!   key when the session is paused on a VT switch);
+//! - another binding is pressed (which repeats instead if it may);
+//! - its binding object goes: a new list from the configuration or the
+//!   scripts, or its seat removed (limen sends no `released` for a binding
+//!   that is gone);
+//! - the session is locked (a binding that may work at the lock screen
+//!   repeats again once it is pressed there).
+//!
+//! A `pressed` that comes while the session is locked runs nothing unless
+//! the binding has `allow_when_locked`: limen sends none today (revision 4
+//! of the protocol triggers no binding while locked); this is metator's own
+//! check, the same rule the compositor applies.
 
 pub mod actions;
 pub mod gesture;
@@ -14,6 +44,7 @@ pub mod keys;
 pub mod pointer;
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 
 use limen_protocols::window_management::client::limen_key_binding_v1::{self, LimenKeyBindingV1};
 use limen_protocols::window_management::client::limen_seat_v1::{LimenSeatV1, Modifiers};
@@ -39,6 +70,39 @@ struct Registered {
     seat: SeatId,
     /// The chord's modifiers, as the protocol's mask.
     modifiers: u32,
+    /// The switches of its `[[bindings]]` entry (a script's binding: no
+    /// repeat, not at the lock screen).
+    repeat: bool,
+    when_locked: bool,
+}
+
+/// A binding whose key is held and which repeats.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Held {
+    binding: ObjectId,
+    /// When it runs again.
+    due: Instant,
+    /// A run is waiting for the update that applies it.
+    queued: bool,
+}
+
+/// The keyboard's repeat: delay before the first repeat, then repeats per
+/// second (0: keys do not repeat), as `wl_keyboard.repeat_info` says them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RepeatInfo {
+    pub rate: u32,
+    pub delay: Duration,
+}
+
+impl Default for RepeatInfo {
+    /// limen.toml's defaults, until the compositor says its own.
+    fn default() -> Self {
+        let keyboard = victi_config::KeyboardConfig::default();
+        RepeatInfo {
+            rate: keyboard.repeat_rate,
+            delay: Duration::from_millis(u64::from(keyboard.repeat_delay)),
+        }
+    }
 }
 
 /// The bindings registered with the compositor.
@@ -47,6 +111,19 @@ pub struct KeyBindings {
     /// The scripts' bindings (`metator.bind`).
     scripted: Vec<(Chord, Bound)>,
     registered: HashMap<ObjectId, Registered>,
+    /// The binding that repeats while its key is held.
+    held: Option<Held>,
+    repeat: RepeatInfo,
+    /// The session is locked (`session_locked` until `session_unlocked`).
+    locked: bool,
+}
+
+/// One binding as registered: chord, what it runs, its switches.
+struct Entry {
+    chord: Chord,
+    action: Bound,
+    repeat: bool,
+    when_locked: bool,
 }
 
 impl KeyBindings {
@@ -55,23 +132,41 @@ impl KeyBindings {
             list,
             scripted: Vec::new(),
             registered: HashMap::new(),
+            held: None,
+            repeat: RepeatInfo::default(),
+            locked: false,
         }
+    }
+
+    /// The bindings to register, with their switches.
+    fn entries(&self) -> Vec<Entry> {
+        let mut out: Vec<Entry> = self
+            .list
+            .iter()
+            .map(|b| Entry {
+                chord: b.chord.clone(),
+                action: Bound::Action(b.action.clone()),
+                repeat: b.repeat,
+                when_locked: b.allow_when_locked,
+            })
+            .collect();
+        for (chord, bound) in &self.scripted {
+            if !out.iter().any(|e| &e.chord == chord) {
+                out.push(Entry {
+                    chord: chord.clone(),
+                    action: bound.clone(),
+                    repeat: false,
+                    when_locked: false,
+                });
+            }
+        }
+        out
     }
 
     /// Every binding that is registered: the configured list, then the
     /// scripts' whose chord the list does not use (`metator.toml` wins).
     pub fn effective(&self) -> Vec<(Chord, Bound)> {
-        let mut out: Vec<(Chord, Bound)> = self
-            .list
-            .iter()
-            .map(|b| (b.chord.clone(), Bound::Action(b.action.clone())))
-            .collect();
-        for (chord, bound) in &self.scripted {
-            if !out.iter().any(|(c, _)| c == chord) {
-                out.push((chord.clone(), bound.clone()));
-            }
-        }
-        out
+        self.entries().into_iter().map(|e| (e.chord, e.action)).collect()
     }
 
     /// The configured list.
@@ -102,20 +197,25 @@ impl KeyBindings {
     /// Creates and enables every binding on a seat. Enabling is update
     /// state, so this runs inside an update.
     pub fn register_seat(&mut self, seat_id: SeatId, seat: &LimenSeatV1, qh: &QueueHandle<Wm>) {
-        for (chord, action) in self.effective() {
-            let Some((keysym, modifiers)) = keys::chord(&chord) else {
-                tracing::warn!("no keysym known for the key of \"{}\"; binding skipped", chord);
+        for entry in self.entries() {
+            let Some((keysym, modifiers)) = keys::chord(&entry.chord) else {
+                tracing::warn!("no keysym known for the key of \"{}\"; binding skipped", entry.chord);
                 continue;
             };
+            // `allow_when_locked` and `allow_inhibiting` are the
+            // compositor's to apply; revision 4 of the protocol has no way
+            // to say them (limen's docs/lock-security.md).
             let proxy = seat.get_key_binding(keysym, Modifiers::from_bits_truncate(modifiers), qh, ());
             proxy.enable();
             self.registered.insert(
                 proxy.id(),
                 Registered {
                     proxy,
-                    action,
+                    action: entry.action,
                     seat: seat_id,
                     modifiers,
+                    repeat: entry.repeat,
+                    when_locked: entry.when_locked,
                 },
             );
         }
@@ -123,6 +223,11 @@ impl KeyBindings {
 
     /// Destroys every binding of a seat that went away.
     pub fn remove_seat(&mut self, seat: SeatId) {
+        if let Some(held) = &self.held
+            && self.registered.get(&held.binding).is_some_and(|r| r.seat == seat)
+        {
+            self.stop_repeat("its seat went away");
+        }
         self.registered.retain(|_, r| {
             if r.seat == seat {
                 r.proxy.destroy();
@@ -147,8 +252,142 @@ impl KeyBindings {
     }
 
     pub fn destroy_all(&mut self) {
+        self.stop_repeat("the bindings were made again");
         for (_, r) in self.registered.drain() {
             r.proxy.destroy();
+        }
+    }
+
+    /// The keyboard's repeat changed (`wl_keyboard.repeat_info`). A repeat
+    /// running goes on at the new rate from its next run.
+    pub fn set_repeat_info(&mut self, rate: i32, delay: i32) {
+        self.repeat = RepeatInfo {
+            rate: u32::try_from(rate).unwrap_or(0),
+            delay: Duration::from_millis(u64::try_from(delay).unwrap_or(0)),
+        };
+        if self.repeat.rate == 0 && self.held.is_some() {
+            self.stop_repeat("keys do not repeat any more");
+        }
+    }
+
+    pub fn repeat_info(&self) -> RepeatInfo {
+        self.repeat
+    }
+
+    /// The session was locked or unlocked. The lock stops a repeat: what
+    /// was held down for the session is not run for the lock screen.
+    pub fn set_locked(&mut self, locked: bool) {
+        self.locked = locked;
+        if locked {
+            self.stop_repeat("the session was locked");
+        }
+    }
+
+    /// When the binding held down runs again, if one repeats.
+    pub fn repeat_due(&self) -> Option<Instant> {
+        self.held.as_ref().filter(|h| !h.queued).map(|h| h.due)
+    }
+
+    /// Whether a binding is held down and repeats (for tests and the log).
+    pub fn repeating(&self) -> bool {
+        self.held.is_some()
+    }
+
+    /// The update that applies the last run has started: the next run may
+    /// be queued.
+    ///
+    /// The next run is at least an interval after this one: a run that
+    /// waited long for its update is not followed by another at once.
+    pub fn repeat_applied(&mut self) {
+        let interval = self.repeat_interval();
+        if let Some(held) = &mut self.held
+            && held.queued
+        {
+            held.queued = false;
+            held.due = held.due.max(Instant::now() + interval);
+        }
+    }
+
+    fn repeat_interval(&self) -> Duration {
+        Duration::from_secs(1) / self.repeat.rate.max(1)
+    }
+
+    fn stop_repeat(&mut self, why: &str) {
+        if self.held.take().is_some() {
+            tracing::debug!("binding repeat stopped: {why}");
+        }
+    }
+
+    /// `pressed`: the binding (if it may run now) and whether it starts to
+    /// repeat. Any binding pressed stops the repeat of another.
+    fn pressed(&mut self, id: &ObjectId, now: Instant) -> Option<(Bound, u32)> {
+        self.stop_repeat("another binding was pressed");
+        let r = self.registered.get(id)?;
+        if self.locked && !r.when_locked {
+            tracing::debug!("binding pressed while the session is locked: ignored");
+            return None;
+        }
+        if r.repeat && self.repeat.rate > 0 {
+            self.held = Some(Held {
+                binding: id.clone(),
+                due: now + self.repeat.delay,
+                queued: false,
+            });
+        }
+        Some((r.action.clone(), r.modifiers))
+    }
+
+    /// `released`: the binding's key came up.
+    fn released(&mut self, id: &ObjectId) {
+        if self.held.as_ref().is_some_and(|h| &h.binding == id) {
+            self.stop_repeat("its key was released");
+        }
+    }
+
+    /// The binding held down, if its run is due at `now`: what it runs, and
+    /// the next run is scheduled. Not again before [`repeat_applied`].
+    ///
+    /// [`repeat_applied`]: KeyBindings::repeat_applied
+    fn repeat_now(&mut self, now: Instant) -> Option<(Bound, u32)> {
+        let interval = self.repeat_interval();
+        let held = self.held.as_mut().filter(|h| !h.queued && h.due <= now)?;
+        let Some(r) = self.registered.get(&held.binding) else {
+            self.held = None;
+            return None;
+        };
+        // Late (a long update): the next one an interval from now, not a
+        // burst to catch up.
+        held.due = (held.due + interval).max(now + interval / 2);
+        held.queued = true;
+        Some((r.action.clone(), r.modifiers))
+    }
+}
+
+impl Wm {
+    /// Runs what a binding runs, as a press does: a chrome action at once
+    /// (the switcher stays open while the chord's modifiers are held), the
+    /// rest in the next update.
+    fn run_bound(&mut self, action: Bound, modifiers: u32) {
+        tracing::debug!("binding pressed: {:?}", action);
+        let action = match action {
+            Bound::Action(action) => action,
+            Bound::Script(call) => {
+                self.pending.push(Pending::Script(call));
+                return;
+            }
+        };
+        match crate::chrome::settings::ChromeAction::of(&action) {
+            Some(chrome) => self.chrome_action(chrome, Some(modifiers)),
+            None => self.pending.push(Pending::Action(action)),
+        }
+    }
+
+    /// The main loop's timer: runs the held binding again when it is due,
+    /// and asks for the update that applies it.
+    pub(crate) fn repeat_binding(&mut self) {
+        if let Some((action, modifiers)) = self.bindings.repeat_now(Instant::now()) {
+            self.run_bound(action, modifiers);
+            self.manager.update_dirty();
         }
     }
 }
@@ -162,25 +401,14 @@ impl Dispatch<LimenKeyBindingV1, ()> for Wm {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let limen_key_binding_v1::Event::Pressed = event
-            && let Some(r) = wm.bindings.registered.get(&proxy.id())
-        {
-            tracing::debug!("binding pressed: {:?}", r.action);
-            let action = match &r.action {
-                Bound::Action(action) => action,
-                Bound::Script(call) => {
-                    wm.pending.push(Pending::Script(call.clone()));
-                    return;
+        match event {
+            limen_key_binding_v1::Event::Pressed => {
+                if let Some((action, modifiers)) = wm.bindings.pressed(&proxy.id(), Instant::now()) {
+                    wm.run_bound(action, modifiers);
                 }
-            };
-            match crate::chrome::settings::ChromeAction::of(action) {
-                // The switcher stays open while the chord's modifiers are held.
-                Some(chrome) => {
-                    let mask = r.modifiers;
-                    wm.chrome_action(chrome, Some(mask));
-                }
-                None => wm.pending.push(Pending::Action(action.clone())),
             }
+            limen_key_binding_v1::Event::Released => wm.bindings.released(&proxy.id()),
+            _ => {}
         }
     }
 }

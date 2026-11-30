@@ -310,6 +310,8 @@ impl Wm {
     /// One update: everything between `update_start` and `update_finish`.
     fn update(&mut self, qh: &QueueHandle<Wm>) {
         self.in_update = true;
+        // A held binding's run waiting for this update is in `pending`.
+        self.bindings.repeat_applied();
         self.watchdog.begin("update", "the configuration");
 
         if let Some(config) = self.pending_config.take() {
@@ -475,6 +477,9 @@ impl Wm {
                     self.model.apply(Input::Command(command));
                 }
             }
+            actions::Dispatch::ShortcutsInhibitor => tracing::info!(
+                "toggle-keyboard-shortcuts-inhibit: the compositor cannot be asked for it yet (it needs the next revision of the window-management protocol)"
+            ),
             actions::Dispatch::KeyboardLayout(choice) => {
                 // Update state: sent in this update (`sync_more`), or in
                 // the next one when this runs after it.
@@ -839,8 +844,14 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
                 let id = window.as_ref().and_then(|w| wm.mirror.window_id(&w.id()));
                 wm.bell(id);
             }
-            Event::SessionLocked => tracing::info!("session locked"),
-            Event::SessionUnlocked => tracing::info!("session unlocked"),
+            Event::SessionLocked => {
+                tracing::info!("session locked");
+                wm.bindings.set_locked(true);
+            }
+            Event::SessionUnlocked => {
+                tracing::info!("session unlocked");
+                wm.bindings.set_locked(false);
+            }
             other => tracing::debug!("manager: ignored {other:?}"),
         }
     }
@@ -1018,8 +1029,14 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
                     fds.push(PollFd::from_borrowed_fd(feed.wake.as_fd(), PollFlags::IN));
                     fds.len() - 1
                 });
-                // Until the state file is due, at the latest.
-                let timeout = wm.resume_timeout().map(|d| rustix::event::Timespec {
+                // Until the state file is due, or a held binding's next
+                // run, at the latest.
+                let repeat = wm
+                    .bindings
+                    .repeat_due()
+                    .map(|at| at.saturating_duration_since(Instant::now()));
+                let timeout = [wm.resume_timeout(), repeat].into_iter().flatten().min();
+                let timeout = timeout.map(|d| rustix::event::Timespec {
                     tv_sec: d.as_secs() as _,
                     tv_nsec: d.subsec_nanos() as _,
                 });
@@ -1068,6 +1085,8 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
                 wm.chrome_wake();
                 wm.watchdog.end();
             }
+
+            wm.repeat_binding();
 
             if wake_ready && let Some(current) = &feed {
                 let mut buf = [0u8; 64];
