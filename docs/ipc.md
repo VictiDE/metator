@@ -43,7 +43,7 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
 | Action | What it does |
 |---|---|
 | `toggle-maximize` | the focused window: a free one covers the usable area, a tiled one's column takes the full width; again to restore |
-| `toggle-fullscreen` | the focused window covers its whole output, above the bar; again to restore |
+| `toggle-fullscreen` | the focused window covers its whole output, above the bar, while focus is on it (elsewhere it stays fullscreen in its place); again to restore |
 | `move-window-to-output-left`, `-right` | the focused window goes to the shown workspace of the nearest output on that side; focus follows |
 | `focus-workspace N` | shows workspace N (from 1) of the focused output; past the last, the empty one at the end |
 | `focus-workspace N OUTPUT` | the same on the output with that connector name (`DP-1`, as `outputs[].name` says), which takes focus; an unknown name does nothing |
@@ -72,7 +72,7 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
 - **On another workspace** of its output: that workspace is shown (the one shown before is left as it is) and the window focused; in tiling the strip scrolls to show it, in stacking it is raised.
 - **On another output**: that output takes focus (`outputs[].focused`), shows the window's workspace, and the window is focused; the other outputs keep what they show.
 - **A fullscreen window**: shown (its workspace, as above) and focused, still fullscreen over its whole output with the bar's layer hidden; a fullscreen window minimized (`minimize-window ID`) gives the bar back until it is brought back, fullscreen again.
-- **A window on a workspace where another window is fullscreen** (shown on the same output): that window leaves fullscreen (back to its place in the layout, or its free geometry; the bar's layer comes back) and the one asked for is focused, so it is seen, as a click on it would do on most desktops. Not when the window asked for is a dialog of the fullscreen one (it comes up with it), and a fullscreen window on another output or another workspace stays as it is. The switcher's and the overview's picks are the same action and do the same.
+- **A window on a workspace where another window is fullscreen** (shown on the same output): the window asked for is focused and seen. A tiled fullscreen window (a column of the strip, a tile of another layout) stays fullscreen in its place while focus is elsewhere, the bar back, and covers the output again when it is focused again; a free one (stacking mode, floating) has no place to stand in and leaves fullscreen (back to its free geometry); so does a column for a window of its own column. Not when the window asked for is a dialog of the fullscreen one (it comes up above it), and a fullscreen window on another output or another workspace stays as it is. The switcher's and the overview's picks, activation and the focus keys are the same and do the same (docs/architecture.md, "Maximize and fullscreen").
 - **A window with a modal dialog**: the dialog takes focus (`docs/architecture.md`, "Focus").
 - A window of the scratchpad: shown on its workspace like a minimized window (`toggle-scratchpad` is what shows it on the focused output).
 
