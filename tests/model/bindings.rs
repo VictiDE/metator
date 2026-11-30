@@ -260,3 +260,53 @@ fn a_configured_list_replaces_the_defaults_with_the_actions_of_metator_s_own() {
     let defaults = MetatorConfig::default().bindings;
     assert_eq!(KeyBindings::new(defaults.clone()).effective().len(), defaults.len());
 }
+
+/// Every action name victi-config knows (the list in the comment of its
+/// default `metator.toml`, which victi-config's own tests keep whole) is
+/// one metator runs, and the other way round: no branch added a name on
+/// one side only.
+#[test]
+fn victi_config_and_metator_know_the_same_action_names() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../victi-config/defaults/metator.toml");
+    let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+    let mut listed = std::collections::BTreeSet::new();
+    let mut inside = false;
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix('#') else {
+            inside = false;
+            continue;
+        };
+        let rest = rest.trim();
+        if let Some(list) = rest.strip_prefix("action:")
+            && listed.is_empty()
+        {
+            inside = true;
+            listed.extend(
+                list.split(',')
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(String::from),
+            );
+        } else if inside && !rest.contains(':') {
+            listed.extend(
+                rest.split(',')
+                    .map(str::trim)
+                    .filter(|n| !n.is_empty())
+                    .map(String::from),
+            );
+        } else {
+            inside = false;
+        }
+    }
+    let ours: std::collections::BTreeSet<String> = metator::bindings::actions::names()
+        .into_iter()
+        .map(String::from)
+        .collect();
+    assert!(listed.len() > 100, "the list was read: {listed:?}");
+    let only_config: Vec<_> = listed.difference(&ours).collect();
+    let only_metator: Vec<_> = ours.difference(&listed).collect();
+    assert!(
+        only_config.is_empty() && only_metator.is_empty(),
+        "victi-config only: {only_config:?}; metator only: {only_metator:?}"
+    );
+}
