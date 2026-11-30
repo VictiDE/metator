@@ -13,7 +13,7 @@
 use crate::geom::{PointF, Rect};
 use crate::model::WindowId;
 
-use super::{Arrangement, Direction, Hint, Insertion, Layout, LayoutInfo, LayoutParams, Message, Tabs};
+use super::{Arrangement, Direction, Hint, Insertion, Layout, LayoutInfo, LayoutParams, Limits, Message, Tabs};
 
 /// Gaps between and around the tiles of the inner layout.
 #[derive(Debug, Clone, PartialEq)]
@@ -88,6 +88,12 @@ impl<L: Layout> Layout for Gaps<L> {
             tile.rect = tile.rect.inset(half);
         }
         arrangement
+    }
+
+    /// The inner layout's cells are a gap larger each way than the tiles.
+    fn set_limits(&mut self, limits: &dyn Fn(WindowId) -> Limits) {
+        let gap = self.gap;
+        self.inner.set_limits(&|w| limits(w).grown(gap));
     }
 
     fn set_maximized(&mut self, windows: &[WindowId]) {

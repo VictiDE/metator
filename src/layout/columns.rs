@@ -30,18 +30,34 @@
 //! names all of them ([`Layout::tabs`]); focus up and down goes from tab to
 //! tab.
 //!
+//! A column takes what its windows can take ([`Layout::set_limits`], their
+//! size hints): it is at least as wide as the largest of their minimum
+//! widths and at most as wide as the smallest of their maximum widths (when
+//! that is below the largest minimum, the minimum wins), never wider than
+//! the area; its own width (a preset, a resize, the full width of a
+//! maximized window) is kept and comes back when the limits allow it. Its
+//! windows share its height by their shares within their minimum and
+//! maximum heights: what a window held at a limit leaves or needs is shared
+//! by the others in their proportions ([`distribute`]). When the minimums
+//! cannot all fit, each window gets its minimum's share of the column (and
+//! a window that keeps its minimum is clipped, I-G2); when every window is
+//! at its maximum, they stand together in the middle of the column. A tab
+//! is as tall as the column, at most its own maximum, in the middle. Without
+//! limits nothing changes.
+//!
 //! This layout has no gaps of its own: it fills the area edge to edge. Gaps
 //! come from the [`Gaps`](super::Gaps) wrapper around it.
 
 use std::cell::Cell;
+use std::collections::BTreeMap;
 
 use crate::geom::{PointF, Rect};
 use crate::model::WindowId;
 
 use super::view::{Span, View};
 use super::{
-    Arrangement, Centre, Direction, Hint, Horizontal, Insertion, Layout, LayoutInfo, LayoutParams, Message, Presets,
-    Tabs, Tile,
+    Arrangement, Centre, Direction, Hint, Horizontal, Insertion, Layout, LayoutInfo, LayoutParams, Limits, Message,
+    Presets, Tabs, Tile,
 };
 
 /// The narrowest and widest a column may be, as fractions of the usable
@@ -183,6 +199,11 @@ pub struct Columns {
     /// Columns opened from the one before them that the view goes back from
     /// when they close, the newest last.
     returns: Vec<Return>,
+    /// The windows' size limits, for those that have any.
+    limits: BTreeMap<WindowId, Limits>,
+    /// The width and height of the area last arranged: what a pointer
+    /// resize of a column its limits hold starts from.
+    last_area: Cell<(f64, f64)>,
 }
 
 /// A height share read back from a tag: positive and finite.
@@ -214,6 +235,8 @@ impl Columns {
             arranged: Cell::new(None),
             last: Cell::new(None),
             returns: Vec::new(),
+            limits: BTreeMap::new(),
+            last_area: Cell::new((0.0, 0.0)),
         }
     }
 
@@ -283,6 +306,81 @@ impl Columns {
             Width::Default => self.default_width,
             Width::Fraction(f) => f,
         }
+    }
+
+    fn limits_of(&self, window: WindowId) -> Limits {
+        self.limits.get(&window).copied().unwrap_or(Limits::NONE)
+    }
+
+    /// The narrowest and widest the column's windows let it be: the largest
+    /// minimum width, and the smallest maximum width but never below that
+    /// minimum (infinite without one).
+    fn width_limits(&self, column: &Column) -> (f64, f64) {
+        let (lo, hi) = column
+            .windows
+            .iter()
+            .map(|&w| self.limits_of(w))
+            .fold((0.0_f64, f64::INFINITY), |(lo, hi), l| {
+                (lo.max(l.min_w), if l.max_w > 0.0 { hi.min(l.max_w) } else { hi })
+            });
+        (lo, hi.max(lo))
+    }
+
+    /// The width a column has on screen in an area `area_w` wide: its own
+    /// (or the full width), within its windows' limits, never wider than
+    /// the area.
+    fn width_px(&self, column: &Column, area_w: f64) -> f64 {
+        let want = self.fraction(column) * area_w;
+        let (lo, hi) = self.width_limits(column);
+        if area_w <= 0.0 || (lo <= 0.0 && hi == f64::INFINITY) {
+            return want;
+        }
+        want.max(lo).min(hi).min(area_w)
+    }
+
+    /// Top edge and height of each window of `column` for a column of
+    /// height `h` at `y`, within the windows' limits (see the module).
+    fn rows_of(&self, column: &Column, y: f64, h: f64) -> Vec<(f64, f64)> {
+        let plain = column.rows(y, h);
+        let limits: Vec<Limits> = column.windows.iter().map(|&w| self.limits_of(w)).collect();
+        if h <= 0.0 || limits.iter().all(|l| l.min_h <= 0.0 && l.max_h <= 0.0) {
+            return plain;
+        }
+        let lo: Vec<f64> = limits.iter().map(|l| l.min_h.min(h)).collect();
+        let hi: Vec<f64> = limits
+            .iter()
+            .zip(&lo)
+            .map(|(l, &lo)| if l.max_h > 0.0 { l.max_h.max(lo) } else { f64::INFINITY })
+            .collect();
+        if column.tabbed {
+            // Each tab as tall as the column, at most its maximum, in the
+            // middle.
+            return hi
+                .iter()
+                .map(|&hi| {
+                    let t = h.min(hi);
+                    (y + (h - t) / 2.0, t)
+                })
+                .collect();
+        }
+        let within = plain
+            .iter()
+            .zip(lo.iter().zip(&hi))
+            .all(|(&(_, t), (&lo, &hi))| t >= lo - 1e-9 && t <= hi + 1e-9);
+        if within {
+            return plain;
+        }
+        let heights = distribute(&column.weights, &lo, &hi, h);
+        let used: f64 = heights.iter().sum();
+        let mut top = y + ((h - used) / 2.0).max(0.0);
+        heights
+            .into_iter()
+            .map(|t| {
+                let row = (top, t);
+                top += t;
+                row
+            })
+            .collect()
     }
 
     fn move_column(&mut self, side: Horizontal) -> bool {
@@ -520,7 +618,7 @@ impl Columns {
         self.columns
             .iter()
             .map(|column| {
-                let w = self.fraction(column) * area.w;
+                let w = self.width_px(column, area.w);
                 let span = (x, w);
                 x += w;
                 span
@@ -580,6 +678,7 @@ impl Layout for Columns {
                 && self.columns[c - 1].windows.contains(&ret.back_to)
         });
         self.returns.retain(|ret| ret.opened != window && ret.back_to != window);
+        self.limits.remove(&window);
         let column = &mut self.columns[c];
         column.remove(r);
         if column.windows.is_empty() {
@@ -714,6 +813,7 @@ impl Layout for Columns {
     }
 
     fn arrange(&self, area: Rect, scroll: f64) -> Arrangement {
+        self.last_area.set((area.w, area.h));
         if self.columns.is_empty() {
             self.pending.set(None);
             self.came_from.set(None);
@@ -727,7 +827,7 @@ impl Layout for Columns {
         let mut widths = Vec::with_capacity(self.columns.len());
         let mut total = 0.0;
         for column in &self.columns {
-            let width = self.fraction(column) * area.w;
+            let width = self.width_px(column, area.w);
             starts.push(total);
             widths.push(width);
             total += width;
@@ -764,7 +864,12 @@ impl Layout for Columns {
         let mut hidden = Vec::new();
         for (i, column) in self.columns.iter().enumerate() {
             let x = area.x + starts[i] - scroll;
-            for (row, (&window, (y, h))) in column.windows.iter().zip(column.rows(area.y, area.h)).enumerate() {
+            for (row, (&window, (y, h))) in column
+                .windows
+                .iter()
+                .zip(self.rows_of(column, area.y, area.h))
+                .enumerate()
+            {
                 tiles.push(Tile {
                     window,
                     rect: Rect::new(x, y, widths[i], h),
@@ -782,21 +887,48 @@ impl Layout for Columns {
         }
     }
 
+    fn set_limits(&mut self, limits: &dyn Fn(WindowId) -> Limits) {
+        self.limits = self
+            .columns
+            .iter()
+            .flat_map(|c| c.windows.iter().copied())
+            .map(|w| (w, limits(w)))
+            .filter(|(_, l)| !l.is_none())
+            .collect();
+    }
+
     fn set_maximized(&mut self, windows: &[WindowId]) {
         for column in &mut self.columns {
             column.full = column.windows.iter().any(|w| windows.contains(w));
         }
     }
 
+    /// The column's own width; the width shown when its windows' limits
+    /// hold it elsewhere (a resize then starts from what is seen).
     fn column_width(&self, window: WindowId) -> Option<f64> {
         let (c, _) = self.find(window)?;
-        Some(self.own_fraction(&self.columns[c]))
+        let column = &self.columns[c];
+        let own = self.own_fraction(column);
+        let (w, _) = self.last_area.get();
+        if column.full || w <= 0.0 {
+            return Some(own);
+        }
+        let shown = self.width_px(column, w) / w;
+        Some(if (shown - own).abs() * w > 0.5 { shown } else { own })
     }
 
+    /// The window's share of its column's height: its own, or the share it
+    /// is shown with when limits hold it elsewhere.
     fn window_height(&self, window: WindowId) -> Option<f64> {
         let (c, r) = self.find(window)?;
         let column = &self.columns[c];
-        Some(column.weights[r] / column.weights.iter().sum::<f64>())
+        let own = column.weights[r] / column.weights.iter().sum::<f64>();
+        let (_, h) = self.last_area.get();
+        if column.tabbed || h <= 0.0 {
+            return Some(own);
+        }
+        let shown = self.rows_of(column, 0.0, h)[r].1 / h;
+        Some(if (shown - own).abs() * h > 0.5 { shown } else { own })
     }
 
     fn hint(&self, window: WindowId, area: Rect, scroll: f64, point: PointF) -> Option<Hint> {
@@ -838,7 +970,7 @@ impl Layout for Columns {
                 return Some(new_column(c + 1, x + w));
             }
             let column = &self.columns[c];
-            let rows = column.rows(area.y, area.h);
+            let rows = self.rows_of(column, area.y, area.h);
             let mut row = 0;
             let mut edge = area.y;
             for (&other, &(y, h)) in column.windows.iter().zip(&rows) {
@@ -1007,4 +1139,68 @@ impl Layout for Columns {
             ..LayoutInfo::default()
         }
     }
+}
+
+/// Heights for windows of the given shares (`weights`) that add up to
+/// `total`, each between its minimum (`lo`) and maximum (`hi`, infinite
+/// without one), as close to the shares as the limits let them: a window
+/// held at a limit takes it, the others share the rest in their
+/// proportions (how CSS resolves flexible lengths: freeze the minimum
+/// violations when they outweigh the maximum ones, else the maximum ones,
+/// and share again). When the minimums do not fit, each gets its minimum's
+/// share of `total`; when the maximums do not fill it, each its maximum
+/// (the sum is then below `total`).
+pub fn distribute(weights: &[f64], lo: &[f64], hi: &[f64], total: f64) -> Vec<f64> {
+    let n = weights.len();
+    let sum_lo: f64 = lo.iter().sum();
+    if sum_lo >= total {
+        if sum_lo <= 0.0 {
+            return vec![total.max(0.0) / n.max(1) as f64; n];
+        }
+        return lo.iter().map(|l| l * total / sum_lo).collect();
+    }
+    if hi.iter().sum::<f64>() <= total {
+        return hi.to_vec();
+    }
+    let mut fixed: Vec<Option<f64>> = vec![None; n];
+    for _ in 0..=n {
+        let rest = total - fixed.iter().flatten().sum::<f64>();
+        let free: Vec<usize> = (0..n).filter(|&i| fixed[i].is_none()).collect();
+        if free.is_empty() {
+            break;
+        }
+        let weight: f64 = free.iter().map(|&i| weights[i].max(0.0)).sum();
+        let share = |i: usize| {
+            if weight > 0.0 {
+                rest * weights[i].max(0.0) / weight
+            } else {
+                rest / free.len() as f64
+            }
+        };
+        let clamp = |i: usize, t: f64| t.max(lo[i]).min(hi[i].max(lo[i]));
+        let violation: f64 = free.iter().map(|&i| clamp(i, share(i)) - share(i)).sum();
+        let mut any = false;
+        for &i in &free {
+            let t = share(i);
+            let c = clamp(i, t);
+            let freeze = if violation > 1e-9 {
+                c > t
+            } else if violation < -1e-9 {
+                c < t
+            } else {
+                c != t
+            };
+            if freeze {
+                fixed[i] = Some(c);
+                any = true;
+            }
+        }
+        if !any {
+            for &i in &free {
+                fixed[i] = Some(share(i));
+            }
+            break;
+        }
+    }
+    fixed.into_iter().map(|h| h.unwrap_or(0.0)).collect()
 }

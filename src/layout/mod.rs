@@ -305,6 +305,59 @@ pub struct Tile {
     pub rect: Rect,
 }
 
+/// How small and how large a tiled window's tile may be, in the area's
+/// units (logical pixels); 0 is no limit. The model gives a window's size
+/// hints as it takes them (`WindowInfo::hints_within`: a hint of 0 or 1 is
+/// none, a maximum below the minimum is dropped, none beyond the output's
+/// usable area), for its outer box (the frame's insets included); the
+/// [`Gaps`] wrapper adds the gap, so the layout inside it gets them for the
+/// cells it tiles edge to edge.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+pub struct Limits {
+    pub min_w: f64,
+    pub min_h: f64,
+    pub max_w: f64,
+    pub max_h: f64,
+}
+
+impl Limits {
+    /// No limits.
+    pub const NONE: Limits = Limits {
+        min_w: 0.0,
+        min_h: 0.0,
+        max_w: 0.0,
+        max_h: 0.0,
+    };
+
+    /// From size hints (0: no limit).
+    pub fn from_hints(min: Size, max: Size) -> Limits {
+        let one = |v: i32| f64::from(v.max(0));
+        Limits {
+            min_w: one(min.w),
+            min_h: one(min.h),
+            max_w: one(max.w),
+            max_h: one(max.h),
+        }
+    }
+
+    /// Whether there is any limit.
+    pub fn is_none(&self) -> bool {
+        self.min_w <= 0.0 && self.min_h <= 0.0 && self.max_w <= 0.0 && self.max_h <= 0.0
+    }
+
+    /// The limits of a cell `by` larger each way than the tile in it (a
+    /// limit of 0 stays none).
+    pub fn grown(self, by: f64) -> Limits {
+        let grow = |v: f64| if v > 0.0 { v + by } else { 0.0 };
+        Limits {
+            min_w: grow(self.min_w),
+            min_h: grow(self.min_h),
+            max_w: grow(self.max_w),
+            max_h: grow(self.max_h),
+        }
+    }
+}
+
 /// What [`Layout::arrange`] returns.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Arrangement {
@@ -431,13 +484,22 @@ pub trait Layout: fmt::Debug + Send {
     /// offset.
     fn arrange(&self, area: Rect, scroll: f64) -> Arrangement;
 
+    /// The size limits of the layout's windows (their size hints), before
+    /// it arranges. Scrolling columns size each column and the rows in it
+    /// within them; the other layouts keep their cells, where a window that
+    /// cannot fit is centred or clipped (I-G2). Without a call, there are
+    /// none.
+    fn set_limits(&mut self, _limits: &dyn Fn(WindowId) -> Limits) {}
+
     /// The maximized windows: for columns, a column with one of them takes
     /// the full width while its own width is kept for later; the other
     /// layouts give such a window the whole area, above the rest.
     fn set_maximized(&mut self, _windows: &[WindowId]) {}
 
     /// The width of the window's column as a fraction of the usable width
-    /// (for layouts with a ratio: the share across of the window's part).
+    /// (for layouts with a ratio: the share across of the window's part):
+    /// what a pointer resize starts from. Columns say the width shown when
+    /// their windows' limits make it differ from the column's own.
     fn column_width(&self, _window: WindowId) -> Option<f64> {
         None
     }

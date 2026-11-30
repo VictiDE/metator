@@ -13,6 +13,7 @@ mod menu;
 mod popups;
 mod repeat;
 mod script;
+mod sizing;
 mod takeover;
 mod wm2;
 

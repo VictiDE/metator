@@ -6,9 +6,9 @@
 //! (`layout.rs`); configuration reloads as victi-config gives them
 //! (`config.rs`); the shell's socket under random and hostile input
 //! (`ipc.rs`); proposals that settle against clients that answer late,
-//! rounded or out of order (`settle.rs`); and the minimal cases of what
-//! they found (`regressions.rs`); every short sequence of commands
-//! (`exhaustive.rs`).
+//! rounded or out of order (`settle.rs`); tiled windows within their size
+//! hints (`hints.rs`); and the minimal cases of what they found
+//! (`regressions.rs`); every short sequence of commands (`exhaustive.rs`).
 //!
 //! The default case counts keep the target (unoptimized, as `cargo test`
 //! builds it) at about 30 s on a busy build host. For a deep run:
@@ -20,6 +20,7 @@ mod arb;
 mod config;
 mod exhaustive;
 mod harness;
+mod hints;
 mod invariants;
 mod ipc;
 mod layout;

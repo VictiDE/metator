@@ -148,6 +148,7 @@ pub fn check(model: &Model, targets: &Targets, config: &Config) -> Vec<String> {
     layouts(model, &mut out);
     focus(model, targets, config, &mut out);
     geometry(model, targets, config, &mut out);
+    super::hints::check(model, targets, &mut out);
     stacking(model, targets, &mut out);
     hit_test(model, targets, &mut out);
     workspaces(model, config, &mut out);
