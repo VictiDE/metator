@@ -322,6 +322,18 @@ impl Wm {
         let before = self.scripts_begin();
 
         self.watchdog.step("the model's inputs");
+        // The user did something: windows whose hints were held for
+        // changing too often are taken again (`crate::hint_pace`).
+        if self.pending.iter().any(|p| {
+            matches!(
+                p,
+                Pending::Action(_)
+                    | Pending::Gesture(_)
+                    | Pending::Input(Input::Command(_) | Input::PointerBinding { .. } | Input::PointerOpStarted { .. })
+            )
+        }) {
+            self.wire.hint_pace.user_action();
+        }
         for input in self.mirror.output_inputs() {
             self.model.apply(input);
         }
@@ -1035,7 +1047,9 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
                     .bindings
                     .repeat_due()
                     .map(|at| at.saturating_duration_since(Instant::now()));
-                let timeout = [wm.resume_timeout(), repeat].into_iter().flatten().min();
+                // Or a window whose hints are held is quiet long enough.
+                let hints = wm.wire.hint_pace.due().map(|at| at.saturating_sub(wm.wire.now()));
+                let timeout = [wm.resume_timeout(), repeat, hints].into_iter().flatten().min();
                 let timeout = timeout.map(|d| rustix::event::Timespec {
                     tv_sec: d.as_secs() as _,
                     tv_nsec: d.subsec_nanos() as _,
@@ -1087,6 +1101,12 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
             }
 
             wm.repeat_binding();
+            // A held window was quiet long enough: its hold ends here, and
+            // an update takes its newest hints.
+            let now = wm.wire.now();
+            if wm.wire.hint_pace.quiet(now) {
+                wm.manager.update_dirty();
+            }
 
             if wake_ready && let Some(current) = &feed {
                 let mut buf = [0u8; 64];

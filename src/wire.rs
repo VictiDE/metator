@@ -58,6 +58,8 @@ pub struct Wire {
     /// A new policy, applied at the next update.
     pub(crate) pending_policy: Option<Policy>,
     fed_info: BTreeMap<WindowId, WindowInfo>,
+    /// How often each window's hints changed (`crate::hint_pace`).
+    pub(crate) hint_pace: crate::hint_pace::HintPace,
     fed_geometry: BTreeMap<OutputId, IRect>,
     /// The output keys (connector names) the model was given.
     fed_keys: BTreeMap<OutputId, String>,
@@ -118,6 +120,7 @@ impl Wire {
             policy,
             pending_policy: None,
             fed_info: BTreeMap::new(),
+            hint_pace: crate::hint_pace::HintPace::default(),
             fed_geometry: BTreeMap::new(),
             fed_keys: BTreeMap::new(),
             sent_opacity: BTreeMap::new(),
@@ -530,11 +533,21 @@ impl Wm {
             self.wire.fed_geometry.remove(&id);
         }
 
+        let now = self.wire.now();
+        self.wire.hint_pace.quiet(now);
         for (&id, window) in &self.mirror.windows {
             if self.model.window(id).is_none() {
                 continue;
             }
-            let info = framed_info(&self.chrome, id, window);
+            let mut info = framed_info(&self.chrome, id, window);
+            // New hints at most so often (`crate::hint_pace`): held, the
+            // model keeps the ones it took.
+            if let Some(fed) = self.wire.fed_info.get(&id)
+                && !self.wire.hint_pace.offer(id, info.hints(), fed.hints(), now)
+            {
+                info.min_size = fed.min_size;
+                info.max_size = fed.max_size;
+            }
             if self.wire.fed_info.get(&id) != Some(&info) {
                 self.model.apply(Input::WindowInfo { id, info: info.clone() });
                 self.wire.fed_info.insert(id, info);
@@ -578,6 +591,7 @@ impl Wm {
             },
             Input::WindowClosed { id } => {
                 self.wire.fed_info.remove(&id);
+                self.wire.hint_pace.forget(id);
                 self.wire.proposals.remove(&id);
                 self.wire.sent_opacity.remove(&id);
                 self.wire.direct.remove(&id);
