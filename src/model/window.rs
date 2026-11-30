@@ -158,6 +158,10 @@ pub struct Window {
     /// How the sizes it commits follow the sizes it is proposed (free
     /// windows): see [`Growth`].
     pub growth: Growth,
+    /// When it last took focus: the model's count of focus changes then
+    /// (`Model::focus_count`); 0 if it never had focus. The shell's
+    /// most-recently-used order.
+    pub focused_at: u64,
 }
 
 /// A free window takes the size it commits as its own, and is proposed it
@@ -229,6 +233,7 @@ impl Window {
             sticky: false,
             scratch: false,
             growth: Growth::default(),
+            focused_at: 0,
         }
     }
 }

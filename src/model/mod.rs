@@ -466,6 +466,8 @@ pub struct Model {
     /// or after the last one went away).
     homeless: Vec<Workspace>,
     focus: Option<WindowId>,
+    /// How many times focus went to another window ([`Window::focused_at`]).
+    focus_count: u64,
     focused_output: Option<OutputId>,
     /// The primary output ([`Input::OutputPrimary`]).
     primary: Option<OutputId>,
@@ -568,6 +570,7 @@ impl Model {
             restored_show: BTreeMap::new(),
             restored_mode: false,
             focus_chosen: false,
+            focus_count: 0,
             restored_tiles: BTreeMap::new(),
             restored_seen: BTreeMap::new(),
             restored_full: BTreeSet::new(),
@@ -881,7 +884,8 @@ impl Model {
                         *id,
                         self.window_target(window, Some(output), shown && !window.minimized && !covered),
                     );
-                    if shown && window.fullscreen && !targets.cover.contains(&output.id) {
+                    // A minimized fullscreen window covers nothing.
+                    if shown && window.fullscreen && !window.minimized && !targets.cover.contains(&output.id) {
                         targets.cover.push(output.id);
                     }
                 }
@@ -2618,6 +2622,12 @@ impl Model {
             return;
         };
         window.urgent = false;
+        // Focused again while it is the last one focused: no change of
+        // order.
+        if window.focused_at == 0 || window.focused_at != self.focus_count {
+            self.focus_count += 1;
+            window.focused_at = self.focus_count;
+        }
         let (ws_id, floating) = (window.workspace, window.floating);
         self.focus = Some(id);
         self.kept_from_focus.remove(&id);
