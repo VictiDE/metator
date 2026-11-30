@@ -7,7 +7,9 @@
 
 use metator::geom::Size;
 use metator::layout::{Centre, Direction, Horizontal, Kind, LayoutParams, Message, Orientation, Presets};
-use metator::model::{Activation, Command, FocusPolicy, NamedWorkspace, OutputId, PointerAction, Vertical, WindowId};
+use metator::model::{
+    Activation, Command, FocusPolicy, NamedWorkspace, OutputId, OutputSide, PointerAction, Vertical, WindowId,
+};
 use metator::rules::{Pattern, Position, Rule};
 use metator::stack::interact::Edges;
 use metator::stack::snap::{SnapSettings, Zone};
@@ -242,6 +244,63 @@ pub fn message() -> impl Strategy<Value = Message> {
         any::<bool>().prop_map(Message::CyclePresetWidth),
         Just(Message::ToggleTabbed),
         Just(Message::CentreColumn),
+        prop_oneof![Just(0), Just(usize::MAX), 0..8usize].prop_map(Message::MoveColumnTo),
+        horizontal().prop_map(Message::ConsumeOrExpel),
+        Just(Message::CentreVisible),
+        Just(Message::ExpandColumn),
+        Just(Message::ResetWindowHeight),
+    ]
+}
+
+fn output_side() -> impl Strategy<Value = OutputSide> {
+    prop_oneof![
+        Just(OutputSide::Left),
+        Just(OutputSide::Right),
+        Just(OutputSide::Up),
+        Just(OutputSide::Down),
+        Just(OutputSide::Next),
+        Just(OutputSide::Previous),
+    ]
+}
+
+/// The strip's, the outputs' and the floating windows' commands (niri's
+/// verbs), and a swipe across the strip that ends with a speed.
+pub fn strip_command() -> impl Strategy<Value = Command> {
+    prop_oneof![
+        any::<bool>().prop_map(Command::FocusColumnEnd),
+        (0..6usize).prop_map(Command::FocusColumn),
+        horizontal().prop_map(Command::FocusWrap),
+        direction().prop_map(Command::FocusOrOutput),
+        vertical().prop_map(Command::FocusOrWorkspace),
+        (direction(), direction()).prop_map(|(a, b)| Command::FocusEither(a, b)),
+        vertical().prop_map(Command::FocusRound),
+        any::<bool>().prop_map(Command::FocusColumnEdge),
+        Just(Command::FocusFloating),
+        Just(Command::FocusTiling),
+        Just(Command::SwitchFocusFloatingTiling),
+        Just(Command::FocusWindowPrevious),
+        any::<bool>().prop_map(Command::SetFloating),
+        vertical().prop_map(Command::MoveWindowOrToWorkspace),
+        horizontal().prop_map(Command::MoveColumnOrToOutput),
+        output_side().prop_map(Command::FocusOutputTo),
+        output_side().prop_map(Command::MoveWindowToOutputTo),
+        output_side().prop_map(Command::MoveColumnToOutputTo),
+        output_side().prop_map(Command::MoveWorkspaceToOutputTo),
+        (0..SLOTS).prop_map(|o| Command::MoveWindowToOutputId(OutputId(o as u64))),
+        (0..SLOTS).prop_map(|o| Command::MoveColumnToOutputId(OutputId(o as u64))),
+        (0..SLOTS).prop_map(|o| Command::MoveWorkspaceToOutputId(OutputId(o as u64))),
+        vertical().prop_map(Command::MoveWorkspace),
+        (0..6usize).prop_map(Command::MoveWorkspaceToIndex),
+        (option::of(0..SLOTS), 0..6usize, any::<bool>()).prop_map(|(o, workspace, column)| {
+            Command::MoveToWorkspace {
+                output: o.map(|o| OutputId(o as u64)),
+                workspace,
+                column,
+            }
+        }),
+        (-1.5..1.5f64).prop_map(Command::ResizeWindowHeight),
+        (-3000.0..3000.0f64, -6000.0..6000.0f64)
+            .prop_map(|(moved, projected)| Command::FlickStrip { moved, projected }),
     ]
 }
 
@@ -284,6 +343,7 @@ pub fn command() -> impl Strategy<Value = Command> {
         1 => vertical().prop_map(Command::MoveColumnToWorkspace),
         1 => horizontal().prop_map(Command::MoveColumnToOutput),
         2 => (-3000.0..3000.0f64).prop_map(Command::ScrollStrip),
+        6 => strip_command(),
     ]
 }
 
@@ -480,7 +540,10 @@ fn attention() -> impl Strategy<Value = Att> {
 pub fn params() -> impl Strategy<Value = LayoutParams> {
     (
         (0.1..=1.0f64, 0.0..=32.0f64, 0.0..=32.0f64),
-        prop_oneof![Just(Centre::Never), Just(Centre::Always), Just(Centre::OnOverflow)],
+        (
+            prop_oneof![Just(Centre::Never), Just(Centre::Always), Just(Centre::OnOverflow)],
+            any::<bool>(),
+        ),
         vec(0.1..=1.0f64, 0..5),
         (0.1..=0.9f64, 0..4usize),
         prop_oneof![
@@ -492,12 +555,20 @@ pub fn params() -> impl Strategy<Value = LayoutParams> {
         0.1..=0.9f64,
     )
         .prop_map(
-            |((default_width, gap, outer_gap), centre, presets, (master_ratio, masters), orientation, split_ratio)| {
+            |(
+                (default_width, gap, outer_gap),
+                (centre, centre_single),
+                presets,
+                (master_ratio, masters),
+                orientation,
+                split_ratio,
+            )| {
                 LayoutParams {
                     default_width,
                     gap: gap.round(),
                     outer_gap: outer_gap.round(),
                     centre,
+                    centre_single,
                     presets: Presets::new(&presets),
                     master_ratio,
                     masters,

@@ -470,15 +470,11 @@ impl Wm {
             actions::Dispatch::Spawn(command) if self.in_update => self.spawn_after.push(command),
             actions::Dispatch::Spawn(command) => (self.spawn)(&command),
             actions::Dispatch::Chrome(action) => self.chrome_action(action, None),
-            actions::Dispatch::Named(name) => match self.model.named_workspace(&name) {
-                Some((output, i)) => self
-                    .model
-                    .apply(Input::Command(crate::model::Command::FocusWorkspaceOn {
-                        output,
-                        workspace: i + 1,
-                    })),
-                None => tracing::info!("focus-workspace {name}: no workspace of that name"),
-            },
+            actions::Dispatch::Named(named) => {
+                if let Some(command) = actions::resolve(&self.model, &named) {
+                    self.model.apply(Input::Command(command));
+                }
+            }
             actions::Dispatch::KeyboardLayout(choice) => {
                 // Update state: sent in this update (`sync_more`), or in
                 // the next one when this runs after it.

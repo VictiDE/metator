@@ -75,6 +75,8 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
 - **A window with a modal dialog**: the dialog takes focus (`docs/architecture.md`, "Focus").
 - A window of the scratchpad: shown on its workspace like a minimized window (`toggle-scratchpad` is what shows it on the focused output).
 
+The strip's, the outputs' and the floating windows' actions (`docs/architecture.md`, "Actions of the strip") run from the socket by name too, their arguments as words: `focus-column N`, `move-column-to-index N`, `move-window-to-workspace N|NAME`, `move-column-to-workspace N|NAME`, `move-workspace-to-index N`, `move-window-to-output NAME`, `move-column-to-output NAME`, `move-workspace-to-output NAME` (a connector name), `set-column-width SIZE` and `set-window-height SIZE` (`50%`, `+10%`, `-10%`); the rest without arguments. `focus-output OUTPUT` is the socket's, above, and a binding's action now too.
+
 The layout, column, snapping, workspace and scratchpad actions are `[[bindings]]` actions of `metator.toml` like the others (default chords in victi-config's `defaults/metator.toml`, listed in `docs/architecture.md`, "Layouts, stacking and named workspaces"), and run from the socket by name too:
 
 | Action | What it does |
@@ -184,7 +186,7 @@ A client that reads too slowly does not hold metator up: events queue for it; a 
 
 ## Versioning
 
-`version` (in the state and the `version` reply) is 1. Additions that old clients can ignore (a new field, a new event, a new request, a new action) keep the version. Added within version 1 so far: `layouts`, `overview` (the action), `overlays` and its event, `windows[].focused_at`, `focus-window ID`, `close-window ID`, `minimize-window ID`, `windows[].pid`, `settling`, `switch-layout` without an argument, each workspace's `layout`, `layout_state`, `name` and `window_ids`, `windows` and its event, metator's own actions, `focus-workspace NAME`, `script` requests and events, scripts' actions and layouts by name. Anything that changes or removes what is described here raises it. Clients should ignore fields and events they do not know.
+`version` (in the state and the `version` reply) is 1. Additions that old clients can ignore (a new field, a new event, a new request, a new action) keep the version. Added within version 1 so far: `layouts`, `overview` (the action), `overlays` and its event, `windows[].focused_at`, `focus-window ID`, `close-window ID`, `minimize-window ID`, `windows[].pid`, `settling`, `switch-layout` without an argument, each workspace's `layout`, `layout_state`, `name` and `window_ids`, `windows` and its event, metator's own actions, `focus-workspace NAME`, `script` requests and events, scripts' actions and layouts by name, the strip's, the outputs' and the floating windows' actions. Anything that changes or removes what is described here raises it. Clients should ignore fields and events they do not know.
 
 ## Later: `ext-workspace-v1`
 

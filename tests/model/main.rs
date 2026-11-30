@@ -14,6 +14,7 @@ mod opening;
 mod outputs;
 mod stacking;
 mod states;
+mod strip;
 mod transition;
 mod workspaces;
 

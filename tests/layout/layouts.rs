@@ -323,19 +323,36 @@ fn the_view_keeps_the_active_column_in_the_middle_when_asked() {
     );
     assert_eq!(rects(&*layout), [IRect::new(486, 8, 948, 1064)]);
 
-    // On overflow: only when the active column would not be shown whole,
-    // and then as near the middle as the strip allows.
-    let narrow = |centre| LayoutParams {
-        default_width: 0.25,
+    // On overflow (niri's rule): centred when the active column does not
+    // fit on screen together with the column focus came from, as near the
+    // middle as the strip allows; columns of a quarter always fit two by
+    // two, so they scroll as never does.
+    let narrow = |centre, default_width| LayoutParams {
+        default_width,
         centre,
         ..LayoutParams::default()
     };
-    for (centre, scroll) in [(Centre::Never, 478.0), (Centre::OnOverflow, 956.0)] {
-        let mut layout = columns_with(6, narrow(centre));
+    for centre in [Centre::Never, Centre::OnOverflow] {
+        let mut layout = columns_with(6, narrow(centre, 0.25));
         layout.set_active(w(4));
         assert_eq!(layout.arrange(SCREEN, 0.0).scroll, 0.0, "{centre:?}: the fourth fits");
         layout.set_active(w(5));
-        assert_eq!(layout.arrange(SCREEN, 0.0).scroll, scroll, "{centre:?}");
+        assert_eq!(layout.arrange(SCREEN, 0.0).scroll, 478.0, "{centre:?}");
+    }
+    // Columns of 0.6 never fit two together: focus moving left centres the
+    // column it reaches (1147.2 wide in the middle of 1912), where never
+    // shows it from the view's left edge.
+    for (centre, scroll) in [(Centre::Never, 2294.4), (Centre::OnOverflow, 1912.0)] {
+        let mut layout = columns_with(4, narrow(centre, 0.6));
+        let at_end = layout.arrange(SCREEN, 0.0).scroll;
+        layout.set_active(w(3));
+        let s = layout.arrange(SCREEN, at_end).scroll;
+        assert!((s - scroll).abs() < 1e-6, "{centre:?}: {s}");
+        // A window opened without focus (the active column set back before
+        // the next arrangement) moves nothing.
+        layout.insert(w(9));
+        layout.set_active(w(3));
+        assert_eq!(layout.arrange(SCREEN, s).scroll, s, "{centre:?}");
     }
 
     // centre-column, once.

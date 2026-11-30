@@ -24,6 +24,7 @@ pub mod master;
 pub mod monocle;
 pub mod ordered;
 pub mod spiral;
+pub mod view;
 pub mod wrap;
 
 use std::fmt;
@@ -110,6 +111,23 @@ pub enum Message {
     ToggleTabbed,
     /// Columns: scroll so the active column is in the middle of the view.
     CentreColumn,
+    /// Move the active column to this place along the strip, from 0 (past
+    /// the end: the last place). Other layouts move the active window to
+    /// that place of their order.
+    MoveColumnTo(usize),
+    /// Columns: the active window leaves its column for a new one on that
+    /// side when it shares it, or joins the column on that side when it is
+    /// alone.
+    ConsumeOrExpel(Horizontal),
+    /// Columns: scroll so the columns shown whole are in the middle of the
+    /// view together.
+    CentreVisible,
+    /// Columns: the active column takes the width the other columns shown
+    /// whole leave free (alone on screen: the full width).
+    ExpandColumn,
+    /// Columns: the windows of the active column share its height equally
+    /// again.
+    ResetWindowHeight,
 }
 
 /// Where a dragged window would go if it were dropped now. Indices are
@@ -248,6 +266,9 @@ pub struct LayoutParams {
     pub outer_gap: f64,
     /// Columns: where the view goes for the active column.
     pub centre: Centre,
+    /// Columns: a lone column is kept in the middle of the view, whatever
+    /// `centre` says.
+    pub centre_single: bool,
     /// Columns: the widths `cycle-column-width` goes through.
     pub presets: Presets,
     /// Master and stack: the master area's share of the area.
@@ -267,6 +288,7 @@ impl Default for LayoutParams {
             gap: 8.0,
             outer_gap: 8.0,
             centre: Centre::Never,
+            centre_single: false,
             presets: Presets::default(),
             master_ratio: 0.55,
             masters: 1,
@@ -498,6 +520,26 @@ pub trait Layout: fmt::Debug + Send {
 
     /// Takes back what [`Layout::shape`] wrote.
     fn set_shape(&mut self, _saved: &str) {}
+
+    /// The view was put at `scroll` from outside (a swipe let go of): what
+    /// the layout remembered about where the view was (to go back to when
+    /// a quick window closes, the side focus came from) no longer holds.
+    fn scrolled(&mut self, _scroll: f64) {}
+
+    /// Layouts on a strip: the scroll offsets the view may rest at for
+    /// `area`; a swipe moves the strip freely between them and holds it
+    /// back past them.
+    fn scroll_range(&self, _area: Rect) -> Option<(f64, f64)> {
+        None
+    }
+
+    /// Layouts on a strip: where a flick comes to rest. The strip was at
+    /// scroll offset `from` when the swipe began, was let go of at `at`, and
+    /// its speed would carry it to `to`; returns the offset it rests at and
+    /// the window to focus there.
+    fn flick(&self, _area: Rect, _from: f64, _at: f64, _to: f64) -> Option<(f64, WindowId)> {
+        None
+    }
 
     /// What the layout says about itself for the shell.
     fn info(&self) -> LayoutInfo {

@@ -143,6 +143,18 @@ impl<L: Layout> Layout for Gaps<L> {
         self.inner.set_shape(saved);
     }
 
+    fn scrolled(&mut self, scroll: f64) {
+        self.inner.scrolled(scroll);
+    }
+
+    fn scroll_range(&self, area: Rect) -> Option<(f64, f64)> {
+        self.inner.scroll_range(self.inner_area(area))
+    }
+
+    fn flick(&self, area: Rect, from: f64, at: f64, to: f64) -> Option<(f64, WindowId)> {
+        self.inner.flick(self.inner_area(area), from, at, to)
+    }
+
     fn info(&self) -> LayoutInfo {
         self.inner.info()
     }

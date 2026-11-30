@@ -212,6 +212,16 @@ impl<S: Shape> Layout for Ordered<S> {
         let active = self.active.min(n - 1);
         match message {
             Message::MoveColumn(side) => self.swap(side.direction()),
+            Message::MoveColumnTo(index) => {
+                let to = index.min(n - 1);
+                if to == active {
+                    return false;
+                }
+                let window = self.windows.remove(active);
+                self.windows.insert(to, window);
+                self.active = to;
+                true
+            }
             Message::Swap(direction) => self.swap(direction),
             Message::SetColumnWidth(v) => self.shape.set_share(active, n, true, v),
             Message::SetWindowHeight(v) => self.shape.set_share(active, n, false, v),

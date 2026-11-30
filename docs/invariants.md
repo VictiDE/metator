@@ -91,7 +91,7 @@ Not generated with the model's alphabet: random sequences of right clicks on fra
 ## Layouts on their own (`layout.rs`)
 
 - **I-L2** For any operations: one tile per window in layout order, finite and non-negative; hidden and raised windows are the layout's; the active one is not hidden; tiles inside the area minus the outer gap (a tile thinner than the gap collapses inside its cell); list layouts without maximized windows tile the area exactly; shown tiles do not overlap; arranging again from the returned scroll gives the same.
-- **I-L4** Removing the window just inserted gives the arrangement back.
+- **I-L4** Removing the window just inserted gives the arrangement back, also from the scroll offset the view took to follow it (the view goes back after a quick window).
 - **I-L5** Twice the area and twice the gaps give twice every rectangle (without swaps or drops, whose half-pixel thresholds do not scale).
 - **I-L6** A list layout's rectangles depend on the number of windows only, not on which is where or active.
 - **I-L7** The grid equals a plain reference.

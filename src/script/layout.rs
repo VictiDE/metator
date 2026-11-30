@@ -688,6 +688,31 @@ impl Layout for Scripted {
                 self.hook_change("message", vec![json!("consume"), json!(side(h))], |_| false)
             }
             Message::ExpelFromColumn => self.hook_change("message", vec![json!("expel"), Value::Null], |_| false),
+            Message::MoveColumnTo(index) => {
+                self.hook_change("message", vec![json!("move-to"), json!(index + 1)], |s| {
+                    let Some(from) = s.active_index() else {
+                        return false;
+                    };
+                    let to = index.min(s.windows.len() - 1);
+                    if to == from {
+                        return false;
+                    }
+                    let window = s.windows.remove(from);
+                    s.windows.insert(to, window);
+                    s.active = to;
+                    true
+                })
+            }
+            Message::ConsumeOrExpel(h) => {
+                self.hook_change("message", vec![json!("consume-or-expel"), json!(side(h))], |_| false)
+            }
+            Message::CentreVisible => {
+                self.hook_change("message", vec![json!("centre-visible"), Value::Null], |_| false)
+            }
+            Message::ExpandColumn => self.hook_change("message", vec![json!("expand"), Value::Null], |_| false),
+            Message::ResetWindowHeight => {
+                self.hook_change("message", vec![json!("reset-height"), Value::Null], |_| false)
+            }
         }
     }
 
