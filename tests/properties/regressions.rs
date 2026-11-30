@@ -815,6 +815,43 @@ fn a_restart_keeps_a_named_workspace_without_windows_where_it_was() {
     assert_eq!(model.outputs()[1].id, output);
 }
 
+/// Named workspaces "web" and "mail", two windows on "web", one closed, the
+/// other moved down to "mail" by a move-drag cancelled with a workspace
+/// move (the view follows it, so "web" is the workspace shown before), the
+/// window closed, a close of nothing, a restart: the output's previous
+/// workspace (back and forth) was gone after the restart. the scrolling columns work's case,
+/// shrunk at 2000 cases of `config::reloads_keep_every_invariant`.
+#[test]
+fn a_restart_keeps_back_and_forth_between_named_workspaces_without_windows() {
+    use super::arb::{At, Cancel, DragEnd, DragSpec, Step};
+    let model = holds(&[
+        named(&[("web", None), ("mail", None)]),
+        add_output(0, 640, 480),
+        plain_open(),
+        plain_open(),
+        Step::Close(0),
+        Step::Drag(DragSpec {
+            window: 0,
+            action: PointerAction::Move,
+            grab: (0.5, 0.5),
+            request: false,
+            path: vec![At {
+                slot: 0,
+                fx: 0.6,
+                fy: 0.6,
+            }],
+            end: DragEnd::Cancel(Cancel::Workspace),
+        }),
+        Step::Close(0),
+        Step::Close(0),
+        Step::Restart,
+    ]);
+    let o = &model.outputs()[0];
+    assert_eq!(o.active_workspace().and_then(|w| w.name.as_deref()), Some("mail"));
+    let previous = o.previous.and_then(|p| o.workspaces.iter().find(|w| w.id == p));
+    assert_eq!(previous.and_then(|w| w.name.as_deref()), Some("web"));
+}
+
 /// A tabbed column showing its first tab (focus moved up in it), focus
 /// then on another column: a restarted metator showed the column's last
 /// tab, the window that made itself active as it opened, instead. Found by
