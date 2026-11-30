@@ -8,8 +8,8 @@
 //! every invariant checked after each of the three steps (`model::play`).
 //!
 //! Random sampling can miss a short sequence; this cannot. The full run
-//! (every triple from every start state, 4 million sequences) takes
-//! about a minute and a half optimized on four threads, so `cargo test`
+//! (every triple from every start state, 25 million sequences) takes
+//! about two and a half minutes optimized on four threads, so `cargo test`
 //! runs every pair from every start state, and an optimized build (`cargo
 //! test --release`) every triple from three of them too;
 //! `METATOR_EXHAUSTIVE=1` runs it all and prints the count and the time.
