@@ -1,8 +1,9 @@
 //! Touchpad gestures under limen, injected through its debug socket
 //! (`gesture swipe begin|update|end`): three fingers across move the strip
-//! with the fingers and focus the column they leave in the middle, three
-//! fingers up show the workspace below. And the windows' pids as limen
-//! tells them, on metator's socket.
+//! with the fingers, held back past its start, and a flick comes to rest on
+//! a column's edge or centre whatever its speed; three fingers up show the
+//! workspace below. And the windows' pids as limen tells them, on
+//! metator's socket.
 
 use std::time::{Duration, Instant};
 
@@ -66,19 +67,52 @@ fn gestures_under_limen() {
     until(&mut s, "the strip to follow the fingers", |st| {
         rect(st, "g1")[0] == g1[0] + 200
     });
-    // The debug socket's updates are deltas (as libinput's): 1100 in all.
+    // The debug socket's updates are deltas (as libinput's): 1100 in all,
+    // 464 past the strip's start, where a rubber band holds it back (a tenth
+    // of the output's width at most).
     s.debug("gesture swipe update 900 0");
-    until(&mut s, "the strip to follow further", |st| {
-        rect(st, "g1")[0] == g1[0] + 1100
+    until(&mut s, "the strip to follow further, held back", |st| {
+        let x = rect(st, "g1")[0];
+        x > 8 + 40 && x < 8 + 128
     });
-    // Released with g1 in the middle: g1 has focus, the view at the strip's
-    // start.
+    // Released past the start: g1 has focus, the view at the strip's start.
     s.debug("gesture swipe end");
     let st = s.wait_for("g1 focused at the left edge", |st| {
         window(st, "g1").is_some_and(|w| w["focused"] == true) && rect(st, "g1")[0] == 8
     });
     assert_eq!(rect(&st, "g2")[0], 644, "{st}");
     assert_eq!(ipc.request("state")["state"]["focus"]["app_id"], "g1");
+
+    // A flick, of whatever speed limen measures: it comes to rest on a
+    // column's edge or centre, so every window's left edge is 8 (the outer
+    // gap) from a multiple of half a column (318).
+    s.debug("gesture swipe begin 3");
+    for _ in 0..8 {
+        s.debug("gesture swipe update -40 0");
+    }
+    s.debug("gesture swipe end");
+    let snapped = |st: &Value| {
+        ["g1", "g2", "g3"]
+            .iter()
+            .all(|n| window(st, n).is_some_and(|w| (w["rect"][0].as_i64().unwrap() - 8).rem_euclid(318) == 0))
+    };
+    let st = s.wait_for("the flick to rest on a snap point", |st| snapped(st));
+    assert!(snapped(&st), "{st}");
+    // Let go with no speed (the fingers rested a moment) between two
+    // rests: the nearer one. From the start, 450 to the left: the centre of
+    // g2 (318 into the strip) is nearer than g2 at the left edge (636).
+    s.debug("gesture swipe begin 3");
+    s.debug("gesture swipe update 1000 0");
+    s.debug("gesture swipe end");
+    s.wait_for("back at the start", |st| rect(st, "g1")[0] == 8);
+    s.debug("gesture swipe begin 3");
+    s.debug("gesture swipe update -450 0");
+    std::thread::sleep(Duration::from_millis(300));
+    s.debug("gesture swipe end");
+    let st = s.wait_for("g2 in the middle", |st| {
+        window(st, "g2").is_some_and(|w| w["focused"] == true) && rect(st, "g2")[0] == 326
+    });
+    assert!(snapped(&st), "{st}");
 
     // Three fingers up: the (empty) workspace below.
     s.debug("gesture swipe begin 3");

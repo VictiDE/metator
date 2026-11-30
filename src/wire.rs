@@ -725,9 +725,9 @@ impl Wm {
                     return;
                 };
                 if let Some((ws, _)) = self.wire.gestures.held.take() {
-                    // Handed to its spring with the fingers' speed, towards
-                    // where this update puts it.
-                    self.wire.gestures.released = Some((ws, if cancelled { 0.0 } else { vx }));
+                    // Handed to its spring with its speed (the fingers', less
+                    // past its ends), towards where this update puts it.
+                    self.wire.gestures.released = Some((ws, if cancelled { 0.0 } else { g.strip_speed(vx) }));
                 }
                 let outcome = g.ended(cancelled, vx, vy);
                 tracing::debug!("gesture of {} fingers: {outcome:?}", g.fingers);
@@ -740,9 +740,9 @@ impl Wm {
                     Outcome::Nothing => None,
                     // Only on the strip it moved, if that is still the one
                     // shown on the focused output.
-                    Outcome::Scroll(delta) => (self.model.strip_view().map(|v| v.workspace)
+                    Outcome::Scroll { moved, projected } => (self.model.strip_view().map(|v| v.workspace)
                         == g.strip.map(|s| s.workspace))
-                    .then_some(Command::ScrollStrip(delta)),
+                    .then_some(Command::FlickStrip { moved, projected }),
                     Outcome::Focus(side) => Some(Command::Focus(side.direction())),
                     Outcome::Workspace(side) => Some(Command::SwitchWorkspace(side)),
                     Outcome::Overview(open) => {

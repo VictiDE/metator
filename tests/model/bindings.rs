@@ -1,6 +1,6 @@
 //! The default key bindings against the model and the protocol's masks.
 
-use metator::bindings::actions::{Dispatch, dispatch};
+use metator::bindings::actions::{Dispatch, Named, dispatch};
 use metator::bindings::keys;
 use metator::layout::{Horizontal, Message};
 use metator::model::{Command, Vertical};
@@ -120,6 +120,15 @@ fn ipc_action_names_are_the_names_metator_toml_uses() {
             "spawn" => (&[String::from("foot")], "command = [\"foot\"]\n".into()),
             "focus-workspace" => (&[String::from("3")], "workspace = 3\n".into()),
             "set-layout" => (&[String::from("grid")], "layout = \"grid\"\n".into()),
+            "focus-column" | "move-column-to-index" => (&[String::from("2")], "column = 2\n".into()),
+            "move-window-to-workspace" | "move-column-to-workspace" | "move-workspace-to-index" => {
+                (&[String::from("3")], "workspace = 3\n".into())
+            }
+            "focus-output" | "move-window-to-output" | "move-column-to-output" | "move-workspace-to-output" => {
+                (&[String::from("DP-1")], "output = \"DP-1\"\n".into())
+            }
+            "set-column-width" => (&[String::from("+10%")], "width = \"+10%\"\n".into()),
+            "set-window-height" => (&[String::from("50%")], "height = \"50%\"\n".into()),
             _ => (&[], String::new()),
         };
         let action = parse(action_name, args).unwrap_or_else(|e| panic!("{action_name}: {e}"));
@@ -179,7 +188,7 @@ fn metator_s_own_actions_have_names_chords_and_commands() {
     );
     assert_eq!(
         dispatch(&Action::FocusWorkspaceNamed { name: "web".into() }),
-        Dispatch::Named("web".into())
+        Dispatch::Named(Named::FocusWorkspace("web".into()))
     );
     // victi-config's chords for them: each has a keysym and none is bound twice.
     let defaults = MetatorConfig::default().bindings;

@@ -4,12 +4,12 @@
 use std::ffi::{OsStr, OsString};
 use std::process::{Command as Process, Stdio};
 
-use victi_config::{Action, KeyboardLayout};
+use victi_config::{Action, KeyboardLayout, SizeChange};
 
 use crate::inbox::LayoutChoice;
 
 use crate::layout::{Direction, Horizontal, Kind, Message};
-use crate::model::{Command, Vertical};
+use crate::model::{Command, Model, OutputSide, Vertical};
 
 /// How much of the usable width `grow-column` and `shrink-column` change a
 /// column's width by.
@@ -18,7 +18,19 @@ pub const COLUMN_STEP: f64 = 0.1;
 /// Where an action goes.
 pub fn dispatch(action: &Action) -> Dispatch {
     match action {
-        Action::FocusWorkspaceNamed { name } => Dispatch::Named(name.clone()),
+        Action::FocusWorkspaceNamed { name } => Dispatch::Named(Named::FocusWorkspace(name.clone())),
+        Action::MoveWindowToWorkspaceNamed { name } => Dispatch::Named(Named::MoveToWorkspace {
+            name: name.clone(),
+            column: false,
+        }),
+        Action::MoveColumnToWorkspaceNamed { name } => Dispatch::Named(Named::MoveToWorkspace {
+            name: name.clone(),
+            column: true,
+        }),
+        Action::FocusOutputNamed { output } => Dispatch::Named(Named::FocusOutput(output.clone())),
+        Action::MoveWindowToOutputNamed { output } => Dispatch::Named(Named::MoveWindowToOutput(output.clone())),
+        Action::MoveColumnToOutputNamed { output } => Dispatch::Named(Named::MoveColumnToOutput(output.clone())),
+        Action::MoveWorkspaceToOutputNamed { output } => Dispatch::Named(Named::MoveWorkspaceToOutput(output.clone())),
         Action::Spawn { command } => Dispatch::Spawn(command.clone()),
         Action::SwitcherNext => Dispatch::Chrome(crate::chrome::settings::ChromeAction::SwitcherNext),
         Action::SwitcherPrevious => Dispatch::Chrome(crate::chrome::settings::ChromeAction::SwitcherPrevious),
@@ -88,7 +100,89 @@ fn model_command(action: &Action) -> Command {
         Action::FocusWorkspacePrevious => Command::FocusWorkspacePrevious,
         Action::MoveToScratchpad => Command::MoveToScratchpad,
         Action::ToggleScratchpad => Command::ToggleScratchpad,
+        Action::FocusColumnFirst => Command::FocusColumnEnd(false),
+        Action::FocusColumnLast => Command::FocusColumnEnd(true),
+        Action::FocusColumnRightOrFirst => Command::FocusWrap(Horizontal::Right),
+        Action::FocusColumnLeftOrLast => Command::FocusWrap(Horizontal::Left),
+        Action::FocusLeftOrOutput => Command::FocusOrOutput(Direction::Left),
+        Action::FocusRightOrOutput => Command::FocusOrOutput(Direction::Right),
+        Action::FocusUpOrOutput => Command::FocusOrOutput(Direction::Up),
+        Action::FocusDownOrOutput => Command::FocusOrOutput(Direction::Down),
+        Action::FocusUpOrWorkspace => Command::FocusOrWorkspace(Vertical::Up),
+        Action::FocusDownOrWorkspace => Command::FocusOrWorkspace(Vertical::Down),
+        Action::FocusDownOrLeft => Command::FocusEither(Direction::Down, Direction::Left),
+        Action::FocusDownOrRight => Command::FocusEither(Direction::Down, Direction::Right),
+        Action::FocusUpOrLeft => Command::FocusEither(Direction::Up, Direction::Left),
+        Action::FocusUpOrRight => Command::FocusEither(Direction::Up, Direction::Right),
+        Action::FocusDownOrTop => Command::FocusRound(Vertical::Down),
+        Action::FocusUpOrBottom => Command::FocusRound(Vertical::Up),
+        Action::FocusWindowTop => Command::FocusColumnEdge(false),
+        Action::FocusWindowBottom => Command::FocusColumnEdge(true),
+        Action::FocusWindowPrevious => Command::FocusWindowPrevious,
+        Action::FocusFloating => Command::FocusFloating,
+        Action::FocusTiling => Command::FocusTiling,
+        Action::SwitchFocusFloatingTiling => Command::SwitchFocusFloatingTiling,
+        Action::MoveWindowToFloating => Command::SetFloating(true),
+        Action::MoveWindowToTiling => Command::SetFloating(false),
+        Action::MoveColumnToFirst => Command::Layout(Message::MoveColumnTo(0)),
+        Action::MoveColumnToLast => Command::Layout(Message::MoveColumnTo(usize::MAX)),
+        Action::MoveWindowUpOrToWorkspaceUp => Command::MoveWindowOrToWorkspace(Vertical::Up),
+        Action::MoveWindowDownOrToWorkspaceDown => Command::MoveWindowOrToWorkspace(Vertical::Down),
+        Action::MoveColumnLeftOrToOutputLeft => Command::MoveColumnOrToOutput(Horizontal::Left),
+        Action::MoveColumnRightOrToOutputRight => Command::MoveColumnOrToOutput(Horizontal::Right),
+        Action::ConsumeOrExpelLeft => Command::Layout(Message::ConsumeOrExpel(Horizontal::Left)),
+        Action::ConsumeOrExpelRight => Command::Layout(Message::ConsumeOrExpel(Horizontal::Right)),
+        Action::CentreVisibleColumns => Command::Layout(Message::CentreVisible),
+        Action::ExpandColumnToAvailableWidth => Command::Layout(Message::ExpandColumn),
+        Action::ResetWindowHeight => Command::Layout(Message::ResetWindowHeight),
+        Action::MoveWorkspaceUp => Command::MoveWorkspace(Vertical::Up),
+        Action::MoveWorkspaceDown => Command::MoveWorkspace(Vertical::Down),
+        Action::FocusOutputUp => Command::FocusOutputTo(OutputSide::Up),
+        Action::FocusOutputDown => Command::FocusOutputTo(OutputSide::Down),
+        Action::FocusOutputNext => Command::FocusOutputTo(OutputSide::Next),
+        Action::FocusOutputPrevious => Command::FocusOutputTo(OutputSide::Previous),
+        Action::MoveWindowToOutputUp => Command::MoveWindowToOutputTo(OutputSide::Up),
+        Action::MoveWindowToOutputDown => Command::MoveWindowToOutputTo(OutputSide::Down),
+        Action::MoveWindowToOutputNext => Command::MoveWindowToOutputTo(OutputSide::Next),
+        Action::MoveWindowToOutputPrevious => Command::MoveWindowToOutputTo(OutputSide::Previous),
+        Action::MoveColumnToOutputUp => Command::MoveColumnToOutputTo(OutputSide::Up),
+        Action::MoveColumnToOutputDown => Command::MoveColumnToOutputTo(OutputSide::Down),
+        Action::MoveColumnToOutputNext => Command::MoveColumnToOutputTo(OutputSide::Next),
+        Action::MoveColumnToOutputPrevious => Command::MoveColumnToOutputTo(OutputSide::Previous),
+        Action::MoveWorkspaceToOutputUp => Command::MoveWorkspaceToOutputTo(OutputSide::Up),
+        Action::MoveWorkspaceToOutputDown => Command::MoveWorkspaceToOutputTo(OutputSide::Down),
+        Action::MoveWorkspaceToOutputNext => Command::MoveWorkspaceToOutputTo(OutputSide::Next),
+        Action::MoveWorkspaceToOutputPrevious => Command::MoveWorkspaceToOutputTo(OutputSide::Previous),
+        Action::FocusColumn { column } => Command::FocusColumn(*column as usize),
+        Action::MoveColumnToIndex { column } => {
+            Command::Layout(Message::MoveColumnTo((*column as usize).saturating_sub(1)))
+        }
+        Action::MoveWindowToWorkspace { workspace } => Command::MoveToWorkspace {
+            output: None,
+            workspace: *workspace as usize,
+            column: false,
+        },
+        Action::MoveColumnToWorkspace { workspace } => Command::MoveToWorkspace {
+            output: None,
+            workspace: *workspace as usize,
+            column: true,
+        },
+        Action::MoveWorkspaceToIndex { workspace } => Command::MoveWorkspaceToIndex(*workspace as usize),
+        Action::SetColumnWidth { width } => match width {
+            SizeChange::Set(_) => Command::Layout(Message::SetColumnWidth(width.fraction())),
+            SizeChange::Adjust(_) => Command::Layout(Message::ResizeColumn(width.fraction())),
+        },
+        Action::SetWindowHeight { height } => match height {
+            SizeChange::Set(_) => Command::Layout(Message::SetWindowHeight(height.fraction())),
+            SizeChange::Adjust(_) => Command::ResizeWindowHeight(height.fraction()),
+        },
         Action::FocusWorkspaceNamed { .. }
+        | Action::MoveWindowToWorkspaceNamed { .. }
+        | Action::MoveColumnToWorkspaceNamed { .. }
+        | Action::FocusOutputNamed { .. }
+        | Action::MoveWindowToOutputNamed { .. }
+        | Action::MoveColumnToOutputNamed { .. }
+        | Action::MoveWorkspaceToOutputNamed { .. }
         | Action::Spawn { .. }
         | Action::SwitcherNext
         | Action::SwitcherPrevious
@@ -106,11 +200,57 @@ pub enum Dispatch {
     Spawn(Vec<String>),
     /// One of what metator draws: the switcher, the overview.
     Chrome(crate::chrome::settings::ChromeAction),
-    /// Show the workspace with this name.
-    Named(String),
+    /// What names a workspace or an output: the model finds it
+    /// ([`resolve`]).
+    Named(Named),
     /// Switch the keyboard's layout (`limen_seat_v1.set_keyboard_layout`,
     /// sent with the update).
     KeyboardLayout(LayoutChoice),
+}
+
+/// An action that names a workspace (`[[workspaces]]`) or an output (by
+/// its connector name).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Named {
+    /// Show the workspace with this name.
+    FocusWorkspace(String),
+    /// Move the focused window (or its column) there, and follow it.
+    MoveToWorkspace {
+        name: String,
+        column: bool,
+    },
+    FocusOutput(String),
+    MoveWindowToOutput(String),
+    MoveColumnToOutput(String),
+    MoveWorkspaceToOutput(String),
+}
+
+/// The model command a named action is, with the workspace or the output
+/// found; `None` (logged) when there is none of that name.
+pub fn resolve(model: &Model, named: &Named) -> Option<Command> {
+    let command = match named {
+        Named::FocusWorkspace(name) => model
+            .named_workspace(name)
+            .map(|(output, i)| Command::FocusWorkspaceOn {
+                output,
+                workspace: i + 1,
+            }),
+        Named::MoveToWorkspace { name, column } => {
+            model.named_workspace(name).map(|(output, i)| Command::MoveToWorkspace {
+                output: Some(output),
+                workspace: i + 1,
+                column: *column,
+            })
+        }
+        Named::FocusOutput(key) => model.output_by_key(key).map(Command::FocusOutputId),
+        Named::MoveWindowToOutput(key) => model.output_by_key(key).map(Command::MoveWindowToOutputId),
+        Named::MoveColumnToOutput(key) => model.output_by_key(key).map(Command::MoveColumnToOutputId),
+        Named::MoveWorkspaceToOutput(key) => model.output_by_key(key).map(Command::MoveWorkspaceToOutputId),
+    };
+    if command.is_none() {
+        tracing::info!("{named:?}: no workspace or output of that name");
+    }
+    command
 }
 
 /// The actions without arguments, by the names `metator.toml` uses.
@@ -170,14 +310,96 @@ pub const SIMPLE_ACTIONS: &[(&str, Action)] = &[
     ("focus-workspace-previous", Action::FocusWorkspacePrevious),
     ("move-to-scratchpad", Action::MoveToScratchpad),
     ("toggle-scratchpad", Action::ToggleScratchpad),
+    ("focus-column-first", Action::FocusColumnFirst),
+    ("focus-column-last", Action::FocusColumnLast),
+    ("focus-column-right-or-first", Action::FocusColumnRightOrFirst),
+    ("focus-column-left-or-last", Action::FocusColumnLeftOrLast),
+    ("focus-left-or-output", Action::FocusLeftOrOutput),
+    ("focus-right-or-output", Action::FocusRightOrOutput),
+    ("focus-up-or-output", Action::FocusUpOrOutput),
+    ("focus-down-or-output", Action::FocusDownOrOutput),
+    ("focus-up-or-workspace", Action::FocusUpOrWorkspace),
+    ("focus-down-or-workspace", Action::FocusDownOrWorkspace),
+    ("focus-down-or-left", Action::FocusDownOrLeft),
+    ("focus-down-or-right", Action::FocusDownOrRight),
+    ("focus-up-or-left", Action::FocusUpOrLeft),
+    ("focus-up-or-right", Action::FocusUpOrRight),
+    ("focus-down-or-top", Action::FocusDownOrTop),
+    ("focus-up-or-bottom", Action::FocusUpOrBottom),
+    ("focus-window-top", Action::FocusWindowTop),
+    ("focus-window-bottom", Action::FocusWindowBottom),
+    ("focus-window-previous", Action::FocusWindowPrevious),
+    ("focus-floating", Action::FocusFloating),
+    ("focus-tiling", Action::FocusTiling),
+    ("switch-focus-floating-tiling", Action::SwitchFocusFloatingTiling),
+    ("move-window-to-floating", Action::MoveWindowToFloating),
+    ("move-window-to-tiling", Action::MoveWindowToTiling),
+    ("move-column-to-first", Action::MoveColumnToFirst),
+    ("move-column-to-last", Action::MoveColumnToLast),
+    ("move-window-up-or-to-workspace-up", Action::MoveWindowUpOrToWorkspaceUp),
+    (
+        "move-window-down-or-to-workspace-down",
+        Action::MoveWindowDownOrToWorkspaceDown,
+    ),
+    (
+        "move-column-left-or-to-output-left",
+        Action::MoveColumnLeftOrToOutputLeft,
+    ),
+    (
+        "move-column-right-or-to-output-right",
+        Action::MoveColumnRightOrToOutputRight,
+    ),
+    ("consume-or-expel-left", Action::ConsumeOrExpelLeft),
+    ("consume-or-expel-right", Action::ConsumeOrExpelRight),
+    ("centre-visible-columns", Action::CentreVisibleColumns),
+    ("expand-column-to-available-width", Action::ExpandColumnToAvailableWidth),
+    ("reset-window-height", Action::ResetWindowHeight),
+    ("move-workspace-up", Action::MoveWorkspaceUp),
+    ("move-workspace-down", Action::MoveWorkspaceDown),
+    ("focus-output-up", Action::FocusOutputUp),
+    ("focus-output-down", Action::FocusOutputDown),
+    ("focus-output-next", Action::FocusOutputNext),
+    ("focus-output-previous", Action::FocusOutputPrevious),
+    ("move-window-to-output-up", Action::MoveWindowToOutputUp),
+    ("move-window-to-output-down", Action::MoveWindowToOutputDown),
+    ("move-window-to-output-next", Action::MoveWindowToOutputNext),
+    ("move-window-to-output-previous", Action::MoveWindowToOutputPrevious),
+    ("move-column-to-output-up", Action::MoveColumnToOutputUp),
+    ("move-column-to-output-down", Action::MoveColumnToOutputDown),
+    ("move-column-to-output-next", Action::MoveColumnToOutputNext),
+    ("move-column-to-output-previous", Action::MoveColumnToOutputPrevious),
+    ("move-workspace-to-output-up", Action::MoveWorkspaceToOutputUp),
+    ("move-workspace-to-output-down", Action::MoveWorkspaceToOutputDown),
+    ("move-workspace-to-output-next", Action::MoveWorkspaceToOutputNext),
+    (
+        "move-workspace-to-output-previous",
+        Action::MoveWorkspaceToOutputPrevious,
+    ),
 ];
 
 /// Every action name the IPC accepts: all the actions victi-config can bind.
 pub fn names() -> Vec<&'static str> {
     let mut names: Vec<&str> = SIMPLE_ACTIONS.iter().map(|(n, _)| *n).collect();
     names.extend(["focus-workspace", "spawn", "set-layout", "switch-layout"]);
+    names.extend(ARGUMENT_ACTIONS);
     names
 }
+
+/// The actions with an argument besides `focus-workspace`, `spawn`,
+/// `set-layout` and `switch-layout`.
+pub const ARGUMENT_ACTIONS: [&str; 11] = [
+    "focus-column",
+    "move-column-to-index",
+    "move-window-to-workspace",
+    "move-column-to-workspace",
+    "move-workspace-to-index",
+    "focus-output",
+    "move-window-to-output",
+    "move-column-to-output",
+    "move-workspace-to-output",
+    "set-column-width",
+    "set-window-height",
+];
 
 /// The name of an action as `metator.toml` writes it (without its arguments).
 pub fn name(action: &Action) -> &'static str {
@@ -186,6 +408,17 @@ pub fn name(action: &Action) -> &'static str {
         Action::Spawn { .. } => "spawn",
         Action::SetLayout { .. } => "set-layout",
         Action::SwitchKeyboardLayout { .. } => "switch-layout",
+        Action::FocusColumn { .. } => "focus-column",
+        Action::MoveColumnToIndex { .. } => "move-column-to-index",
+        Action::MoveWindowToWorkspace { .. } | Action::MoveWindowToWorkspaceNamed { .. } => "move-window-to-workspace",
+        Action::MoveColumnToWorkspace { .. } | Action::MoveColumnToWorkspaceNamed { .. } => "move-column-to-workspace",
+        Action::MoveWorkspaceToIndex { .. } => "move-workspace-to-index",
+        Action::FocusOutputNamed { .. } => "focus-output",
+        Action::MoveWindowToOutputNamed { .. } => "move-window-to-output",
+        Action::MoveColumnToOutputNamed { .. } => "move-column-to-output",
+        Action::MoveWorkspaceToOutputNamed { .. } => "move-workspace-to-output",
+        Action::SetColumnWidth { .. } => "set-column-width",
+        Action::SetWindowHeight { .. } => "set-window-height",
         other => SIMPLE_ACTIONS
             .iter()
             .find(|(_, a)| a == other)
@@ -196,7 +429,11 @@ pub fn name(action: &Action) -> &'static str {
 /// Parses an action name and its arguments, as the IPC gets them:
 /// `spawn PROGRAM ARGS...`, `focus-workspace N` (from 1) or `focus-workspace
 /// NAME`, `set-layout NAME`, `switch-layout [next|N]` (N from 0; without an
-/// argument the next layout), every other action without arguments.
+/// argument the next layout), `focus-column N`, `move-column-to-index N`,
+/// `move-window-to-workspace N|NAME`, `move-column-to-workspace N|NAME`,
+/// `move-workspace-to-index N`, `focus-output NAME` and the three
+/// `move-...-to-output NAME`, `set-column-width SIZE` and `set-window-height
+/// SIZE` (`50%`, `+10%`, `-10%`), every other action without arguments.
 pub fn parse(name: &str, args: &[String]) -> Result<Action, String> {
     if let Some((_, action)) = SIMPLE_ACTIONS.iter().find(|(n, _)| *n == name) {
         return if args.is_empty() {
@@ -249,6 +486,60 @@ pub fn parse(name: &str, args: &[String]) -> Result<Action, String> {
                 })
                 .map_err(|_| format!("switch-layout wants next or a layout's number from 0, got \"{n}\"")),
             _ => Err("action \"switch-layout\" takes next or a number: switch-layout [next|N]".into()),
+        },
+        "focus-column" | "move-column-to-index" => match args {
+            [n] => match n.parse::<u32>() {
+                Ok(column) if column >= 1 && name == "focus-column" => Ok(Action::FocusColumn { column }),
+                Ok(column) if column >= 1 => Ok(Action::MoveColumnToIndex { column }),
+                _ => Err(format!("{name} wants a column's number from 1, got \"{n}\"")),
+            },
+            _ => Err(format!("action \"{name}\" needs one number: {name} N")),
+        },
+        "move-window-to-workspace" | "move-column-to-workspace" => {
+            let column = name == "move-column-to-workspace";
+            match args {
+                [n] => match n.parse::<u32>() {
+                    Ok(workspace) if workspace >= 1 && column => Ok(Action::MoveColumnToWorkspace { workspace }),
+                    Ok(workspace) if workspace >= 1 => Ok(Action::MoveWindowToWorkspace { workspace }),
+                    Ok(_) => Err(format!("{name} wants a number from 1, got \"{n}\"")),
+                    Err(_) if !n.is_empty() && column => Ok(Action::MoveColumnToWorkspaceNamed { name: n.clone() }),
+                    Err(_) if !n.is_empty() => Ok(Action::MoveWindowToWorkspaceNamed { name: n.clone() }),
+                    Err(_) => Err(format!("{name} wants a number from 1 or a workspace's name")),
+                },
+                _ => Err(format!("action \"{name}\" needs one number or name: {name} N")),
+            }
+        }
+        "move-workspace-to-index" => match args {
+            [n] => match n.parse::<u32>() {
+                Ok(workspace) if workspace >= 1 => Ok(Action::MoveWorkspaceToIndex { workspace }),
+                _ => Err(format!("move-workspace-to-index wants a place from 1, got \"{n}\"")),
+            },
+            _ => Err("action \"move-workspace-to-index\" needs one number: move-workspace-to-index N".into()),
+        },
+        "focus-output" | "move-window-to-output" | "move-column-to-output" | "move-workspace-to-output" => match args {
+            [output] if !output.trim().is_empty() => {
+                let output = output.trim().to_owned();
+                Ok(match name {
+                    "focus-output" => Action::FocusOutputNamed { output },
+                    "move-window-to-output" => Action::MoveWindowToOutputNamed { output },
+                    "move-column-to-output" => Action::MoveColumnToOutputNamed { output },
+                    _ => Action::MoveWorkspaceToOutputNamed { output },
+                })
+            }
+            _ => Err(format!(
+                "action \"{name}\" needs an output's connector name: {name} DP-1"
+            )),
+        },
+        "set-column-width" | "set-window-height" => match args {
+            [size] => {
+                let size: SizeChange = size.parse()?;
+                Ok(if name == "set-column-width" {
+                    Action::SetColumnWidth { width: size }
+                } else {
+                    Action::SetWindowHeight { height: size }
+                })
+            }
+            _ => Err(format!("action \"{name}\" needs a size: {name} 50%|+10%|-10%")),
         },
         _ => Err(format!("unknown action \"{name}\"")),
     }

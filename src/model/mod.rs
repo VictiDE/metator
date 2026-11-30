@@ -17,6 +17,7 @@ pub mod resume;
 pub mod saved;
 mod script;
 mod stacking;
+mod strip;
 pub mod window;
 pub mod workspace;
 
@@ -60,6 +61,19 @@ pub struct SeatId(pub u64);
 pub enum Vertical {
     Up,
     Down,
+}
+
+/// Which output, from another one: beside it, above or below it, or the
+/// next or previous one in the order of their places (left to right, then
+/// top to bottom, round).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OutputSide {
+    Left,
+    Right,
+    Up,
+    Down,
+    Next,
+    Previous,
 }
 
 /// What a window asked for itself.
@@ -340,8 +354,82 @@ pub enum Command {
     /// fingers) from where it was. The view stays where the swipe left it,
     /// within the strip, and the column at its centre takes focus (its
     /// window that had focus last); the view then shows that column whole.
-    /// Nothing in other layouts or in stacking mode.
+    /// Nothing in other layouts or in stacking mode. The same as
+    /// `FlickStrip { moved: d, projected: d }`.
     ScrollStrip(f64),
+    /// A swipe across the focused output's strip of columns ended: the
+    /// fingers left it `moved` pixels from where it was (positive: to the
+    /// right) and their speed would carry it `projected` pixels. It comes to
+    /// rest at the snap point nearest to that (`layout::view`), and the
+    /// furthest column it then shows whole in the swipe's direction takes
+    /// focus (its window that had focus last). Nothing in other layouts or
+    /// in stacking mode.
+    FlickStrip {
+        moved: f64,
+        projected: f64,
+    },
+    /// The first (false) or last (true) column of the strip takes focus;
+    /// in the list layouts the first or last window.
+    FocusColumnEnd(bool),
+    /// Column N of the strip (from 1) takes focus; in the list layouts
+    /// window N.
+    FocusColumn(usize),
+    /// The neighbour on that side; with none, the column at the other end.
+    FocusWrap(Horizontal),
+    /// The neighbour in a direction; with none, the output on that side.
+    FocusOrOutput(Direction),
+    /// The neighbour above or below; with none, the workspace there.
+    FocusOrWorkspace(Vertical),
+    /// The neighbour in the first direction; with none, in the second.
+    FocusEither(Direction, Direction),
+    /// The neighbour below (above); from the bottom (top) of the column, its
+    /// top (bottom).
+    FocusRound(Vertical),
+    /// The top (false) or bottom (true) window of the focused column.
+    FocusColumnEdge(bool),
+    /// Tiling mode: the topmost floating window of the shown workspace.
+    FocusFloating,
+    /// Tiling mode: the layout's active window.
+    FocusTiling,
+    /// Tiling mode: the tiled window from a floating one, else a floating one.
+    SwitchFocusFloatingTiling,
+    /// The window that had focus before the focused one, on its workspace.
+    FocusWindowPrevious,
+    /// The focused window floats (true) or is tiled (false).
+    SetFloating(bool),
+    /// Up or down in the column; from its top or bottom, to the workspace
+    /// above or below (followed).
+    MoveWindowOrToWorkspace(Vertical),
+    /// The column one place along; from the strip's end, to the output on
+    /// that side.
+    MoveColumnOrToOutput(Horizontal),
+    /// Focus another output.
+    FocusOutputTo(OutputSide),
+    /// Move the focused window, its column or the shown workspace to
+    /// another output (focus follows).
+    MoveWindowToOutputTo(OutputSide),
+    MoveColumnToOutputTo(OutputSide),
+    MoveWorkspaceToOutputTo(OutputSide),
+    /// The same to an output by its id (the socket's names, resolved).
+    MoveWindowToOutputId(OutputId),
+    MoveColumnToOutputId(OutputId),
+    MoveWorkspaceToOutputId(OutputId),
+    /// The shown workspace one place up or down on its output (not past
+    /// the empty one at the end).
+    MoveWorkspace(Vertical),
+    /// The shown workspace to place N (from 1) on its output.
+    MoveWorkspaceToIndex(usize),
+    /// The focused window (or its column) to workspace N (from 1) of an
+    /// output (its own when `None`); past the last, the empty one at the
+    /// end. It is shown there and keeps focus.
+    MoveToWorkspace {
+        output: Option<OutputId>,
+        workspace: usize,
+        column: bool,
+    },
+    /// Change the focused window's share of its column's height by this
+    /// much.
+    ResizeWindowHeight(f64),
 }
 
 /// Where the focused output's strip of columns is, for a swipe that moves
@@ -351,10 +439,12 @@ pub struct StripView {
     pub workspace: WorkspaceId,
     /// The strip's scroll offset (its group is at minus that).
     pub scroll: f64,
-    /// The scroll offsets a swipe may leave it at: from the first column's
-    /// start at the centre of the view to the last one's end there.
+    /// The scroll offsets the strip may rest at (`Layout::scroll_range`):
+    /// a swipe moves it freely between them and holds it back past them.
     pub min: f64,
     pub max: f64,
+    /// The width of the view (the output's usable area).
+    pub width: f64,
 }
 
 /// What the model wants done that is not a target.
@@ -1707,7 +1797,34 @@ impl Model {
                 }
             }
             Command::FocusWindow(id) => self.bring(id),
-            Command::ScrollStrip(delta) => self.scroll_strip(delta),
+            Command::ScrollStrip(delta) => self.flick_strip(delta, delta),
+            Command::FlickStrip { moved, projected } => self.flick_strip(moved, projected),
+            Command::FocusColumnEnd(_)
+            | Command::FocusColumn(_)
+            | Command::FocusWrap(_)
+            | Command::FocusOrOutput(_)
+            | Command::FocusOrWorkspace(_)
+            | Command::FocusEither(..)
+            | Command::FocusRound(_)
+            | Command::FocusColumnEdge(_)
+            | Command::FocusFloating
+            | Command::FocusTiling
+            | Command::SwitchFocusFloatingTiling
+            | Command::FocusWindowPrevious
+            | Command::SetFloating(_)
+            | Command::MoveWindowOrToWorkspace(_)
+            | Command::MoveColumnOrToOutput(_)
+            | Command::FocusOutputTo(_)
+            | Command::MoveWindowToOutputTo(_)
+            | Command::MoveColumnToOutputTo(_)
+            | Command::MoveWorkspaceToOutputTo(_)
+            | Command::MoveWindowToOutputId(_)
+            | Command::MoveColumnToOutputId(_)
+            | Command::MoveWorkspaceToOutputId(_)
+            | Command::MoveWorkspace(_)
+            | Command::MoveWorkspaceToIndex(_)
+            | Command::MoveToWorkspace { .. }
+            | Command::ResizeWindowHeight(_) => self.strip_command(command),
             Command::SetLayout(kind) => self.set_layout(kind),
             Command::Snap(direction) => self.snap_focused(direction),
             Command::MoveWorkspaceToOutput(side) => self.move_workspace_to_output(side),
@@ -1779,14 +1896,8 @@ impl Model {
                 let Some(from) = self.output_of(self.windows[&focus].workspace).map(|o| o.id) else {
                     return;
                 };
-                let Some(to) = self.output_beside(from, side) else {
-                    return;
-                };
-                let o = self.outputs.iter().position(|x| x.id == to).expect("output exists");
-                let to_id = self.outputs[o].workspaces[self.outputs[o].active].id;
-                if self.move_column(focus, to_id) {
-                    self.normalize_all();
-                    self.set_focus(focus);
+                if let Some(to) = self.output_beside(from, side) {
+                    self.move_column_to_output_id(focus, to);
                 }
             }
             Command::CycleLayout(forward) => {
@@ -1861,6 +1972,21 @@ impl Model {
             ws.layout.set_active(id);
         }
         true
+    }
+
+    /// Moves a window's column to the shown workspace of an output; focus
+    /// follows. Returns whether anything moved.
+    fn move_column_to_output_id(&mut self, id: WindowId, to: OutputId) -> bool {
+        let Some(o) = self.outputs.iter().position(|x| x.id == to) else {
+            return false;
+        };
+        let to_id = self.outputs[o].workspaces[self.outputs[o].active].id;
+        if self.move_column(id, to_id) {
+            self.normalize_all();
+            self.set_focus(id);
+            return true;
+        }
+        false
     }
 
     /// The windows a tiled window is shown among as tabs (a tabbed column),
@@ -1942,6 +2068,11 @@ impl Model {
         })
     }
 
+    /// The output with this key (its connector name).
+    pub fn output_by_key(&self, key: &str) -> Option<OutputId> {
+        self.outputs.iter().find(|o| o.key == key).map(|o| o.id)
+    }
+
     /// Moves the focused output's shown workspace (not the empty one at the
     /// end) to the output beside, before its empty workspace, and shows it
     /// there; free geometry comes along.
@@ -1952,7 +2083,21 @@ impl Model {
         let Some(to_id) = self.output_beside(self.outputs[o].id, side) else {
             return;
         };
-        let to = self.outputs.iter().position(|x| x.id == to_id).expect("output exists");
+        self.move_workspace_to_output_id(to_id);
+    }
+
+    /// Moves the focused output's shown workspace (not the empty one at the
+    /// end) to another output, as [`Model::move_workspace_to_output`].
+    fn move_workspace_to_output_id(&mut self, to_id: OutputId) {
+        let Some(o) = self.focused_output_index() else {
+            return;
+        };
+        if self.outputs[o].id == to_id {
+            return;
+        }
+        let Some(to) = self.outputs.iter().position(|x| x.id == to_id) else {
+            return;
+        };
         let a = self.outputs[o].active;
         if self.outputs[o].workspaces.get(a).is_none_or(|w| w.is_disposable()) {
             return;
@@ -2133,20 +2278,21 @@ impl Model {
     }
 
     fn focus_direction(&mut self, direction: Direction) {
-        let Some(focus) = self.focus else {
-            return;
-        };
+        if let Some(next) = self.neighbour_of_focus(direction) {
+            self.set_focus(next);
+        }
+    }
+
+    /// The window `focus_direction` would focus, if any.
+    fn neighbour_of_focus(&self, direction: Direction) -> Option<WindowId> {
+        let focus = self.focus?;
         let window = &self.windows[&focus];
-        let Some(ws) = self.workspace(window.workspace) else {
-            return;
-        };
-        let next = if self.mode == Mode::Tiling && !window.floating {
+        let ws = self.workspace(window.workspace)?;
+        if self.mode == Mode::Tiling && !window.floating {
             ws.layout.neighbour(focus, direction)
         } else {
             let rect_of = |w: &Window| if self.uses_free(w) { w.free } else { w.slot };
-            let Some(from) = rect_of(window) else {
-                return;
-            };
+            let from = rect_of(window)?;
             focus::nearest_in_direction(
                 from,
                 direction,
@@ -2155,9 +2301,6 @@ impl Model {
                     .filter(|&&w| w != focus && !self.windows[&w].minimized)
                     .filter_map(|w| Some((*w, rect_of(&self.windows[w])?))),
             )
-        };
-        if let Some(next) = next {
-            self.set_focus(next);
         }
     }
 
@@ -2724,82 +2867,14 @@ impl Model {
         if self.mode != Mode::Tiling || ws.layout.name() != Kind::Columns.name() {
             return None;
         }
-        let area = output.area.to_rect();
-        let arrangement = ws.layout.arrange(area, ws.scroll);
-        let scroll = arrangement.scroll;
-        let spans = arrangement.tiles.iter().map(|t| t.rect.x - area.x + scroll);
-        let first = spans.clone().fold(f64::INFINITY, f64::min);
-        let last = arrangement
-            .tiles
-            .iter()
-            .map(|t| t.rect.x + t.rect.w - area.x + scroll)
-            .fold(f64::NEG_INFINITY, f64::max);
-        if !first.is_finite() || !last.is_finite() {
-            return None;
-        }
-        let half = area.w / 2.0;
-        Some(StripView {
+        let (min, max) = ws.layout.scroll_range(output.area.to_rect())?;
+        (min.is_finite() && max.is_finite() && ws.scroll.is_finite()).then_some(StripView {
             workspace: ws.id,
-            scroll,
-            min: first - half,
-            max: (last - half).max(first - half),
+            scroll: ws.scroll,
+            min,
+            max: max.max(min),
+            width: f64::from(output.area.w),
         })
-    }
-
-    fn scroll_strip(&mut self, delta: f64) {
-        let Some(view) = self.strip_view() else {
-            return;
-        };
-        if !delta.is_finite() {
-            return;
-        }
-        let Some(o) = self.focused_output_index() else {
-            return;
-        };
-        let area = self.outputs[o].area.to_rect();
-        let scroll = (view.scroll - delta).clamp(view.min, view.max);
-        let centre = scroll + area.w / 2.0;
-        let Some(ws) = self.workspace(view.workspace) else {
-            return;
-        };
-        // The column under the centre of the view, or the nearest one.
-        let arrangement = ws.layout.arrange(area, view.scroll);
-        let distance = |t: &layout::Tile| {
-            let start = t.rect.x - area.x + view.scroll;
-            let end = start + t.rect.w;
-            if centre < start {
-                start - centre
-            } else if centre > end {
-                centre - end
-            } else {
-                0.0
-            }
-        };
-        let Some(nearest) = arrangement
-            .tiles
-            .iter()
-            .min_by(|a, b| distance(a).total_cmp(&distance(b)))
-            .map(|t| t.window)
-        else {
-            return;
-        };
-        let column = ws.layout.group(nearest);
-        let pick = match self.focus {
-            Some(f) if column.contains(&f) => f,
-            _ => ws
-                .history
-                .iter()
-                .rev()
-                .copied()
-                .find(|w| column.contains(w))
-                .unwrap_or(nearest),
-        };
-        if let Some(ws) = self.workspace_mut(view.workspace) {
-            ws.scroll = scroll;
-        }
-        if self.focus != Some(pick) {
-            self.set_focus(pick);
-        }
     }
 
     fn focused_output_index(&self) -> Option<usize> {

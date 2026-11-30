@@ -47,12 +47,9 @@ fn apply_at(model: &mut Model, scripts: &Scripts, orders: Vec<Order>, depth: usi
 fn action_at(model: &mut Model, action: Action, outside: &mut Vec<Action>) {
     match actions::dispatch(&action) {
         Dispatch::Model(command) => model.apply(Input::Command(command)),
-        Dispatch::Named(name) => {
-            if let Some((output, i)) = model.named_workspace(&name) {
-                model.apply(Input::Command(Command::FocusWorkspaceOn {
-                    output,
-                    workspace: i + 1,
-                }));
+        Dispatch::Named(named) => {
+            if let Some(command) = actions::resolve(model, &named) {
+                model.apply(Input::Command(command));
             }
         }
         Dispatch::Spawn(_) | Dispatch::Chrome(_) | Dispatch::KeyboardLayout(_) => outside.push(action),

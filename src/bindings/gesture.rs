@@ -2,12 +2,16 @@
 //! every seat like the pointer bindings, without modifiers.
 //!
 //! - **Three fingers across**: the focused output's strip of scrolling
-//!   columns follows the fingers (its group in direct mode, held back past
-//!   either end). On release the view stays where they left it, carried a
-//!   little further by the release's speed, and the column at its centre
-//!   takes focus ([`Command::ScrollStrip`]); the group's spring takes it on
-//!   from the fingers' speed. In the other layouts and in stacking mode a
-//!   swipe long or quick enough focuses the window on that side.
+//!   columns follows the fingers (its group in direct mode), freely between
+//!   the offsets it may rest at and held back past them by a rubber band
+//!   (`layout::view::rubber_band`). On release it comes to rest on a snap
+//!   point, a column's edge or centre, the one nearest to where the
+//!   fingers' speed would carry it (a third of a second of it, decelerating
+//!   as niri's and GNOME's swipes do), and the furthest column it then
+//!   shows whole in the swipe's direction takes focus
+//!   ([`Command::FlickStrip`], `layout::view`); the group's spring takes it
+//!   there from the fingers' speed. In the other layouts and in stacking
+//!   mode a swipe long or quick enough focuses the window on that side.
 //! - **Three fingers up or down**: the workspace below or above (as the
 //!   content follows the fingers: up shows the one below).
 //! - **Four fingers up**: the overview opens; **down**: it closes.
@@ -26,6 +30,7 @@ use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
 
 use crate::conn::{Pending, Wm};
 use crate::layout::Horizontal;
+use crate::layout::view::{projected, rubber_band, rubber_band_slope};
 use crate::mirror::SeatId;
 use crate::model::{StripView, Vertical, WorkspaceId};
 
@@ -41,10 +46,9 @@ pub const STEP: f64 = 80.0;
 /// ... and so does a shorter one released at least this fast (logical
 /// pixels per second).
 pub const FLICK: f64 = 600.0;
-/// Seconds of the release speed carried on into the strip's position.
-pub const CARRY: f64 = 0.12;
-/// Past either end of the strip, it follows the fingers this much.
-pub const RESIST: f64 = 0.3;
+/// How far past the offsets it may rest at the strip follows the fingers at
+/// most, as a part of the view's width (the rubber band's limit).
+pub const OVERSHOOT: f64 = 0.1;
 
 /// Which way a swipe goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,8 +79,12 @@ pub enum GestureEvent {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Outcome {
     Nothing,
-    /// The strip moved this far (positive: right).
-    Scroll(f64),
+    /// The strip was let go of `moved` pixels from where it was (positive:
+    /// right), and its speed would carry it `projected` pixels.
+    Scroll {
+        moved: f64,
+        projected: f64,
+    },
     Focus(Horizontal),
     Workspace(Vertical),
     /// Open (true) or close the overview.
@@ -119,21 +127,24 @@ impl Gesture {
     }
 
     /// The strip this gesture moves now, and the scroll offset it shows it
-    /// at: the fingers' motion, held back past either end.
+    /// at: the fingers' motion, held back past the offsets it may rest at.
     pub fn strip_scroll(&self) -> Option<(WorkspaceId, f64)> {
         let strip = self.strip?;
         if self.axis != Some(Axis::Across) {
             return None;
         }
-        let s = strip.scroll - self.dx;
-        let s = if s < strip.min {
-            strip.min - (strip.min - s) * RESIST
-        } else if s > strip.max {
-            strip.max + (s - strip.max) * RESIST
-        } else {
-            s
-        };
+        let s = rubber_band(strip.scroll - self.dx, strip.min, strip.max, strip.width * OVERSHOOT);
         Some((strip.workspace, s))
+    }
+
+    /// The speed the strip moves at for fingers moving at `vx`: slower past
+    /// its ends, where the rubber band holds it.
+    pub fn strip_speed(&self, vx: f64) -> f64 {
+        let Some(strip) = self.strip else {
+            return vx;
+        };
+        let vx = if vx.is_finite() { vx } else { 0.0 };
+        vx * rubber_band_slope(strip.scroll - self.dx, strip.min, strip.max, strip.width * OVERSHOOT)
     }
 
     /// What it does as it ends with the release speed `vx`, `vy`.
@@ -148,8 +159,15 @@ impl Gesture {
         let far = |d: f64, v: f64| d.abs() >= STEP || (v.abs() >= FLICK && d.signum() == v.signum() && d != 0.0);
         match (self.fingers, self.axis) {
             (SWIPE_FINGERS, Some(Axis::Across)) => {
-                if self.strip.is_some() {
-                    Outcome::Scroll(self.dx + vx * CARRY)
+                if let Some((_, at)) = self.strip_scroll() {
+                    // Where the fingers left it, and where its speed would
+                    // carry it from there.
+                    let strip = self.strip.expect("a strip scrolls");
+                    let moved = strip.scroll - at;
+                    Outcome::Scroll {
+                        moved,
+                        projected: projected(moved, self.strip_speed(vx)),
+                    }
                 } else if far(self.dx, vx) {
                     // The content follows the fingers: moving them right
                     // brings the window on the left.
@@ -277,6 +295,7 @@ mod tests {
             scroll: 100.0,
             min: -500.0,
             max: 900.0,
+            width: 1000.0,
         }
     }
 
@@ -296,7 +315,7 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_follows_the_fingers_and_resists_past_its_ends() {
+    fn the_strip_follows_the_fingers_and_is_held_back_past_its_ends() {
         let mut g = Gesture::new(3, Some(strip()));
         g.moved(-200.0, 0.0);
         assert_eq!(
@@ -304,11 +323,20 @@ mod tests {
             Some((WorkspaceId(1), 300.0)),
             "fingers left: content left"
         );
+        assert_eq!(g.strip_speed(-700.0), -700.0, "within its range at the fingers' speed");
         g.moved(700.0, 0.0);
-        // 100 - 700 = -600: 100 past the start, followed by 30.
-        assert_eq!(g.strip_scroll(), Some((WorkspaceId(1), -530.0)));
+        // 100 - 700 = -600: 100 past the start, held back by the band (a
+        // limit of 100, a tenth of the view): 100 * (1 - 1 / 1.5).
+        let (_, s) = g.strip_scroll().unwrap();
+        assert!((s - (-500.0 - 100.0 / 3.0)).abs() < 1e-9, "{s}");
+        assert!(g.strip_speed(1000.0) < 500.0, "slower past the end");
         g.moved(-900.0, 0.0);
-        assert_eq!(g.strip_scroll(), Some((WorkspaceId(1), 930.0)));
+        let (_, s) = g.strip_scroll().unwrap();
+        assert!(s > 900.0 && s < 940.0, "{s}");
+        // However far: never past the limit.
+        g.moved(-90_000.0, 0.0);
+        let (_, s) = g.strip_scroll().unwrap();
+        assert!(s < 1000.0, "{s}");
         // Four fingers never move it.
         let mut g = Gesture::new(4, Some(strip()));
         g.moved(-200.0, 0.0);
@@ -322,10 +350,19 @@ mod tests {
             g.moved(dx, dy);
             g.ended(false, vx, vy)
         };
-        assert_eq!(ended(3, Some(strip()), -200.0, 0.0, 0.0, 0.0), Outcome::Scroll(-200.0));
+        assert_eq!(
+            ended(3, Some(strip()), -200.0, 0.0, 0.0, 0.0),
+            Outcome::Scroll {
+                moved: -200.0,
+                projected: -200.0
+            }
+        );
         assert_eq!(
             ended(3, Some(strip()), -200.0, 0.0, -1000.0, 0.0),
-            Outcome::Scroll(-200.0 - 1000.0 * CARRY)
+            Outcome::Scroll {
+                moved: -200.0,
+                projected: projected(-200.0, -1000.0)
+            }
         );
         // Without a strip: the neighbour, when it is far or quick enough.
         assert_eq!(ended(3, None, 100.0, 0.0, 0.0, 0.0), Outcome::Focus(Horizontal::Left));
