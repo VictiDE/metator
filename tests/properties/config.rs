@@ -28,7 +28,10 @@ fn metator_config() -> impl Strategy<Value = MetatorConfig> {
             0.1..=1.0f64,
             0.0..=32.0f64,
             0.0..=32.0f64,
-            prop_oneof![Just(Centre::Never), Just(Centre::Always), Just(Centre::OnOverflow)],
+            (
+                prop_oneof![Just(Centre::Never), Just(Centre::Always), Just(Centre::OnOverflow)],
+                any::<bool>(),
+            ),
             prop::collection::vec(0.1..=1.0f64, 1..8),
         ),
         (
@@ -55,7 +58,7 @@ fn metator_config() -> impl Strategy<Value = MetatorConfig> {
         ),
     )
         .prop_map(|(columns, layout, stacking, names, places)| {
-            let (default_width, gap, outer_gap, centre, presets) = columns;
+            let (default_width, gap, outer_gap, (centre, centre_single), presets) = columns;
             let (default, cycle, ratio, masters, orientation, split) = layout;
             let (snap, snap_edge, snap_corner, magnet, remember) = stacking;
             MetatorConfig {
@@ -64,6 +67,7 @@ fn metator_config() -> impl Strategy<Value = MetatorConfig> {
                     gap: gap.round(),
                     outer_gap: outer_gap.round(),
                     centre,
+                    centre_single,
                     presets,
                 },
                 layout: LayoutConfig {

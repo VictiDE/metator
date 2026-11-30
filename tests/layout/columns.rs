@@ -267,3 +267,87 @@ fn consuming_to_the_right_and_resizing_in_steps() {
     }
     assert!(!layout.message(Message::ResizeColumn(-0.1)), "at the narrowest already");
 }
+
+/// A column opened next to the active one and closed again before anything
+/// else moved gives the view back where it was, and focus to the column it
+/// was opened from; nested ones one by one. A view moved meanwhile (a
+/// swipe, `Layout::scrolled`) or focus moved elsewhere stays.
+#[test]
+fn a_quick_column_gives_the_view_back() {
+    let mut layout = layout_with(3);
+    let mut scroll = 0.0;
+    arrange(&*layout, SCREEN, &mut scroll);
+    layout.set_active(w(1));
+    arrange(&*layout, SCREEN, &mut scroll);
+    layout.set_active(w(2));
+    arrange(&*layout, SCREEN, &mut scroll);
+    assert_eq!(scroll, 0.0);
+    let shown = arrange(&*layout, SCREEN, &mut scroll);
+
+    layout.insert(w(4));
+    arrange(&*layout, SCREEN, &mut scroll);
+    layout.insert(w(5));
+    arrange(&*layout, SCREEN, &mut scroll);
+    assert_eq!(scroll, 1912.0);
+    layout.remove(w(5));
+    arrange(&*layout, SCREEN, &mut scroll);
+    assert_eq!((scroll, layout.active()), (956.0, Some(w(4))));
+    layout.remove(w(4));
+    assert_eq!(arrange(&*layout, SCREEN, &mut scroll), shown);
+    assert_eq!(layout.active(), Some(w(2)));
+
+    // A swipe meanwhile: the view stays.
+    layout.insert(w(4));
+    arrange(&*layout, SCREEN, &mut scroll);
+    layout.scrolled(scroll);
+    layout.remove(w(4));
+    arrange(&*layout, SCREEN, &mut scroll);
+    assert_eq!(scroll, 956.0);
+
+    // Focus elsewhere and back: the view stays.
+    let mut layout = layout_with(3);
+    let mut scroll = 0.0;
+    layout.set_active(w(1));
+    arrange(&*layout, SCREEN, &mut scroll);
+    layout.set_active(w(2));
+    arrange(&*layout, SCREEN, &mut scroll);
+    layout.insert(w(4));
+    arrange(&*layout, SCREEN, &mut scroll);
+    layout.set_active(w(2));
+    layout.set_active(w(4));
+    layout.remove(w(4));
+    arrange(&*layout, SCREEN, &mut scroll);
+    assert_eq!(scroll, 956.0);
+}
+
+/// Where a flick comes to rest, through the gaps: on a column's edge at
+/// the view's edge (the outer gap from it), and the column to focus.
+#[test]
+fn a_flick_rests_on_a_column_edge() {
+    let layout = layout_with(5);
+    let mut scroll = 0.0;
+    arrange(&*layout, SCREEN, &mut scroll);
+    assert_eq!(layout.scroll_range(SCREEN), Some((0.0, 2868.0)));
+    // Let go between columns 2 and 3, a little towards 3: on 3's left edge.
+    let (s, focus) = layout.flick(SCREEN, 0.0, 1000.0, 1100.0).unwrap();
+    assert_eq!((s, focus), (956.0, w(3)));
+    // Not a strip: nothing.
+    let grid = metator::layout::make(metator::layout::Kind::Grid, &LayoutParams::default());
+    assert_eq!(grid.flick(SCREEN, 0.0, 0.0, 100.0), None);
+    assert_eq!(grid.scroll_range(SCREEN), None);
+}
+
+/// The strip's ends: focus and the column moved there.
+#[test]
+fn a_column_moves_to_either_end_or_a_place() {
+    let mut layout = layout_with(4);
+    layout.set_active(w(2));
+    assert!(layout.message(Message::MoveColumnTo(usize::MAX)));
+    assert_eq!(layout.windows(), [w(1), w(3), w(4), w(2)]);
+    assert!(layout.message(Message::MoveColumnTo(0)));
+    assert_eq!(layout.windows(), [w(2), w(1), w(3), w(4)]);
+    assert!(!layout.message(Message::MoveColumnTo(0)), "already there");
+    assert!(layout.message(Message::MoveColumnTo(2)));
+    assert_eq!(layout.windows(), [w(1), w(3), w(2), w(4)]);
+    assert_eq!(layout.active(), Some(w(2)));
+}

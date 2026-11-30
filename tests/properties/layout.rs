@@ -250,13 +250,16 @@ proptest! {
         }
     }
 
-    /// I-L4: removing the window just inserted gives the arrangement back.
+    /// I-L4: removing the window just inserted gives the arrangement back,
+    /// also when the view followed the new window meanwhile (as the model
+    /// keeps the scroll offset an arrangement returns): the view goes back.
     #[test]
     fn removing_what_was_inserted_restores_the_arrangement(
         kind in arb::kind(),
         params in params(),
         ops in vec(op(), 0..40),
         area in area(),
+        followed in any::<bool>(),
     ) {
         let (mut layout, _, maximized) = build(kind, &params, &ops, area);
         let scroll = layout.arrange(area, 0.0).scroll;
@@ -264,11 +267,12 @@ proptest! {
         let active = layout.active();
         layout.insert(WindowId(9999));
         layout.set_maximized(&maximized);
-        layout.arrange(area, scroll);
+        let with_it = layout.arrange(area, scroll).scroll;
         prop_assert!(layout.remove(WindowId(9999)));
         layout.set_maximized(&maximized);
         prop_assert_eq!(layout.active(), active);
-        prop_assert_eq!(layout.arrange(area, scroll), before);
+        let from = if followed { with_it } else { scroll };
+        prop_assert_eq!(layout.arrange(area, from), before);
     }
 
     /// I-L5: everything scales: twice the area and twice the gaps give

@@ -11,9 +11,19 @@
 //! is kept and comes back when the window is no longer maximized.
 //!
 //! The view follows the active column as little as it can, or keeps it in
-//! the middle (`centre`, [`Centre`]); [`Message::CentreColumn`] centres it
-//! once. [`Message::CyclePresetWidth`] steps the active column through the
-//! preset widths (a third, a half, two thirds, the full width by default).
+//! the middle (`centre`, [`Centre`], and `centre_single`): the rules are in
+//! [`super::view`]. [`Message::CentreColumn`] centres it once,
+//! [`Message::CentreVisible`] centres the columns shown whole together.
+//! [`Message::CyclePresetWidth`] steps the active column through the preset
+//! widths (a third, a half, two thirds, the full width by default).
+//!
+//! **Going back after a quick window.** A window that opens a column next
+//! to the active one notes where the view was, relative to the column it
+//! was opened from ([`Return`]). When it closes again while it is still the
+//! active column and nothing else moved the view or the columns meanwhile
+//! (focus elsewhere, a swipe, a column moved, consumed or expelled, a
+//! centring), the column it was opened from is active again and the view
+//! goes back to where it was. Nested openings go back one by one.
 //!
 //! A column can be **tabbed** ([`Message::ToggleTabbed`]): its windows are
 //! all as large as the column, only the active one is shown, and its frame
@@ -28,6 +38,7 @@ use std::cell::Cell;
 use crate::geom::{PointF, Rect};
 use crate::model::WindowId;
 
+use super::view::{Span, View};
 use super::{
     Arrangement, Centre, Direction, Hint, Horizontal, Insertion, Layout, LayoutInfo, LayoutParams, Message, Presets,
     Tabs, Tile,
@@ -125,6 +136,30 @@ impl Column {
     }
 }
 
+/// What the next arrangement does with the view besides following the
+/// active column.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Pending {
+    /// Centre the active column once.
+    Centre,
+    /// Centre the columns shown whole together.
+    CentreVisible,
+    /// Start from this scroll offset instead of the one given.
+    From(f64),
+}
+
+/// A column a window opened next to the active one: where the view was
+/// then, relative to the column it was opened from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Return {
+    /// The window whose column it is.
+    opened: WindowId,
+    /// The window that was active when it opened.
+    back_to: WindowId,
+    /// The scroll offset then, less the start of `back_to`'s column.
+    offset: f64,
+}
+
 /// The scrolling-columns layout.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Columns {
@@ -133,9 +168,21 @@ pub struct Columns {
     active: usize,
     default_width: f64,
     centre: Centre,
+    /// A lone column is kept in the middle.
+    centre_single: bool,
     presets: Presets,
-    /// The next arrangement centres the active column once.
-    centre_once: Cell<bool>,
+    /// What the next arrangement does with the view.
+    pending: Cell<Option<Pending>>,
+    /// The side focus came to the active column from since the last
+    /// arrangement (`on-overflow` centring decides with it).
+    came_from: Cell<Option<Horizontal>>,
+    /// The index of the active column at the last arrangement.
+    arranged: Cell<Option<usize>>,
+    /// The area and the scroll offset of the last arrangement.
+    last: Cell<Option<(Rect, f64)>>,
+    /// Columns opened from the one before them that the view goes back from
+    /// when they close, the newest last.
+    returns: Vec<Return>,
 }
 
 /// A height share read back from a tag: positive and finite.
@@ -160,9 +207,49 @@ impl Columns {
             active: 0,
             default_width: LayoutParams::default().default_width,
             centre: Centre::default(),
+            centre_single: false,
             presets: Presets::default(),
-            centre_once: Cell::new(false),
+            pending: Cell::new(None),
+            came_from: Cell::new(None),
+            arranged: Cell::new(None),
+            last: Cell::new(None),
+            returns: Vec::new(),
         }
+    }
+
+    fn view(&self, area: Rect) -> View {
+        View {
+            width: area.w,
+            centre: self.centre,
+            single: self.centre_single,
+        }
+    }
+
+    /// Each column's start on the strip and its width, for `area`.
+    fn strip(&self, area: Rect) -> Vec<Span> {
+        self.spans(area, 0.0)
+            .into_iter()
+            .map(|(x, w)| (x - area.x, w))
+            .collect()
+    }
+
+    /// Notes that the active column changed from index `old`: the side focus
+    /// came from, for `on-overflow` centring, measured from the column the
+    /// last arrangement showed (focus that goes away and comes back before
+    /// the next one, as for a window opened without focus, came from
+    /// nowhere).
+    fn moved_from(&self, old: usize) {
+        let from = self.arranged.get().unwrap_or(old);
+        self.came_from.set(match from.cmp(&self.active) {
+            std::cmp::Ordering::Less => Some(Horizontal::Left),
+            std::cmp::Ordering::Greater => Some(Horizontal::Right),
+            std::cmp::Ordering::Equal => None,
+        });
+    }
+
+    /// The view no longer goes back anywhere when columns close.
+    fn forget_returns(&mut self) {
+        self.returns.clear();
     }
 
     /// The windows column by column, top to bottom within a column.
@@ -205,8 +292,95 @@ impl Columns {
             _ => return false,
         };
         self.columns.swap(self.active, to);
+        let old = self.active;
         self.active = to;
+        self.moved_from(old);
         true
+    }
+
+    /// Moves the active column to `index` (past the end: the last place).
+    fn move_column_to(&mut self, index: usize) -> bool {
+        let to = index.min(self.columns.len() - 1);
+        let old = self.active;
+        if to == old {
+            return false;
+        }
+        let column = self.columns.remove(old);
+        self.columns.insert(to, column);
+        self.active = to;
+        self.moved_from(old);
+        true
+    }
+
+    /// The active window leaves its column for a new one on `side` when it
+    /// shares it; alone, it joins the column on `side` (below its windows).
+    fn consume_or_expel(&mut self, side: Horizontal) -> bool {
+        let Some(column) = self.columns.get_mut(self.active) else {
+            return false;
+        };
+        if column.windows.len() < 2 {
+            return self.consume_into(side);
+        }
+        let window = column.remove(column.active);
+        if column.active >= column.windows.len() {
+            column.active = column.windows.len() - 1;
+        }
+        let at = match side {
+            Horizontal::Left => self.active,
+            Horizontal::Right => self.active + 1,
+        };
+        self.columns.insert(at, Column::new(window));
+        self.active = at;
+        // The column it left is now on the other side of it.
+        self.came_from.set(Some(match side {
+            Horizontal::Left => Horizontal::Right,
+            Horizontal::Right => Horizontal::Left,
+        }));
+        true
+    }
+
+    /// The active column takes the width the other columns shown whole at
+    /// the last arrangement leave free; the view then starts at the first
+    /// of them. Alone on screen, it takes the full width.
+    fn expand(&mut self) -> bool {
+        let Some((area, scroll)) = self.last.get() else {
+            return false;
+        };
+        if self.columns.is_empty() || self.columns[self.active].full {
+            return false;
+        }
+        let view = self.view(area);
+        let spans = self.strip(area);
+        if view.centring(spans.len()) {
+            return self.set_width(MAX_WIDTH);
+        }
+        let shown: Vec<usize> = (0..spans.len()).filter(|&i| view.shows(spans[i], scroll)).collect();
+        if !shown.contains(&self.active) || area.w <= 0.0 {
+            return false;
+        }
+        let taken: f64 = shown.iter().map(|&i| spans[i].1).sum();
+        let free = area.w - taken;
+        if free <= 0.5 {
+            return false;
+        }
+        if shown.len() == 1 {
+            return self.set_width(MAX_WIDTH);
+        }
+        let width = (spans[self.active].1 + free) / area.w;
+        let changed = self.set_width(width);
+        self.pending.set(Some(Pending::From(spans[shown[0]].0)));
+        changed
+    }
+
+    /// Every window of the active column takes an equal share of its
+    /// height again.
+    fn reset_heights(&mut self) -> bool {
+        let Some(column) = self.columns.get_mut(self.active) else {
+            return false;
+        };
+        let equal = column.weights.iter().all(|&w| w == 1.0);
+        column.weights.iter_mut().for_each(|w| *w = 1.0);
+        !equal
     }
 
     fn consume_into(&mut self, side: Horizontal) -> bool {
@@ -231,6 +405,10 @@ impl Columns {
         let end = target.windows.len();
         target.insert(end, window);
         self.active = to;
+        self.came_from.set(Some(match side {
+            Horizontal::Left => Horizontal::Right,
+            Horizontal::Right => Horizontal::Left,
+        }));
         true
     }
 
@@ -247,6 +425,7 @@ impl Columns {
         }
         self.columns.insert(self.active + 1, Column::new(window));
         self.active += 1;
+        self.came_from.set(Some(Horizontal::Left));
         true
     }
 
@@ -362,9 +541,27 @@ impl Layout for Columns {
         if self.columns.is_empty() {
             self.columns.push(Column::new(window));
             self.active = 0;
+            self.came_from.set(None);
         } else {
+            // Where the view is, relative to the column it opens from, to go
+            // back to when it closes again.
+            let back_to = self.active();
+            let from = self.last.get().and_then(|(area, scroll)| {
+                let start = self.strip(area).get(self.active)?.0;
+                Some(scroll - start)
+            });
+            let old = self.active;
             self.active += 1;
             self.columns.insert(self.active, Column::new(window));
+            self.moved_from(old);
+            match (back_to, from) {
+                (Some(back_to), Some(offset)) if offset.is_finite() => self.returns.push(Return {
+                    opened: window,
+                    back_to,
+                    offset,
+                }),
+                _ => self.forget_returns(),
+            }
         }
     }
 
@@ -372,10 +569,24 @@ impl Layout for Columns {
         let Some((c, r)) = self.find(window) else {
             return false;
         };
+        // Going back: the newest column opened, closing while it is the
+        // active one and alone in its column, opened from the column left
+        // of it.
+        let back = self.returns.last().copied().filter(|ret| {
+            ret.opened == window
+                && c == self.active
+                && self.columns[c].windows.len() == 1
+                && c > 0
+                && self.columns[c - 1].windows.contains(&ret.back_to)
+        });
+        self.returns.retain(|ret| ret.opened != window && ret.back_to != window);
         let column = &mut self.columns[c];
         column.remove(r);
         if column.windows.is_empty() {
             self.columns.remove(c);
+            if c == self.active {
+                self.came_from.set(None);
+            }
             // Focus falls back to the left: new windows open to the right,
             // so closing one goes back to where it was opened from.
             if c < self.active || (c == self.active && self.active > 0) {
@@ -383,6 +594,15 @@ impl Layout for Columns {
             }
         } else if r < column.active || column.active >= column.windows.len() {
             column.active -= 1;
+        }
+        if let Some(ret) = back
+            && let Some((area, _)) = self.last.get()
+            && let Some((col, _)) = self.find(ret.back_to)
+            && let Some(&(start, _)) = self.strip(area).get(col)
+        {
+            self.active = col;
+            self.came_from.set(None);
+            self.pending.set(Some(Pending::From(start + ret.offset)));
         }
         true
     }
@@ -402,8 +622,14 @@ impl Layout for Columns {
 
     fn set_active(&mut self, window: WindowId) {
         if let Some((c, r)) = self.find(window) {
+            let old = self.active;
             self.active = c;
             self.columns[c].active = r;
+            if c != old {
+                // Focus moved elsewhere: closing a column goes back nowhere.
+                self.forget_returns();
+                self.moved_from(old);
+            }
         }
     }
 
@@ -428,9 +654,26 @@ impl Layout for Columns {
         if self.columns.is_empty() {
             return false;
         }
+        // What moves columns or the view on purpose ends going back.
+        if matches!(
+            message,
+            Message::MoveColumn(_)
+                | Message::MoveColumnTo(_)
+                | Message::ConsumeIntoColumn(_)
+                | Message::ConsumeOrExpel(_)
+                | Message::ExpelFromColumn
+                | Message::Swap(_)
+                | Message::CentreColumn
+                | Message::CentreVisible
+                | Message::ExpandColumn
+        ) {
+            self.forget_returns();
+        }
         match message {
             Message::MoveColumn(side) => self.move_column(side),
+            Message::MoveColumnTo(index) => self.move_column_to(index),
             Message::ConsumeIntoColumn(side) => self.consume_into(side),
+            Message::ConsumeOrExpel(side) => self.consume_or_expel(side),
             Message::ExpelFromColumn => self.expel(),
             Message::ResizeColumn(delta) => {
                 let current = self.own_fraction(&self.columns[self.active]);
@@ -450,9 +693,15 @@ impl Layout for Columns {
                 true
             }
             Message::CentreColumn => {
-                self.centre_once.set(true);
+                self.pending.set(Some(Pending::Centre));
                 true
             }
+            Message::CentreVisible => {
+                self.pending.set(Some(Pending::CentreVisible));
+                true
+            }
+            Message::ExpandColumn => self.expand(),
+            Message::ResetWindowHeight => self.reset_heights(),
             Message::MasterCount(_) | Message::Rotate => false,
         }
     }
@@ -460,12 +709,16 @@ impl Layout for Columns {
     fn set_params(&mut self, params: &LayoutParams) {
         self.default_width = params.default_width.clamp(MIN_WIDTH, MAX_WIDTH);
         self.centre = params.centre;
+        self.centre_single = params.centre_single;
         self.presets = params.presets;
     }
 
     fn arrange(&self, area: Rect, scroll: f64) -> Arrangement {
         if self.columns.is_empty() {
-            self.centre_once.set(false);
+            self.pending.set(None);
+            self.came_from.set(None);
+            self.arranged.set(None);
+            self.last.set(Some((area, scroll)));
             return Arrangement::default();
         }
 
@@ -480,36 +733,32 @@ impl Layout for Columns {
             total += width;
         }
 
-        // Scroll as little as possible to show the active column whole; a
-        // column wider than the area is shown from its left edge. Never show
-        // empty strip beside the columns when they could fill the area.
+        // Where the view goes: `view.rs` has the rules.
         let active = self.active.min(self.columns.len() - 1);
-        let (start, width) = (starts[active], widths[active]);
-        let centred = start + width / 2.0 - area.w / 2.0;
-        let fits = |scroll: f64| start >= scroll - 0.5 && start + width <= scroll + area.w + 0.5;
-        let mut scroll = if self.centre == Centre::Always && width <= area.w {
-            // Kept in the middle, also at the ends of the strip.
-            centred
-        } else {
-            let mut minimal = scroll;
-            if start + width > minimal + area.w {
-                minimal = start + width - area.w;
-            }
-            if start < minimal || width > area.w {
-                minimal = start;
-            }
-            let minimal = minimal.clamp(0.0, (total - area.w).max(0.0));
-            if self.centre == Centre::OnOverflow && !fits(scroll) && width <= area.w {
-                centred.clamp(0.0, (total - area.w).max(0.0))
-            } else {
-                minimal
-            }
+        let spans: Vec<Span> = starts.iter().copied().zip(widths.iter().copied()).collect();
+        let view = self.view(area);
+        let pending = self.pending.take();
+        let came_from = self.came_from.take();
+        let base = match pending {
+            Some(Pending::From(from)) if from.is_finite() => from,
+            _ => scroll,
         };
-        // Centring once is what `always` does anyway (unclamped, at the
-        // strip's ends too): only the other modes take it.
-        if self.centre_once.take() && width <= area.w && self.centre != Centre::Always {
-            scroll = centred.clamp(0.0, (total - area.w).max(0.0));
+        let mut scroll = view.follow(&spans, active, base, came_from);
+        // Centring once is what centring does anyway: only the other modes
+        // take it.
+        match pending {
+            Some(Pending::Centre) if widths[active] <= area.w && !view.centring(spans.len()) => {
+                scroll = view.minimal(&spans, active, view.centred(spans[active]));
+            }
+            Some(Pending::CentreVisible) => {
+                if let Some(to) = view.centre_visible(&spans, active, scroll) {
+                    scroll = to;
+                }
+            }
+            _ => {}
         }
+        self.last.set(Some((area, scroll)));
+        self.arranged.set(Some(active));
 
         let mut tiles = Vec::new();
         let mut hidden = Vec::new();
@@ -620,6 +869,9 @@ impl Layout for Columns {
         if self.contains(window) {
             return;
         }
+        // A drop: put there on purpose.
+        self.forget_returns();
+        self.came_from.set(None);
         let at = match at {
             Insertion::At(index) => Insertion::Column(index),
             other => other,
@@ -683,6 +935,7 @@ impl Layout for Columns {
             return;
         }
         placed.sort_by_key(|(w, p)| (p.column, p.row, *w));
+        self.forget_returns();
         let before = self.active();
         for (w, _) in &placed {
             self.remove(*w);
@@ -723,6 +976,26 @@ impl Layout for Columns {
                 self.set_active(active);
             }
         }
+        self.came_from.set(None);
+    }
+
+    fn scrolled(&mut self, scroll: f64) {
+        self.forget_returns();
+        self.came_from.set(None);
+        self.pending.set(None);
+        if let Some((area, _)) = self.last.get() {
+            self.last.set(Some((area, scroll)));
+        }
+    }
+
+    fn scroll_range(&self, area: Rect) -> Option<(f64, f64)> {
+        self.view(area).range(&self.strip(area))
+    }
+
+    fn flick(&self, area: Rect, from: f64, at: f64, to: f64) -> Option<(f64, WindowId)> {
+        let (scroll, column) = self.view(area).flick(&self.strip(area), from, at, to)?;
+        let column = self.columns.get(column)?;
+        Some((scroll, *column.windows.get(column.active)?))
     }
 
     fn info(&self) -> LayoutInfo {

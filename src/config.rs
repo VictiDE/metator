@@ -87,6 +87,7 @@ pub fn layout_params(config: &MetatorConfig) -> LayoutParams {
         gap: columns.gap,
         outer_gap: columns.outer_gap,
         centre: columns.centre.into(),
+        centre_single: columns.centre_single,
         presets: Presets::new(&columns.presets),
         master_ratio: layout.master_stack.ratio,
         masters: layout.master_stack.masters as usize,

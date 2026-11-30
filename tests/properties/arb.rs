@@ -242,6 +242,11 @@ pub fn message() -> impl Strategy<Value = Message> {
         any::<bool>().prop_map(Message::CyclePresetWidth),
         Just(Message::ToggleTabbed),
         Just(Message::CentreColumn),
+        prop_oneof![Just(0), Just(usize::MAX), 0..8usize].prop_map(Message::MoveColumnTo),
+        horizontal().prop_map(Message::ConsumeOrExpel),
+        Just(Message::CentreVisible),
+        Just(Message::ExpandColumn),
+        Just(Message::ResetWindowHeight),
     ]
 }
 
@@ -480,7 +485,10 @@ fn attention() -> impl Strategy<Value = Att> {
 pub fn params() -> impl Strategy<Value = LayoutParams> {
     (
         (0.1..=1.0f64, 0.0..=32.0f64, 0.0..=32.0f64),
-        prop_oneof![Just(Centre::Never), Just(Centre::Always), Just(Centre::OnOverflow)],
+        (
+            prop_oneof![Just(Centre::Never), Just(Centre::Always), Just(Centre::OnOverflow)],
+            any::<bool>(),
+        ),
         vec(0.1..=1.0f64, 0..5),
         (0.1..=0.9f64, 0..4usize),
         prop_oneof![
@@ -492,12 +500,20 @@ pub fn params() -> impl Strategy<Value = LayoutParams> {
         0.1..=0.9f64,
     )
         .prop_map(
-            |((default_width, gap, outer_gap), centre, presets, (master_ratio, masters), orientation, split_ratio)| {
+            |(
+                (default_width, gap, outer_gap),
+                (centre, centre_single),
+                presets,
+                (master_ratio, masters),
+                orientation,
+                split_ratio,
+            )| {
                 LayoutParams {
                     default_width,
                     gap: gap.round(),
                     outer_gap: outer_gap.round(),
                     centre,
+                    centre_single,
                     presets: Presets::new(&presets),
                     master_ratio,
                     masters,
