@@ -1055,3 +1055,29 @@ fn pending_a_restart_keeps_the_active_column_under_a_modal_dialog_with_a_no_focu
     ]);
     holds(&steps);
 }
+
+// Fullscreen columns (a user's report: from a fullscreen window no other
+// could be reached) ------------------------------------------------------------
+
+/// A fullscreen column that focus left (to another column, then to an
+/// empty output) is shown in the strip, not over its output, and a
+/// restarted metator shows it so too (I-R3): which window its workspace's
+/// focus is on decides it, and the tags carry that (the focus history).
+#[test]
+fn a_restart_keeps_a_fullscreen_column_that_focus_left_in_the_strip() {
+    use super::arb::Step;
+    let model = holds(&[
+        add_output(0, 640, 480),
+        add_output(1, 320, 200),
+        plain_open(),
+        plain_open(),
+        plain_open(),
+        Step::Command(Command::ToggleFullscreen),
+        Step::Click(0),
+        Step::Click(1),
+        Step::Command(Command::FocusOutput(layout::Horizontal::Right)),
+        Step::Restart,
+    ]);
+    let window = model.window(w(3)).expect("w3");
+    assert!(window.fullscreen && !model.fullscreen_on(window));
+}

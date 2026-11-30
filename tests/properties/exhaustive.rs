@@ -2,15 +2,16 @@
 //! model's command set (one or two representative arguments each) and a
 //! few events (a window opening, one closing, a whole three-finger swipe, a
 //! restart) in every ordered triple, from a handful of start states (empty,
-//! one window, a few tiled, floating over tiled, a fullscreen window,
+//! one window, a few tiled, floating over tiled, a fullscreen window, a
+//! fullscreen column between two others, a fullscreen floating window,
 //! stacking mode, a tabbed column, two outputs of different scales), with
 //! every invariant checked after each of the three steps (`model::play`).
 //!
 //! Random sampling can miss a short sequence; this cannot. The full run
-//! (every triple from every start state, 3.2 million sequences) takes
-//! about a minute and a quarter optimized on four threads, so `cargo test`
+//! (every triple from every start state, 4 million sequences) takes
+//! about a minute and a half optimized on four threads, so `cargo test`
 //! runs every pair from every start state, and an optimized build (`cargo
-//! test --release`) every triple from two of them too;
+//! test --release`) every triple from three of them too;
 //! `METATOR_EXHAUSTIVE=1` runs it all and prints the count and the time.
 
 use std::sync::Mutex;
@@ -319,6 +320,25 @@ pub fn starts() -> Vec<(&'static str, Mode, Vec<Step>)> {
                 vec![Step::Request(1, Req::Fullscreen(None))],
             ),
         ),
+        (
+            "fullscreen column",
+            Mode::Tiling,
+            with(
+                with(vec![screen()], open(3)),
+                vec![Step::Request(1, Req::Fullscreen(None))],
+            ),
+        ),
+        (
+            "fullscreen floating",
+            Mode::Tiling,
+            with(
+                with(vec![screen()], open(3)),
+                vec![
+                    Step::Command(Command::ToggleFloating),
+                    Step::Command(Command::ToggleFullscreen),
+                ],
+            ),
+        ),
         ("stacking", Mode::Stacking, with(vec![screen()], open(3))),
         (
             "tabbed column",
@@ -444,7 +464,7 @@ fn every_short_sequence_keeps_every_invariant() {
     let triples = if cfg!(debug_assertions) {
         0
     } else {
-        enumerate(3, &["three tiled", "two outputs"]).unwrap_or_else(|e| panic!("{e}"))
+        enumerate(3, &["three tiled", "two outputs", "fullscreen column"]).unwrap_or_else(|e| panic!("{e}"))
     };
     eprintln!(
         "exhaustive: {pairs} pairs and {triples} triples in {:.1} s",

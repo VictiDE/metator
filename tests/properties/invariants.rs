@@ -125,6 +125,19 @@ fn ancestors(model: &Model) -> (BTreeMap<WindowId, Vec<WindowId>>, BTreeSet<Wind
     (chains, looped)
 }
 
+/// Whether `window` is `of` or one of its dialogs, down the chain.
+pub fn descends(model: &Model, window: WindowId, of: WindowId) -> bool {
+    let mut at = Some(window);
+    for _ in 0..=model.windows().count() {
+        match at {
+            Some(w) if w == of => return true,
+            Some(w) => at = model.window(w).and_then(|w| w.info.parent),
+            None => return false,
+        }
+    }
+    false
+}
+
 /// Whether a window's workspace is shown on its output and it is not
 /// minimized.
 pub fn is_visible(model: &Model, id: WindowId) -> bool {
@@ -303,6 +316,21 @@ fn focus(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<String
                 {
                     out.push(format!("I-F4: focus on {f:?}, which has modal {dialog:?} open"));
                 }
+                // I-F6: the focused window is seen: no window that covers
+                // its output (fullscreen there) hides it, but the one it is
+                // a dialog of (down the chain).
+                for other in model.windows() {
+                    if other.id != f
+                        && model.covers_output(other.id)
+                        && model.output_of(other.workspace).map(|o| o.id) == output
+                        && !descends(model, f, other.id)
+                    {
+                        out.push(format!(
+                            "I-F6: focus on {f:?}, hidden under {:?}, fullscreen on its output",
+                            other.id
+                        ));
+                    }
+                }
             }
             Some(_) => {}
         },
@@ -391,13 +419,17 @@ fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<Str
         }
         let output = model.output_of(window.workspace);
         // I-G5: fullscreen covers its whole output (on an output of no
-        // size it is at its corner with some size: I-G9).
+        // size it is at its corner with some size: I-G9), unless it is a
+        // column of the strip that focus has left: then it is at its slot,
+        // with the output's size, cut to the slot, the bar not hidden for
+        // it.
         let covers = |r: Option<IRect>, g: IRect| match r {
             Some(r) if g.w <= 0 || g.h <= 0 => r.origin() == g.origin(),
             r => r == Some(g),
         };
+        let on = model.fullscreen_on(window);
         if let Some(o) = output
-            && window.fullscreen
+            && on
             && !covers(target.rect, o.geometry)
         {
             out.push(format!(
@@ -405,8 +437,59 @@ fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<Str
                 target.rect, o.geometry
             ));
         }
-        if target.visible && window.fullscreen && output.is_some_and(|o| !targets.cover.contains(&o.id)) {
+        if let Some(o) = output
+            && window.fullscreen
+            && !on
+            && !window.minimized
+        {
+            // Its workspace's focus is elsewhere: in its own place (its
+            // slot, or its free geometry), still proposed the output.
+            let free = model.mode() == Mode::Stacking || window.floating;
+            let place = if free {
+                window.free.filter(|f| f.w > 0 && f.h > 0)
+            } else {
+                window.slot
+            };
+            let sized = target.rect.is_some_and(|r| r.size() == o.geometry.size());
+            if o.geometry.w > 0 && o.geometry.h > 0 && !sized {
+                out.push(format!(
+                    "I-G5: fullscreen {id:?} not covering its output is proposed {:?}, its output is {:?}",
+                    target.rect, o.geometry
+                ));
+            }
+            if let (Some(place), Some(drawn)) = (place, model.drawn_rect(*id))
+                && !place.contains_rect(drawn)
+            {
+                out.push(format!(
+                    "I-G5: fullscreen {id:?} not covering its output drawn at {drawn:?}, outside its place {place:?}"
+                ));
+            }
+        }
+        if target.visible && on && output.is_some_and(|o| !targets.cover.contains(&o.id)) {
             out.push(format!("I-G5: fullscreen {id:?} shown but the bar is not hidden"));
+        }
+        if target.visible && model.covers_output(*id) != (on && !window.minimized) {
+            out.push(format!("I-G5: {id:?} shown, covers_output disagrees"));
+        }
+        if let Some(o) = output
+            && targets.cover.contains(&o.id)
+            && !model
+                .windows()
+                .any(|w| model.covers_output(w.id) && model.output_of(w.workspace).map(|x| x.id) == Some(o.id))
+        {
+            out.push(format!(
+                "I-G5: the bar of {:?} is hidden with nothing covering it",
+                o.id
+            ));
+        }
+        // I-G7: a tiled fullscreen window stays in its strip.
+        let free = model.mode() == Mode::Stacking || window.floating;
+        let moved = model.grab().is_some_and(|g| g.window == *id && !g.is_resize());
+        if window.fullscreen && !free && !moved && output.is_some() && target.strip != Some(window.workspace) {
+            out.push(format!(
+                "I-G7: tiled fullscreen {id:?} is not in its workspace's strip ({:?})",
+                target.strip
+            ));
         }
         // Minimized windows are out of the layout (and keep no slot).
         if !target.tiled || output.is_none() || window.minimized {
@@ -595,9 +678,11 @@ fn hit_test(model: &Model, targets: &Targets, out: &mut Vec<String>) {
 fn stacking(model: &Model, targets: &Targets, out: &mut Vec<String>) {
     let pos: BTreeMap<WindowId, usize> = targets.stack.iter().enumerate().map(|(i, &w)| (w, i)).collect();
     let (chains, looped) = ancestors(model);
+    // Fullscreen windows that cover their output (a column of the strip
+    // that focus has left is stacked as the other tiled windows).
     let fullscreen: BTreeSet<WindowId> = model
         .windows()
-        .filter(|w| w.fullscreen && is_visible(model, w.id))
+        .filter(|w| model.fullscreen_on(w) && is_visible(model, w.id))
         .map(|w| w.id)
         .collect();
     let under_fullscreen = |w: WindowId| fullscreen.contains(&w) || chains[&w].iter().any(|a| fullscreen.contains(a));
@@ -691,8 +776,8 @@ fn workspaces(model: &Model, config: &Config, out: &mut Vec<String>) {
         }
     }
     // I-M5: a strip keeps the scroll to give back only for its maximized
-    // windows (a maximized one may float meanwhile, and gives it back when
-    // it is tiled again; what the state file says of it is what it
+    // and fullscreen windows (one may float meanwhile, and gives it back
+    // when it is tiled again; what the state file says of it is what it
     // keeps).
     let ident: BTreeMap<String, WindowId> = model
         .windows()
@@ -704,9 +789,9 @@ fn workspaces(model: &Model, config: &Config, out: &mut Vec<String>) {
                 let Some(window) = ident.get(&name).and_then(|w| model.window(*w)) else {
                     continue;
                 };
-                if !window.maximized {
+                if !window.maximized && !window.fullscreen {
                     out.push(format!(
-                        "I-M5: a scroll is kept for {:?}, which is not maximized (floating {}, minimized {}, scratchpad {})",
+                        "I-M5: a scroll is kept for {:?}, which is neither maximized nor fullscreen (floating {}, minimized {}, scratchpad {})",
                         window.id, window.floating, window.minimized, window.scratch
                     ));
                 }

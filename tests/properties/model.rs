@@ -449,16 +449,119 @@ fn reachable(world: &World, before: &FreePlaces, errors: &mut Vec<String>) {
     }
 }
 
+/// I-F7: every window can be reached. From where a sequence left things:
+/// on the focused output's strip of columns, focus-left from the first
+/// column, then up and down each column and right to the next, reaches
+/// every tiled window of the shown workspace; and `focus-window` (the
+/// switcher, the overview, the dock) reaches every window that is not
+/// minimized, on any workspace of any output. Each step keeps every
+/// invariant (I-F6 among them: the window reached is seen).
+pub fn reach_every_window(world: &mut World) -> Result<(), String> {
+    if world.model.outputs().is_empty() {
+        return Ok(());
+    }
+    let step = |world: &mut World, command: Command| -> Result<Option<WindowId>, String> {
+        play(world, &Step::Command(command)).map_err(|e| format!("I-F7 by {command:?}: {e}"))?;
+        Ok(world.model.focus())
+    };
+    // By keys, on a strip with nothing that takes focus elsewhere.
+    let strip = world.model.focused_output().and_then(|f| {
+        let o = world.model.outputs().iter().find(|o| o.id == f)?;
+        let ws = o.active_workspace()?;
+        let modal = ws.windows.iter().any(|w| world.model.modal_dialog(*w).is_some());
+        (world.model.mode() == Mode::Tiling && ws.layout().name() == "columns" && !modal && !world.config.quiet)
+            .then(|| (ws.id, ws.layout().windows()))
+    });
+    if let Some((ws, tiled)) = strip
+        && !tiled.is_empty()
+    {
+        let mut seen = BTreeSet::new();
+        seen.extend(step(world, Command::FocusColumnEnd(false))?);
+        for _ in 0..=tiled.len() {
+            for _ in 0..=tiled.len() {
+                let before = world.model.focus();
+                if step(world, Command::Focus(Direction::Up))? == before {
+                    break;
+                }
+            }
+            seen.extend(world.model.focus());
+            for _ in 0..=tiled.len() {
+                let before = world.model.focus();
+                let now = step(world, Command::Focus(Direction::Down))?;
+                seen.extend(now);
+                if now == before {
+                    break;
+                }
+            }
+            let before = world.model.focus();
+            let now = step(world, Command::Focus(Direction::Right))?;
+            seen.extend(now);
+            if now == before {
+                break;
+            }
+        }
+        let still: Vec<WindowId> = world
+            .model
+            .workspace(ws)
+            .map(|w| w.layout().windows())
+            .unwrap_or_default();
+        let missed: Vec<&WindowId> = still.iter().filter(|w| !seen.contains(w)).collect();
+        if !missed.is_empty() {
+            return Err(format!("I-F7: focus keys never reached {missed:?} of {still:?}"));
+        }
+    }
+    // By name.
+    let all: Vec<WindowId> = world
+        .model
+        .windows()
+        .filter(|w| !w.minimized && world.model.output_of(w.workspace).is_some())
+        .map(|w| w.id)
+        .collect();
+    for id in all {
+        if world.model.window(id).is_none_or(|w| w.minimized) {
+            continue;
+        }
+        // An id, not an index: past the harness's resolving.
+        world.apply(Input::Command(Command::FocusWindow(id)));
+        let targets = world.targets();
+        let mut errors = check(&world.model, &targets, &world.config);
+        let focus = world.model.focus();
+        let reached = focus.is_some_and(|f| super::invariants::descends(&world.model, f, id));
+        if !reached && !world.config.quiet {
+            errors.push(format!("I-F7: focus-window {id:?} focused {focus:?}"));
+        }
+        if !errors.is_empty() {
+            return Err(errors.join("\n"));
+        }
+    }
+    Ok(())
+}
+
 proptest! {
     #![proptest_config(config(1536))]
 
-    /// I-*: every invariant holds after every update of any sequence.
+    /// I-*: every invariant holds after every update of any sequence, and
+    /// every window can be reached from where it ends (I-F7).
     #[test]
     fn every_invariant_holds_after_every_update(
         mode in prop_oneof![Just(Mode::Tiling), Just(Mode::Stacking)],
         steps in arb::steps(60),
     ) {
-        run(mode, &steps).map_err(TestCaseError::fail)?;
+        let mut world = run(mode, &steps).map_err(TestCaseError::fail)?;
+        reach_every_window(&mut world).map_err(TestCaseError::fail)?;
+    }
+
+    /// I-F6 and I-F7 where they were broken (a user's report: from a
+    /// fullscreen window no other could be reached): fullscreen toggles
+    /// and requests among focus by keys and by name, swipes, gestures,
+    /// windows opening and closing, workspaces, outputs and restarts.
+    #[test]
+    fn fullscreen_never_hides_the_way_to_another_window(
+        mode in prop_oneof![3 => Just(Mode::Tiling), 1 => Just(Mode::Stacking)],
+        steps in arb::fullscreen_steps(60),
+    ) {
+        let mut world = run(mode, &steps).map_err(TestCaseError::fail)?;
+        reach_every_window(&mut world).map_err(TestCaseError::fail)?;
     }
 }
 

@@ -961,13 +961,64 @@ pub fn step() -> impl Strategy<Value = Step> {
     ]
 }
 
+/// Fullscreen windows among every way to another window (a user's
+/// report: "from a fullscreen window I cannot get to another one"):
+/// fullscreen toggled and asked for (on an output too) between focus by
+/// keys and by name, clicks, activation, swipes and whole gestures, the
+/// strip's actions, workspaces, windows and dialogs opening and closing,
+/// floating, the mode, layouts, outputs and restarts.
+pub fn fullscreen_step() -> impl Strategy<Value = Step> {
+    let index = 0..8usize;
+    let fullscreen = prop_oneof![
+        Just(Req::Fullscreen(None)),
+        (0..SLOTS).prop_map(|s| Req::Fullscreen(Some(s))),
+        Just(Req::ExitFullscreen),
+        Just(Req::Minimize),
+    ];
+    prop_oneof![
+        8 => open().prop_map(Step::Open),
+        3 => index.clone().prop_map(Step::Close),
+        8 => Just(Step::Command(Command::ToggleFullscreen)),
+        4 => (index.clone(), fullscreen).prop_map(|(i, r)| Step::Request(i, r)),
+        8 => direction().prop_map(|d| Step::Command(Command::Focus(d))),
+        5 => strip_command().prop_map(Step::Command),
+        4 => index.clone().prop_map(|i| Step::Command(Command::FocusWindow(WindowId(i as u64)))),
+        2 => index.clone().prop_map(Step::Click),
+        2 => (index.clone(), attention()).prop_map(|(i, a)| Step::Attention(i, a)),
+        3 => swipe().prop_map(Step::Swipe),
+        3 => gesture().prop_map(Step::Gesture),
+        2 => vertical().prop_map(|v| Step::Command(Command::SwitchWorkspace(v))),
+        2 => horizontal().prop_map(|h| Step::Command(Command::FocusOutput(h))),
+        2 => horizontal().prop_map(|h| Step::Command(Command::MoveColumn(h))),
+        2 => Just(Step::Command(Command::ToggleFloating)),
+        1 => Just(Step::Command(Command::ToggleMode)),
+        1 => kind().prop_map(|k| Step::Command(Command::SetLayout(k))),
+        3 => command().prop_map(Step::Command),
+        2 => pointer().prop_map(Step::Pointer),
+        2 => output().prop_map(Step::Output),
+        1 => config().prop_map(Step::Config),
+        2 => Just(Step::Restart),
+    ]
+}
+
+/// A sequence of [`fullscreen_step`]s from one output or two side by side.
+pub fn fullscreen_steps(max: usize) -> impl Strategy<Value = Vec<Step>> {
+    with_outputs(vec(fullscreen_step(), 1..max))
+}
+
 /// A sequence that starts with an output (most real sessions do), often
 /// two side by side at different scales.
 pub fn steps(max: usize) -> impl Strategy<Value = Vec<Step>> {
+    with_outputs(vec(step(), 1..max))
+}
+
+/// The steps after an output (most real sessions start with one), often
+/// two side by side at different scales.
+fn with_outputs(rest: impl Strategy<Value = Vec<Step>>) -> impl Strategy<Value = Vec<Step>> {
     (
         geom(),
         option::weighted(0.3, (pixel_mode(), scale(), transform())),
-        vec(step(), 1..max),
+        rest,
     )
         .prop_map(|(g, second, mut rest)| {
             let g = if g.w < 640 || g.h < 480 {
