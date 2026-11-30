@@ -25,6 +25,7 @@ use std::time::{Duration, Instant};
 use serde_json::Value;
 
 mod a11y;
+mod dock;
 mod frames;
 mod gestures;
 mod maximize;
