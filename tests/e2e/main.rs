@@ -34,6 +34,7 @@ mod objects;
 mod outputs;
 mod polish;
 mod restart;
+mod rev5;
 mod script;
 mod sizing;
 mod stall;
@@ -220,6 +221,9 @@ impl Session {
                 "RUST_LOG",
                 std::env::var("E2E_LIMEN_LOG").unwrap_or_else(|_| "info".into()),
             )
+            // The debug socket's test hooks (`switch lid closed`, ...):
+            // nothing changes until a test asks for one.
+            .env("LIMEN_TEST_HOOKS", "1")
             .stdout(stdout)
             .stderr(stderr)
             .spawn()
