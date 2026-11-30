@@ -674,11 +674,14 @@ fn workspaces(model: &Model, config: &Config, out: &mut Vec<String>) {
         }
     }
     for (_, ws) in all() {
-        // I-L9: every column is as wide as columns may be.
+        // I-L9: every column's own width (the one it keeps, a preset or a
+        // resize; without one, the default) is as wide as columns may be.
+        // The width it is shown with may differ where its windows' hints
+        // hold it (I-G13: a maximum below the narrowest column).
         let layout = ws.layout();
         if layout.name() == "columns" {
             for w in layout.windows() {
-                if let Some(f) = layout.column_width(w)
+                if let Some(f) = layout.placed(w).and_then(|p| p.width)
                     && !(metator::layout::columns::MIN_WIDTH - 1e-9..=metator::layout::columns::MAX_WIDTH + 1e-9)
                         .contains(&f)
                 {
