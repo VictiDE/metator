@@ -1081,3 +1081,51 @@ fn a_restart_keeps_a_fullscreen_column_that_focus_left_in_the_strip() {
     let window = model.window(w(3)).expect("w3");
     assert!(window.fullscreen && !model.fullscreen_on(window));
 }
+
+// Crowded small outputs -------------------------------------------------------
+
+/// Twelve windows (some with a minimum width of 2) on an output shrunk to
+/// 33 × 17, columns of a quarter of the width with gaps larger than the
+/// output, centred on overflow; focus left, then right: a second update
+/// without input moved one column by a pixel (I-D1). Found by
+/// `crowded_small_outputs_with_extreme_hints`, about once in 400 000 cases.
+#[test]
+fn a_crowded_strip_settles_in_one_update() {
+    use super::arb::{Cfg, GeomSpec, OpenSpec, Out, Step};
+    let open = |min_w: i32| {
+        Step::Open(OpenSpec {
+            parent: None,
+            modal: false,
+            app: None,
+            title: None,
+            min: Size { w: min_w, h: 0 },
+            max: Size::default(),
+            commit: None,
+            bare: false,
+        })
+    };
+    let mut steps = vec![Step::Output(Out::Add {
+        slot: 0,
+        geom: GeomSpec::plain(0, 0, 320, 200, 0),
+        key: 0,
+        identity: Some(0),
+    })];
+    for min_w in [2, 2, 2, 0, 2, 0, 2, 0, 2, 2, 2, 2] {
+        steps.push(open(min_w));
+    }
+    steps.push(Step::Output(Out::Resize(0, GeomSpec::plain(0, 0, 33, 17, 0))));
+    steps.push(Step::Config(Cfg::Params(LayoutParams {
+        default_width: 0.23338457507171126,
+        gap: 32.0,
+        outer_gap: 29.0,
+        centre: Centre::OnOverflow,
+        centre_single: false,
+        master_ratio: 0.1,
+        masters: 0,
+        split_ratio: 0.1,
+        ..LayoutParams::default()
+    })));
+    steps.push(Step::Command(Command::Focus(Direction::Left)));
+    steps.push(Step::Command(Command::Focus(Direction::Right)));
+    holds(&steps);
+}
