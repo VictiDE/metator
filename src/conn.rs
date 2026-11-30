@@ -187,6 +187,12 @@ pub struct Wm {
     pending_config: Option<MetatorConfig>,
     spawn: Spawner,
     in_update: bool,
+    /// Programs a binding (or a script) asked for during an update, started
+    /// once the update's state is published: a program started by a key
+    /// (`victi-shell msg launcher toggle`) that asks the socket at once must
+    /// find the state of that key's update (where the pointer is), not the
+    /// one before it.
+    spawn_after: Vec<Vec<String>>,
     /// Updates finished so far.
     updates: u64,
     /// Where the remembered sizes and places (and the scripts' stores) go,
@@ -259,6 +265,7 @@ impl Wm {
             pending_config: None,
             spawn,
             in_update: false,
+            spawn_after: Vec::new(),
             updates: 0,
             state_file: state_file.map(|p| (p, (0, 0))),
             resume: Resuming::default(),
@@ -382,6 +389,9 @@ impl Wm {
         self.watchdog.end();
         self.watchdog.begin("main loop", "the state for the shell");
         self.publish_state();
+        for command in std::mem::take(&mut self.spawn_after) {
+            (self.spawn)(&command);
+        }
         self.watchdog.step("the scripts after the update");
         self.scripts_after();
         self.watchdog.step("the state file");
@@ -457,6 +467,7 @@ impl Wm {
     pub(crate) fn run_action(&mut self, action: victi_config::Action) {
         match actions::dispatch(&action) {
             actions::Dispatch::Model(command) => self.model.apply(Input::Command(command)),
+            actions::Dispatch::Spawn(command) if self.in_update => self.spawn_after.push(command),
             actions::Dispatch::Spawn(command) => (self.spawn)(&command),
             actions::Dispatch::Chrome(action) => self.chrome_action(action, None),
             actions::Dispatch::Named(name) => match self.model.named_workspace(&name) {

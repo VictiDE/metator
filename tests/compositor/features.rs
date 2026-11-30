@@ -969,6 +969,51 @@ fn the_shell_sees_the_output_the_pointer_is_on() {
     let _ = std::fs::remove_file(&path);
 }
 
+/// A program a key starts may ask for the state at once (`victi-shell msg
+/// launcher toggle` asks where the pointer is, to open the launcher there):
+/// it is started once the state of that key's update is published, so it
+/// finds the pointer of that update, not of the one before.
+#[test]
+fn a_program_a_key_starts_finds_the_state_of_that_keys_update() {
+    let path = socket_path("spawned");
+    let mut h = Harness::new();
+    let socket = path.clone();
+    let asked = path.clone();
+    let seen: Arc<Mutex<Vec<Value>>> = Arc::default();
+    let seen_by_program = seen.clone();
+    h.connect_with(MetatorConfig::default(), None, move |o| {
+        o.ipc_socket = Some(socket);
+        o.spawn = Box::new(move |_| {
+            let state = Ipc::connect(&asked).request("state");
+            seen_by_program.lock().unwrap().push(state);
+        });
+    });
+    let (left, _) = h.add_wl_output("DP-1");
+    let (right, _) = h.add_wl_output("HDMI-A-1");
+    h.add_output(left, (0, 0, 1920, 1080), (0, 0, 1920, 1080));
+    h.add_output(right, (1920, 0, 1920, 1080), (1920, 0, 1920, 1080));
+    h.add_seat();
+    h.update();
+    h.add_window("w1");
+    h.pointer_at(100.0, 100.0);
+    h.update();
+    // Super+Return (the terminal) pressed with the pointer on the other output.
+    h.pointer_at(2400.0, 500.0);
+    h.press(KEY_RETURN, SUPER);
+    h.update();
+    let state = seen.lock().unwrap().pop().expect("the program was started");
+    let pointer_on: Vec<_> = state["state"]["outputs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|o| o["pointer"] == true)
+        .map(|o| o["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(pointer_on, ["HDMI-A-1"], "{state}");
+    assert_eq!(h.finish(), Exit::Finished);
+    let _ = std::fs::remove_file(&path);
+}
+
 /// The keyboard's layouts reach the shell (state and a `keyboard` event),
 /// and `switch-layout next|N` from the socket switches it.
 #[test]
