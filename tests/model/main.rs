@@ -7,6 +7,7 @@ mod dock;
 mod dock_strip;
 mod fit;
 mod focus;
+mod fullscreen;
 mod grab;
 mod hints;
 mod layouts;

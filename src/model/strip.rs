@@ -51,7 +51,7 @@ impl Model {
             ws.scroll = scroll;
         }
         if self.focus != Some(pick) {
-            self.set_focus(pick);
+            self.choose(pick);
         }
         // The view is where the flick put it: nothing to go back to, and no
         // centring for where focus came from.
@@ -76,7 +76,7 @@ impl Model {
                     return self.focus_direction(side.direction());
                 }
                 match self.neighbour_of_focus(side.direction()) {
-                    Some(next) => self.set_focus(next),
+                    Some(next) => self.choose(next),
                     None => {
                         let heads = self.column_heads();
                         let pick = match side {
@@ -88,7 +88,7 @@ impl Model {
                 }
             }
             Command::FocusOrOutput(direction) => match self.neighbour_of_focus(direction) {
-                Some(next) => self.set_focus(next),
+                Some(next) => self.choose(next),
                 None => {
                     let side = match direction {
                         Direction::Left => OutputSide::Left,
@@ -105,13 +105,13 @@ impl Model {
                     Vertical::Down => Direction::Down,
                 };
                 match self.neighbour_of_focus(direction) {
-                    Some(next) => self.set_focus(next),
+                    Some(next) => self.choose(next),
                     None => self.switch_workspace(vertical),
                 }
             }
             Command::FocusEither(first, then) => {
                 if let Some(next) = self.neighbour_of_focus(first).or_else(|| self.neighbour_of_focus(then)) {
-                    self.set_focus(next);
+                    self.choose(next);
                 }
             }
             Command::FocusRound(vertical) => {
@@ -120,7 +120,7 @@ impl Model {
                     Vertical::Down => Direction::Down,
                 };
                 match self.neighbour_of_focus(direction) {
-                    Some(next) => self.set_focus(next),
+                    Some(next) => self.choose(next),
                     // Round to the other end of the column.
                     None => self.focus_column_edge(vertical == Vertical::Up),
                 }
@@ -153,7 +153,7 @@ impl Model {
                     .copied()
                     .find(|&w| w != focus && self.windows.get(&w).is_some_and(|x| !x.minimized));
                 if let Some(previous) = previous {
-                    self.set_focus(previous);
+                    self.choose(previous);
                 }
             }
             Command::SetFloating(on) => {
@@ -308,7 +308,7 @@ impl Model {
         if let Some(w) = window
             && self.is_visible(w)
         {
-            self.set_focus(w);
+            self.choose(w);
         }
     }
 
@@ -328,7 +328,7 @@ impl Model {
         if let Some(&pick) = pick
             && pick != focus
         {
-            self.set_focus(pick);
+            self.choose(pick);
         }
     }
 
@@ -353,7 +353,7 @@ impl Model {
         if let Some(top) = top
             && self.focus != Some(top)
         {
-            self.set_focus(top);
+            self.choose(top);
         }
     }
 

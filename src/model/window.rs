@@ -131,7 +131,9 @@ pub struct Window {
     /// tiled window's column takes the full width.
     pub maximized: bool,
     /// Fullscreen: covers its whole output, above everything on it,
-    /// including the bar (whose layer is hidden meanwhile).
+    /// including the bar (whose layer is hidden meanwhile), while its
+    /// workspace's focus is on it; shown in its own place otherwise
+    /// (`Model::fullscreen_on`).
     pub fullscreen: bool,
     /// Asks for attention (cleared when it gets focus).
     pub urgent: bool,

@@ -332,8 +332,11 @@ fn the_dock_minimizes_and_brings_back_a_window_by_its_id() {
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 
+/// The dock asks for a window while another one is fullscreen in its
+/// column of the strip: that one stays fullscreen in its column (niri's
+/// model), the window asked for is focused and seen, the bar's layer back.
 #[test]
-fn focus_window_under_a_fullscreen_window_takes_it_out_of_fullscreen() {
+fn focus_window_beside_a_fullscreen_column_shows_it_and_keeps_the_column_fullscreen() {
     let path = socket_path("dock-fs");
     let (mut h, _stage) = Harness::with_dock(&path);
     let mut ipc = Ipc::connect(&path);
@@ -343,20 +346,13 @@ fn focus_window_under_a_fullscreen_window_takes_it_out_of_fullscreen() {
     h.resize("e1", 944, 1020);
     h.resize("b1", 944, 1020);
     h.update();
-    // b1 fullscreen over the workspace, e1 under it.
+    // b1 fullscreen over the workspace, e1 beside it in the strip.
     h.window("b1").fullscreen_requested(None);
     let log = h.update();
     assert!(log.contains(&Req::States(s("b1"), FULLSCREEN)), "{log:?}");
-    // The dock asks for e1: b1 leaves fullscreen, e1 is focused and seen.
-    let (_, log) = h.act(&mut ipc, "action focus-window e1");
-    let unfull = |log: &[Req]| {
-        log.iter()
-            .any(|r| matches!(r, Req::States(w, st) if w == "b1" && st & FULLSCREEN == 0))
-    };
-    assert!(unfull(&log), "{log:?}");
-    assert!(log.contains(&Req::Focus(s("e1"))), "{log:?}");
-    let st = state(&mut ipc);
-    let entry = |id: &str| {
+    h.resize("b1", 1920, 1080);
+    h.update();
+    let entry = |st: &Json, id: &str| {
         st["windows"]
             .as_array()
             .unwrap()
@@ -365,21 +361,29 @@ fn focus_window_under_a_fullscreen_window_takes_it_out_of_fullscreen() {
             .unwrap()
             .clone()
     };
-    assert_eq!(entry("b1")["fullscreen"], false);
+    let st = state(&mut ipc);
+    assert_eq!(entry(&st, "e1")["visible"], true, "on the workspace shown");
+    // The dock asks for e1: it is focused and seen; b1 stays fullscreen.
+    let (_, log) = h.act(&mut ipc, "action focus-window e1");
+    let unfull = |log: &[Req]| {
+        log.iter()
+            .any(|r| matches!(r, Req::States(w, st) if w == "b1" && st & FULLSCREEN == 0))
+    };
+    assert!(!unfull(&log), "{log:?}");
+    assert!(log.contains(&Req::Focus(s("e1"))), "{log:?}");
+    let st = state(&mut ipc);
+    assert_eq!(entry(&st, "b1")["fullscreen"], true);
     assert_eq!(st["focus"]["window"], "e1");
-    // The fullscreen window itself, asked for, stays fullscreen.
-    h.window("b1").fullscreen_requested(None);
-    h.update();
+    let e1 = entry(&st, "e1");
+    let x = e1["rect"][0].as_i64().unwrap();
+    let w = e1["rect"][2].as_i64().unwrap();
+    assert!(x >= 0 && x + w <= 1920, "e1 on screen: {e1}");
+    // The fullscreen window itself, asked for, covers the output again.
     let (_, log) = h.act(&mut ipc, "action focus-window b1");
     assert!(!unfull(&log), "{log:?}");
+    assert!(log.contains(&Req::Focus(s("b1"))), "{log:?}");
     let st = state(&mut ipc);
-    let b1 = st["windows"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|w| w["id"] == "b1")
-        .unwrap()
-        .clone();
-    assert_eq!(b1["fullscreen"], true);
+    assert_eq!(entry(&st, "b1")["fullscreen"], true);
+    assert_eq!(entry(&st, "b1")["rect"], json!([0, 0, 1920, 1080]));
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }

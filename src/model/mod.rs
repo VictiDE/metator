@@ -518,10 +518,12 @@ pub struct WindowTarget {
     /// The workspace whose strip the window is part of ([`Targets::strips`]):
     /// drawn relative to the strip's group and only inside its output's
     /// usable area, so a column scrolled past the output's edge is cut
-    /// there and drawn on no other output (nor under the bar). `None` for
-    /// windows that may cross outputs: free windows, fullscreen ones (their
-    /// output) and a window being moved with the pointer (the drop decides
-    /// the output). `rect` stays in global coordinates either way.
+    /// there and drawn on no other output (nor under the bar, unless a
+    /// window covers the output: `Targets::cover`). A fullscreen window of
+    /// the layout is in it too, so its column scrolls away and back with
+    /// the others. `None` for windows that may cross outputs: free windows
+    /// and a window being moved with the pointer (the drop decides the
+    /// output). `rect` stays in global coordinates either way.
     pub strip: Option<WorkspaceId>,
 }
 
@@ -546,8 +548,9 @@ pub struct Targets {
     /// Every window, bottom to top.
     pub stack: Vec<WindowId>,
     pub focus: Option<WindowId>,
-    /// Outputs that show a fullscreen window: the bar's layer (the top
-    /// layer) on them is hidden.
+    /// Outputs that a fullscreen window covers ([`Model::covers_output`]):
+    /// the bar's layer (the top layer) on them is hidden, and their strips
+    /// are confined to the whole output.
     pub cover: Vec<OutputId>,
 }
 
@@ -951,6 +954,9 @@ impl Model {
             Input::WindowAnswered { id, size } => self.window_resized(id, size, true),
             Input::WindowClosed { id } => self.remove_window(id),
             Input::WindowClicked { id } => {
+                // Only a window that is seen can be clicked: nothing to
+                // take out of the way (and limen's focused window at a
+                // takeover comes this way too, which must change nothing).
                 if self.is_visible(id) {
                     self.focus_chosen = true;
                     self.set_focus(id);
@@ -1049,8 +1055,9 @@ impl Model {
                         *id,
                         self.window_target(window, Some(output), shown && !window.minimized && !covered),
                     );
-                    // A minimized fullscreen window covers nothing.
-                    if shown && window.fullscreen && !window.minimized && !targets.cover.contains(&output.id) {
+                    // A minimized fullscreen window covers nothing, nor a
+                    // column of the strip that focus has left.
+                    if shown && !window.minimized && self.fullscreen_on(window) && !targets.cover.contains(&output.id) {
                         targets.cover.push(output.id);
                     }
                 }
@@ -1076,7 +1083,7 @@ impl Model {
     fn covered(&self, ws: &Workspace, window: &Window) -> bool {
         ws.covers(window.id)
             && !self.uses_free(window)
-            && !window.fullscreen
+            && !self.fullscreen_on(window)
             && self
                 .grab
                 .as_ref()
@@ -1100,17 +1107,28 @@ impl Model {
         }
         let rect = rect.map(|r| sized(r, window, output.map(|o| o.area)));
         let tiled = !free && !window.fullscreen;
-        let clip = match (window.slot, window.size) {
-            (Some(slot), Some(size)) if tiled && (size.w > slot.w || size.h > slot.h) => {
-                Some(Size::new(size.w.min(slot.w), size.h.min(slot.h)))
-            }
+        // A tiled window larger than its slot, and a fullscreen window
+        // shown in its own place (`fullscreen_on`) at its fullscreen size
+        // until it commits one, show only that much of themselves.
+        let (place, size) = if window.fullscreen && !self.fullscreen_on(window) {
+            (self.own_place(window), window.size.or(rect.map(|r| r.size())))
+        } else if tiled {
+            (window.slot, window.size)
+        } else {
+            (None, None)
+        };
+        let clip = match (place, size) {
+            (Some(p), Some(size)) if size.w > p.w || size.h > p.h => Some(Size::new(size.w.min(p.w), size.h.min(p.h))),
             _ => None,
         };
         let moved = self
             .grab
             .as_ref()
             .is_some_and(|g| g.window == window.id && !g.is_resize());
-        let strip = output.filter(|_| tiled && !moved).map(|_| window.workspace);
+        // A fullscreen window of the layout stays in the strip (its column
+        // scrolls away and back with it); the strip is confined to the
+        // whole output while a window covers it (`Targets::cover`).
+        let strip = output.filter(|_| !free && !moved).map(|_| window.workspace);
         WindowTarget {
             rect,
             visible,
@@ -1124,6 +1142,17 @@ impl Model {
         }
     }
 
+    /// The place a fullscreen window is shown in while it does not cover
+    /// its output ([`Model::fullscreen_on`]): its slot when it is tiled,
+    /// its free geometry when it is free (none of no size).
+    fn own_place(&self, window: &Window) -> Option<IRect> {
+        if self.uses_free(window) {
+            window.free.filter(|f| f.w > 0 && f.h > 0)
+        } else {
+            window.slot
+        }
+    }
+
     /// Where a window should be: the whole output when fullscreen, the
     /// usable area when maximized and free, its free geometry or its slot
     /// (with the window centred in it if it keeps a smaller size, see
@@ -1132,7 +1161,14 @@ impl Model {
     fn target_rect(&self, window: &Window, output: Option<&Output>) -> Option<IRect> {
         let free = self.uses_free(window);
         match output {
-            Some(output) if window.fullscreen => Some(output.geometry),
+            Some(output) if self.fullscreen_on(window) => Some(output.geometry),
+            // One whose workspace's focus is elsewhere: at its own place,
+            // still proposed the whole output (cut to the place, `clip`), so
+            // the client does not change size on the way past.
+            Some(output) if window.fullscreen => Some(match self.own_place(window) {
+                Some(p) => IRect::new(p.x, p.y, output.geometry.w, output.geometry.h),
+                None => output.geometry,
+            }),
             Some(output) if window.maximized && free => Some(output.area),
             _ if free => window.free,
             _ => window.slot.map(|slot| {
@@ -1162,7 +1198,14 @@ impl Model {
     pub fn drawn_rect(&self, id: WindowId) -> Option<IRect> {
         let window = self.windows.get(&id)?;
         let mut rect = self.shown_rect(id)?;
-        if !self.uses_free(window) && !window.fullscreen {
+        if window.fullscreen
+            && !self.fullscreen_on(window)
+            && let Some(place) = self.own_place(window)
+        {
+            rect.w = rect.w.min(place.w);
+            rect.h = rect.h.min(place.h);
+        }
+        if !self.uses_free(window) && !self.fullscreen_on(window) {
             if let Some(slot) = window.slot {
                 rect.w = rect.w.min(slot.w);
                 rect.h = rect.h.min(slot.h);
@@ -1201,8 +1244,9 @@ impl Model {
     }
 
     /// The stacking order, bottom to top: in tiling mode tiled windows
-    /// below floating ones; dialogs above their parents; fullscreen windows
-    /// that are shown above everything, with their dialogs.
+    /// below floating ones; dialogs above their parents; windows that cover
+    /// their output ([`Model::covers_output`]) above everything, with their
+    /// dialogs.
     pub fn stacking(&self) -> Vec<WindowId> {
         let order: Vec<WindowId> = match self.mode {
             Mode::Tiling => {
@@ -1226,9 +1270,7 @@ impl Model {
         let (top, rest): (Vec<_>, Vec<_>) = order.into_iter().partition(|id| self.windows[id].on_top);
         let mut order: Vec<WindowId> = rest.into_iter().chain(top).collect();
         self.lift_children(&mut order);
-        let (fullscreen, rest): (Vec<_>, Vec<_>) = order
-            .into_iter()
-            .partition(|id| self.windows[id].fullscreen && self.is_visible(*id));
+        let (fullscreen, rest): (Vec<_>, Vec<_>) = order.into_iter().partition(|id| self.covers_output(*id));
         let mut order: Vec<WindowId> = rest.into_iter().chain(fullscreen).collect();
         self.lift_children(&mut order);
         order
@@ -1773,16 +1815,28 @@ impl Model {
         if window.maximized == on {
             return;
         }
-        let (ws_id, tiled) = (window.workspace, !self.uses_free(window));
+        let fullscreen = window.fullscreen;
         self.windows.get_mut(&id).expect("checked").maximized = on;
-        // The strip goes back to where it was before a tiled window took
-        // the whole width. A window that stops being maximized while it is
-        // free (floating, or sent to the scratchpad) gives nothing back,
-        // and nothing is kept for it.
+        self.full_width(id, !on || fullscreen, on || fullscreen);
+    }
+
+    /// A tiled window's column takes the whole width of the strip while the
+    /// window is maximized or fullscreen (`was` before, `now` after): the
+    /// strip goes back to where it was before when it is neither again. A
+    /// window that stops being either while it is free (floating, or sent
+    /// to the scratchpad) gives nothing back, and nothing is kept for it.
+    fn full_width(&mut self, id: WindowId, was: bool, now: bool) {
+        let Some(window) = self.windows.get(&id) else {
+            return;
+        };
+        if was == now {
+            return;
+        }
+        let (ws_id, tiled) = (window.workspace, !self.uses_free(window));
         if let Some(ws) = self.workspace_mut(ws_id) {
-            if on && tiled {
+            if now && tiled {
                 ws.scroll_before_max.insert(id, ws.scroll);
-            } else if !on
+            } else if !now
                 && let Some(scroll) = ws.scroll_before_max.remove(&id)
                 && tiled
             {
@@ -1798,7 +1852,9 @@ impl Model {
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
+        let (was, maximized) = (window.fullscreen, window.maximized);
         window.fullscreen = on;
+        self.full_width(id, was || maximized, on || maximized);
         if on && self.is_visible(id) {
             self.set_focus(id);
         }
@@ -2389,8 +2445,8 @@ impl Model {
             self.normalize_all();
         }
         if self.is_visible(id) {
-            self.leave_fullscreen_over(id);
-            self.set_focus(id);
+            // A fullscreen window that would hide it leaves fullscreen.
+            self.choose(id);
         } else if let Some(active) = was_active
             && let Some(ws) = self.workspace_mut(ws_id)
         {
@@ -2400,17 +2456,34 @@ impl Model {
         }
     }
 
-    /// A window brought to the front (`focus-window ID`, a pick in the
-    /// switcher or the overview) under another one shown fullscreen on its
-    /// output: that one leaves fullscreen, so the window asked for is seen,
-    /// as a click on it would do on most desktops. Not one it is a dialog of
-    /// (it comes up with its parent).
-    fn leave_fullscreen_over(&mut self, id: WindowId) {
-        let Some(ws) = self.windows.get(&id).map(|w| w.workspace) else {
+    /// A window the user chooses ([`Model::choose`]: a key, the switcher,
+    /// the overview, the dock's `focus-window ID`, activation, a swipe) is
+    /// never left behind a fullscreen window of its output. A
+    /// fullscreen window covers its output only while its workspace's
+    /// focus is on it ([`Model::fullscreen_on`]), so focus going elsewhere
+    /// uncovers the output by itself: a tiled one stays fullscreen in its
+    /// column or tile (niri's fullscreen column). Two leave fullscreen
+    /// instead: a free one (stacking mode, floating), which has no tile to
+    /// stand in and would cover the window asked for, and a column of the
+    /// strip for another window of that column. Not a window it is a
+    /// dialog of (that one comes up with its parent). Focus that moves by
+    /// itself (a new window, a closed one, a workspace shown again, a
+    /// restart) leaves fullscreen windows as they are: one its workspace's
+    /// focus left is shown in its own place.
+    fn reveal(&mut self, id: WindowId) {
+        let Some(window) = self.windows.get(&id) else {
             return;
         };
+        if !self.is_visible(id) {
+            return;
+        }
+        let ws = window.workspace;
         let Some(output) = self.output_of(ws).map(|o| o.id) else {
             return;
+        };
+        let column = match self.workspace(ws) {
+            Some(w) if !self.uses_free(window) && w.layout.name() == Kind::Columns.name() => w.layout.group(id),
+            _ => Vec::new(),
         };
         let over: Vec<WindowId> = self
             .windows
@@ -2423,12 +2496,50 @@ impl Model {
                     && (self.is_visible(**other) || w.sticky && !w.minimized && !w.scratch)
                     && self.output_of(w.workspace).map(|o| o.id) == Some(output)
                     && !self.descends_from(Some(id), **other)
+                    && (self.uses_free(w) || w.workspace == ws && column.contains(other))
             })
             .map(|(other, _)| *other)
             .collect();
         for other in over {
             self.set_fullscreen(other, false);
         }
+    }
+
+    /// The window a workspace's focus is on: the focused window when it is
+    /// there, else the one it remembers as focused, else the one that had
+    /// focus there last, else its layout's active one.
+    fn workspace_focus(&self, ws: &Workspace) -> Option<WindowId> {
+        self.focus
+            .filter(|f| ws.windows.contains(f))
+            .or_else(|| ws.focus.filter(|w| ws.windows.contains(w)))
+            .or_else(|| ws.last_focused())
+            .or_else(|| ws.layout.active())
+    }
+
+    /// Whether a fullscreen window takes its whole output when its
+    /// workspace is shown: while its workspace's focus is on it or on one
+    /// of its dialogs. Otherwise it is shown in its own place, still
+    /// fullscreen (told so, and proposed the whole output) but cut to that
+    /// place, as niri shows a fullscreen column the view has left: a tiled
+    /// one at its slot (in scrolling columns its column is the strip's
+    /// whole width, so it scrolls away and back as a column), a free one
+    /// at its free geometry; the bar is not hidden for it and it is
+    /// stacked as the others.
+    pub fn fullscreen_on(&self, window: &Window) -> bool {
+        window.fullscreen
+            && self
+                .workspace(window.workspace)
+                .and_then(|ws| self.workspace_focus(ws))
+                .is_some_and(|f| self.descends_from(Some(f), window.id))
+    }
+
+    /// Whether a window covers its output now: fullscreen there
+    /// ([`Model::fullscreen_on`]) and shown. Such a window is above every
+    /// other window of its output but its dialogs, and the bar is hidden.
+    pub fn covers_output(&self, id: WindowId) -> bool {
+        self.windows
+            .get(&id)
+            .is_some_and(|w| self.fullscreen_on(w) && self.is_visible(id))
     }
 
     fn layout_message(&mut self, message: Message) {
@@ -2448,7 +2559,7 @@ impl Model {
 
     fn focus_direction(&mut self, direction: Direction) {
         if let Some(next) = self.neighbour_of_focus(direction) {
-            self.set_focus(next);
+            self.choose(next);
         }
     }
 
@@ -2879,8 +2990,23 @@ impl Model {
             self.focus = None;
             self.focus_workspace_of_output(self.focused_output);
         } else if self.focus == Some(id) {
-            // Shown, maybe on another output: that one is focused.
+            // Shown, maybe on another output: that one is focused. Its
+            // workspace's focus history stays the one the tags gave back
+            // (`settle_restored`): this focus only says what is shown
+            // until limen says which window had it, and the history says
+            // which window the workspace's focus is on (a fullscreen
+            // column covers its output only when that is it).
+            let ws_id = self.windows[&id].workspace;
+            let kept = saved
+                .and(self.workspace(ws_id))
+                .map(|ws| (ws.history.clone(), ws.focus));
             self.set_focus(id);
+            if let Some((history, focus)) = kept
+                && let Some(ws) = self.workspace_mut(ws_id)
+            {
+                ws.history = history;
+                ws.focus = focus;
+            }
         }
         if saved.is_some() {
             self.settle_active(id);
@@ -2938,6 +3064,15 @@ impl Model {
 
     fn set_focus(&mut self, id: WindowId) {
         self.focus_window(id, true);
+    }
+
+    /// Focuses a window the user chose (a key, the switcher, the overview,
+    /// the dock, activation, a swipe): one that would hide it leaves
+    /// fullscreen first (`reveal`). A click or the pointer can only reach
+    /// a window that is seen.
+    pub(super) fn choose(&mut self, id: WindowId) {
+        self.reveal(id);
+        self.set_focus(id);
     }
 
     /// Focuses a window; `raise` lifts a free one to the top (focus follows
@@ -3158,11 +3293,15 @@ impl Model {
             // Size hints as they count on this output (I-G9).
             let within = Some(output.area);
             for ws in &mut output.workspaces {
+                // A fullscreen window's column takes the strip's whole
+                // width too: the view rests on it alone, and the next column
+                // is a screen away (niri's fullscreen column).
+                let columns = ws.layout.name() == Kind::Columns.name();
                 let maximized: Vec<WindowId> = ws
                     .windows
                     .iter()
                     .copied()
-                    .filter(|w| windows.get(w).is_some_and(|w| w.maximized))
+                    .filter(|w| windows.get(w).is_some_and(|w| w.maximized || columns && w.fullscreen))
                     .collect();
                 ws.layout.set_maximized(&maximized);
                 {
@@ -3189,9 +3328,9 @@ impl Model {
     }
 
     /// The scroll a strip gives back is kept only for windows that are
-    /// still maximized: one that stopped being maximized some other way
-    /// than `set_maximized` (grabbed, snapped, sent to the scratchpad)
-    /// gives nothing back later.
+    /// still maximized or fullscreen: one that stopped being so some other
+    /// way than `set_maximized` or `set_fullscreen` (grabbed, snapped, sent
+    /// to the scratchpad) gives nothing back later.
     fn forget_scrolls_before_max(&mut self) {
         let windows = &self.windows;
         for ws in self
@@ -3201,7 +3340,7 @@ impl Model {
             .chain(self.homeless.iter_mut())
         {
             ws.scroll_before_max
-                .retain(|w, _| windows.get(w).is_some_and(|w| w.maximized));
+                .retain(|w, _| windows.get(w).is_some_and(|w| w.maximized || w.fullscreen));
         }
     }
 

@@ -8,6 +8,7 @@ mod dock;
 mod fake;
 mod features;
 mod frames;
+mod fullscreen;
 mod gestures;
 mod menu;
 mod popups;

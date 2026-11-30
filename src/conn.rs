@@ -565,11 +565,12 @@ impl Wm {
     /// get_group`): placed at the strip's scroll, so scrolling moves the
     /// group and not each window, and confined to its output's usable area
     /// (`set_output`), so a column past the edge is cut there and drawn on
-    /// no other output, also while it moves. The overview's output is
-    /// confined to the whole output (its windows are laid out over it, the
-    /// bar hidden). A workspace without an output is confined to nothing.
+    /// no other output, also while it moves. An output whose bar is hidden
+    /// (`Targets::cover`: the overview is open there, its windows laid out
+    /// over it, or a fullscreen window of the strip covers it) confines its
+    /// strips to the whole output. A workspace without an output is
+    /// confined to nothing.
     fn sync_strips(&mut self, targets: &Targets, qh: &QueueHandle<Wm>) {
-        let overview = self.chrome_overview_output();
         for (&ws, strip) in &targets.strips {
             let group = self.wire.groups.entry(ws).or_insert_with(|| {
                 let node = self.manager.get_group(qh, ());
@@ -585,7 +586,7 @@ impl Wm {
                 group.node.set_position(strip.offset.x, strip.offset.y);
                 group.offset = Some(strip.offset);
             }
-            let area = if overview == Some(strip.output) {
+            let area = if targets.cover.contains(&strip.output) {
                 ConfineArea::Output
             } else {
                 ConfineArea::UsableArea

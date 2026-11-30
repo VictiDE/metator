@@ -3,6 +3,7 @@
 //! and the most-recently-used order it reads (`windows[].focused_at`).
 
 use metator::geom::{IRect, Size};
+use metator::layout::Kind;
 use metator::model::{Command, Effect, Input, Mode, Model, OutputId, Request};
 use metator::state_out;
 
@@ -180,12 +181,18 @@ fn focus_window_on_a_fullscreen_window_shows_it_fullscreen() {
 
 #[test]
 fn focus_window_under_a_fullscreen_window_takes_that_one_out_of_fullscreen() {
-    // Another window of the workspace is fullscreen: it leaves fullscreen,
-    // so the window asked for is seen, and that one is focused.
-    for mode in [Mode::Tiling, Mode::Stacking] {
+    // Another window of the workspace is fullscreen and free (stacking
+    // mode, or floating): it has no tile to stand in and would cover the
+    // window asked for, so it leaves fullscreen; that one is focused and
+    // seen.
+    for floating in [false, true] {
+        let mode = if floating { Mode::Tiling } else { Mode::Stacking };
         let mut model = model(mode);
         add(&mut model, 1);
         add(&mut model, 2);
+        if floating {
+            command(&mut model, Command::ToggleFloating);
+        }
         command(&mut model, Command::ToggleFullscreen);
         assert_eq!(model.targets().cover, [OutputId(1)], "{mode:?}: w2 fullscreen");
         command(&mut model, Command::FocusWindow(w(1)));
@@ -202,6 +209,37 @@ fn focus_window_under_a_fullscreen_window_takes_that_one_out_of_fullscreen() {
         command(&mut model, Command::ToggleFullscreen);
         command(&mut model, Command::FocusWindow(w(2)));
         assert!(model.targets().windows[&w(2)].fullscreen, "{mode:?}");
+    }
+}
+
+/// A tiled fullscreen window is a column of the strip (or a tile of a list
+/// layout): the dock's window elsewhere is shown and focused, the bar comes
+/// back, and the fullscreen one stays fullscreen in its place (niri's
+/// model), covering the output again when it is focused again.
+#[test]
+fn focus_window_elsewhere_leaves_a_tiled_fullscreen_window_fullscreen_in_its_place() {
+    for layout in [Kind::Columns, Kind::MasterStack] {
+        let mut model = model(Mode::Tiling);
+        command(&mut model, Command::SetLayout(layout));
+        add(&mut model, 1);
+        add(&mut model, 2);
+        command(&mut model, Command::ToggleFullscreen);
+        assert_eq!(model.targets().cover, [OutputId(1)]);
+        command(&mut model, Command::FocusWindow(w(1)));
+        let targets = model.targets();
+        assert_eq!(model.focus(), Some(w(1)), "{layout:?}");
+        assert!(targets.windows[&w(2)].fullscreen, "{layout:?}: w2 stays fullscreen");
+        assert!(targets.cover.is_empty(), "{layout:?}: the bar back");
+        assert!(
+            super::SCREEN.contains_rect(rect(&targets, 1)),
+            "{layout:?}: w1 on screen"
+        );
+        let slot = model.window(w(2)).and_then(|x| x.slot).expect("w2's slot");
+        assert_eq!(rect(&targets, 2).origin(), slot.origin(), "{layout:?}: w2 in its place");
+        command(&mut model, Command::FocusWindow(w(2)));
+        let targets = model.targets();
+        assert_eq!(rect(&targets, 2), super::SCREEN, "{layout:?}");
+        assert_eq!(targets.cover, [OutputId(1)], "{layout:?}");
     }
 }
 
