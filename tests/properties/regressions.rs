@@ -945,3 +945,113 @@ fn nothing_is_kept_for_a_window_that_is_not_maximized_any_more() {
             .all(|w| w.before_max.is_empty())
     );
 }
+
+/// "web" and "mail" named, then only "mail": "web", shown and empty,
+/// becomes an ordinary workspace; a rule puts a window on workspace 3. The
+/// window's tag says the shown workspace (empty) was the first, and a
+/// restarted metator showed "mail", the named workspace without windows the
+/// settings made first: not the one that was shown. The state file says
+/// the shown one was unnamed (`shown_named` is none), so a named one at
+/// that place is passed over. the properties work's third open I-R3 case ("an empty
+/// named vs unnamed workspace shown after named-workspace reloads"),
+/// shrunk at 100 000 cases of `config::reloads_keep_every_invariant`.
+#[test]
+fn a_restart_shows_the_unnamed_workspace_that_was_shown_not_a_named_one_at_its_place() {
+    use super::arb::{Cfg, Step};
+    let rule = metator::rules::Rule {
+        app_id: Some(metator::rules::Pattern::parse("*").unwrap()),
+        workspace: Some(3),
+        ..Default::default()
+    };
+    let model = holds(&[
+        named(&[("web", None), ("mail", None)]),
+        add_output(0, 640, 480),
+        Step::Config(Cfg::Rules(vec![rule])),
+        named(&[("mail", None)]),
+        plain_open(),
+        Step::Restart,
+    ]);
+    let shown = model.outputs()[0].active_workspace().expect("shown");
+    assert!(shown.is_empty() && shown.name.is_none(), "{shown:?}");
+}
+
+/// One window on the first output's first workspace, the view moved to the
+/// empty one below, nothing focused; a second output (of no size) holds
+/// "web". After a restart the first workspace was shown again (it came
+/// first, and the early return took a workspace with windows for one a
+/// tag said was shown), with its window unfocused (I-F1) and back and
+/// forth lost. A workspace counts as shown already only when a window's
+/// tag says so (`restored_shown`). Shrunk at 100 000 cases.
+#[test]
+fn a_restart_shows_the_empty_workspace_the_tags_say_was_shown() {
+    use super::arb::Step;
+    let model = holds(&[
+        named(&[("web", Some("HDMI-A-1"))]),
+        add_output(0, 640, 480),
+        add_output(1, 0, 0),
+        named(&[("web", None)]),
+        plain_open(),
+        Step::Command(Command::SwitchWorkspace(Vertical::Down)),
+        Step::Restart,
+    ]);
+    let o = &model.outputs()[0];
+    assert!(o.active_workspace().is_some_and(|w| w.is_empty()));
+    assert_eq!(model.focus(), None);
+}
+
+/// Pending (I-R3, open since the properties work found it at 5000 cases; shrunk again at
+/// 100 000 cases of `config::reloads_keep_every_invariant`, about one
+/// failure in 400 000 cases): a rule `floating = false, focus = false` for
+/// every window, windows opened and closed, the layout cycled, a window
+/// clicked and a modal dialog of it opened: after a restart the strip's
+/// active column is the second (scroll 376) where it was the first (scroll
+/// 0). The cause is not pinned down: the layout's active window as the
+/// tags give it back while the focus is on the floating dialog
+/// (`Model::settle_active`).
+#[test]
+#[ignore = "pending: I-R3 with a no-focus rule and a modal dialog (docs/invariants.md)"]
+fn pending_a_restart_keeps_the_active_column_under_a_modal_dialog_with_a_no_focus_rule() {
+    use super::arb::{Cfg, OpenSpec, Step};
+    let rule = metator::rules::Rule {
+        app_id: Some(metator::rules::Pattern::parse("*").unwrap()),
+        floating: Some(false),
+        focus: Some(false),
+        ..Default::default()
+    };
+    let params = LayoutParams {
+        default_width: 0.7938736189801106,
+        gap: 0.0,
+        outer_gap: 0.0,
+        presets: layout::Presets::new(&[0.1]),
+        ..LayoutParams::default()
+    };
+    let mut steps = vec![
+        Step::Config(Cfg::Params(params)),
+        Step::Config(Cfg::Layouts(Kind::Columns, vec![Kind::Columns])),
+        add_output(0, 640, 480),
+        plain_open(),
+        Step::Config(Cfg::Rules(vec![rule])),
+    ];
+    for _ in 0..4 {
+        steps.push(Step::Close(0));
+        steps.push(plain_open());
+    }
+    steps.pop();
+    steps.extend([
+        Step::Command(Command::CycleLayout(false)),
+        plain_open(),
+        Step::Click(0),
+        Step::Open(OpenSpec {
+            parent: Some(0),
+            modal: true,
+            app: None,
+            title: None,
+            min: Size::default(),
+            max: Size::default(),
+            commit: None,
+            bare: false,
+        }),
+        Step::Restart,
+    ]);
+    holds(&steps);
+}

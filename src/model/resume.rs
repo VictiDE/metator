@@ -309,7 +309,14 @@ impl Model {
         // there, the workspaces after it keeping their numbers.
         let shows: Vec<(String, usize)> = std::mem::take(&mut self.restored_show).into_iter().collect();
         for (key, at) in &shows {
-            self.show_empty_restored(key, *at);
+            // The state file says the shown one was an unnamed workspace
+            // (not a named one without windows): a named one at that
+            // place is not it.
+            let unnamed = state
+                .outputs
+                .iter()
+                .any(|o| &o.key == key && o.shown_empty.is_some() && o.shown_named.is_none());
+            self.show_empty_restored(key, *at, unnamed);
         }
         for out in &state.outputs {
             let Some(o) = self.outputs.iter().position(|x| x.key == out.key) else {
@@ -479,9 +486,10 @@ impl Model {
 
     /// Shows the workspace at `at` of the output with key `key`, which the
     /// tags say was shown and empty: the empty one there (named, or the one
-    /// at the end), else an empty one made there, before the first
+    /// at the end; not a named one when the state file says the shown one
+    /// was `unnamed`), else an empty one made there, before the first
     /// workspace made again for a greater index.
-    fn show_empty_restored(&mut self, key: &str, at: usize) {
+    fn show_empty_restored(&mut self, key: &str, at: usize, unnamed: bool) {
         let Some(o) = self.outputs.iter().position(|x| x.key == key) else {
             return;
         };
@@ -491,11 +499,20 @@ impl Model {
         }
         let restored = &self.restored;
         let output = &self.outputs[o];
-        // Shown already as it should be (a shown window's tag said it).
-        if output.active_workspace().is_some_and(|w| !w.is_empty()) {
+        // Shown already as it should be: a shown window's tag said it (a
+        // workspace with windows that is shown only because it came first,
+        // its windows' tags saying they were not shown, is not).
+        if output
+            .active_workspace()
+            .is_some_and(|w| !w.is_empty() && self.restored_shown.contains(&w.id))
+        {
             return;
         }
-        let w = if output.workspaces.get(at).is_some_and(|w| w.is_empty()) {
+        let w = if output
+            .workspaces
+            .get(at)
+            .is_some_and(|w| w.is_empty() && !(unnamed && w.name.is_some()))
+        {
             at
         } else {
             let last = output.workspaces.len().saturating_sub(1);
