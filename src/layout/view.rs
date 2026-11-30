@@ -52,9 +52,15 @@ impl View {
     }
 
     /// The offset that puts a column in the middle of the view (a column
-    /// wider than the view: its left edge at the view's).
+    /// as wide as the view or wider: its left edge at the view's). As wide
+    /// as the view, the middle is the left edge, taken as it is: worked
+    /// out, `start + width / 2 - width / 2` can come out a rounding error
+    /// off `start`, and then the next arrangement (`minimal`, which puts
+    /// such a column at `start`) moved the strip by that error, a tile
+    /// across a pixel's edge (I-D1; found by the property test on a
+    /// 33 × 17 output, regressions.rs).
     pub fn centred(&self, (start, width): Span) -> f64 {
-        if width > self.width {
+        if width >= self.width {
             start
         } else {
             start + width / 2.0 - self.width / 2.0
