@@ -6,9 +6,9 @@
 //!   its globals through metator's own registry (`Host::with_globals`)
 //!   instead of making a second one, which limen would keep for as long as
 //!   the connection lives (the protocol cannot destroy a registry).
-//! - Nothing grows with use: the objects stay as many over 200 frames
-//!   opened and closed, and over 50 rounds of the switcher, the overview
-//!   and the window menu.
+//! - Nothing grows with use: no more objects after 200 frames opened and
+//!   closed, or after 50 rounds of the switcher, the overview and the
+//!   window menu, than after the first few.
 
 use std::time::{Duration, Instant};
 
@@ -82,14 +82,15 @@ impl Session {
         }
     }
 
-    /// Waits until metator's objects are `expected` again (scenes let go of
-    /// their surfaces on their own threads, a little after they stop):
-    /// what they are then.
+    /// Waits until metator has no more objects than `expected` again
+    /// (scenes let go of their surfaces on their own threads, a little
+    /// after they stop, so a count taken in passing may hold one that is
+    /// going): what they are then.
     fn objects_back_to(&mut self, expected: u64) -> (u64, Vec<(String, u64)>) {
         let deadline = Instant::now() + Duration::from_secs(20);
         loop {
             let now = counts(&wm_entry(&self.settle()));
-            if now.0 == expected || Instant::now() > deadline {
+            if now.0 <= expected || Instant::now() > deadline {
                 return now;
             }
             std::thread::sleep(Duration::from_millis(200));
@@ -151,7 +152,7 @@ fn frames_opened_and_closed_leave_nothing_behind() {
     }
     let (after, now) = s.objects_back_to(baseline);
     eprintln!("after 200 frames: {after} objects, {now:?}");
-    if after != baseline {
+    if after > baseline {
         s.fail(&format!(
             "200 frames opened and closed left {after} objects (were {baseline}): {now:?}, were {by_interface:?}"
         ));
@@ -205,7 +206,7 @@ fn the_switcher_the_overview_and_the_menu_leave_nothing_behind() {
     }
     let (after, now) = s.objects_back_to(baseline);
     eprintln!("after 50 rounds: {after} objects, {now:?}");
-    if after != baseline {
+    if after > baseline {
         s.fail(&format!(
             "50 rounds of the switcher, the overview and the menu left {after} objects (were {baseline}): \
              {now:?}, were {by_interface:?}"
