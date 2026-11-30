@@ -128,6 +128,9 @@ fn scene_root(args: &Args) -> Option<PathBuf> {
 }
 
 fn main() -> ExitCode {
+    // Before any thread: malloc's arenas kept few, so what a dropped frame
+    // freed is used again by the next.
+    metator::chrome::scaena::bound_malloc();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.first().map(String::as_str) == Some("msg") {
         return metator::ipc::client::run(&args[1..]);

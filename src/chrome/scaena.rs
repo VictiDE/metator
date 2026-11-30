@@ -187,6 +187,67 @@ fn kinds_to_break() -> (Vec<Kind>, Vec<Kind>) {
     (broken, hung)
 }
 
+/// How many malloc arenas metator keeps ([`bound_malloc`]), as `scaena host` does.
+const ARENAS: i32 = 2;
+
+/// How long after an instance is dropped malloc's free pages are given back:
+/// its threads have let go of what they held by then.
+const TRIM_AFTER: Duration = Duration::from_secs(2);
+
+/// glibc's malloc kept to [`ARENAS`] arenas, blocks of 1 MiB or more mapped
+/// on their own and the top of a heap given back past 2 MiB, unless the
+/// environment says otherwise (`MALLOC_ARENA_MAX`, `MALLOC_MMAP_THRESHOLD_`,
+/// `MALLOC_TRIM_THRESHOLD_`, `GLIBC_TUNABLES`). First thing in `main`,
+/// before any thread starts.
+///
+/// Each frame, menu, switcher and overview is an instance with a render and
+/// a logic thread of its own, started with its window and dropped with it.
+/// glibc gives a thread that allocates an arena of its own while there are
+/// fewer than eight per core, and what a thread frees stays in its arena: over
+/// windows opened and closed for hours, what each frame freed stayed spread
+/// over dozens of arenas (scaena's `victi/memory.md`, "A host that starts
+/// and stops scenes", "Embedders").
+pub fn bound_malloc() {
+    embed::bound_malloc(ARENAS);
+}
+
+/// When the last instance dropped was, while a trim is armed ([`trim_soon`]).
+static TRIM: Mutex<Option<Instant>> = Mutex::new(None);
+
+/// An instance was dropped: malloc's free pages are given back
+/// [`TRIM_AFTER`] later, on a thread that lives only until then. Drops that
+/// come faster do not put it off: one every [`TRIM_AFTER`] at most, and one
+/// after the last. Nothing runs while nothing is dropped.
+fn trim_soon() {
+    let now = Instant::now();
+    let mut last = TRIM.lock().unwrap_or_else(|p| p.into_inner());
+    let armed = last.replace(now).is_some();
+    drop(last);
+    if armed {
+        return;
+    }
+    let trim = move || {
+        let mut from = now;
+        loop {
+            std::thread::sleep((from + TRIM_AFTER).saturating_duration_since(Instant::now()));
+            embed::trim_memory();
+            let mut last = TRIM.lock().unwrap_or_else(|p| p.into_inner());
+            match *last {
+                // Dropped since: once more, after the last.
+                Some(l) if l > from => from = l,
+                _ => {
+                    *last = None;
+                    return;
+                }
+            }
+        }
+    };
+    if let Err(e) = std::thread::Builder::new().name("metator-trim".into()).spawn(trim) {
+        tracing::debug!("scaena: no thread to give memory back ({e})");
+        *TRIM.lock().unwrap_or_else(|p| p.into_inner()) = None;
+    }
+}
+
 /// Says a call into scaena that took long (on a scene's own thread: what
 /// metator's thread no longer waits for).
 fn slow(since: Instant, kind: &str, what: &str) {
@@ -362,6 +423,7 @@ fn let_go(r: Running, kind: &str) -> Vec<SheetId> {
     let t0 = Instant::now();
     drop(r.instance);
     slow(t0, kind, "stopping");
+    trim_soon();
     held
 }
 
