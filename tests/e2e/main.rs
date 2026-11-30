@@ -31,6 +31,7 @@ mod fullscreen;
 mod gestures;
 mod maximize;
 mod menu;
+mod mode_burst;
 mod objects;
 mod outputs;
 mod polish;
