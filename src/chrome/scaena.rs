@@ -115,11 +115,14 @@ struct Shared {
     /// Scenes let go of whose render still held some of their surfaces:
     /// the sheets it still holds, and what to run once it has let go of
     /// every one (`Event::Detached`).
-    awaiting: Vec<(Vec<SheetId>, Box<dyn FnOnce() + Send>)>,
+    awaiting: Vec<(Vec<SheetId>, Then)>,
     /// `Event::Detached` heard before its scene's thread was done (the
     /// render let go just after the detach gave up): the last few.
     detached: Vec<SheetId>,
 }
+
+/// What `Stage::stop` was given to run once the scene let go of its surfaces.
+type Then = Box<dyn FnOnce() + Send>;
 
 /// How many early `Event::Detached` are kept for the threads still letting go.
 const DETACHED_KEPT: usize = 256;
