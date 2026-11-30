@@ -11,6 +11,7 @@ mod gestures;
 mod menu;
 mod popups;
 mod script;
+mod sizing;
 mod takeover;
 mod wm2;
 

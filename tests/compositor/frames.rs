@@ -298,7 +298,7 @@ impl Stage for TestStage {
 impl Harness {
     /// metator with a compositor global and the test stage, on the usual
     /// desktop (one output, one seat).
-    fn with_stage() -> (Harness, Shared) {
+    pub(crate) fn with_stage() -> (Harness, Shared) {
         Harness::with_stage_and(|_| {})
     }
 
