@@ -94,7 +94,7 @@ fn gestures_under_limen() {
     let snapped = |st: &Value| {
         ["g1", "g2", "g3"]
             .iter()
-            .all(|n| window(st, n).is_some_and(|w| (w["rect"][0].as_i64().unwrap() - 8).rem_euclid(318) == 0))
+            .all(|n| window(st, n).is_some() && (rect(st, n)[0] - 8).rem_euclid(318) == 0)
     };
     let st = s.wait_for("the flick to rest on a snap point", |st| snapped(st));
     assert!(snapped(&st), "{st}");

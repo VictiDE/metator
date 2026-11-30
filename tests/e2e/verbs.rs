@@ -62,6 +62,9 @@ fn the_view_goes_back_after_a_quick_window() {
     let mut ipc = s.ipc();
     // The view on q1 and q2, q2 focused.
     ipc.request("action focus-column-first");
+    s.wait_for("q1 focused at the left", |st| {
+        focused(st, "q1") && rect(st, "q1")[0] == 8
+    });
     ipc.request("action focus-right");
     let before = s.wait_for("q2 focused at the right", |st| {
         focused(st, "q2") && rect(st, "q1")[0] == 8
