@@ -135,8 +135,9 @@ pub struct World {
     closed_earlier: std::collections::BTreeSet<WindowId>,
     closed_now: Vec<WindowId>,
     /// External changes given to the model so far: every input but what
-    /// windows commit and say about themselves, and every setting
-    /// (`Model::settling` counts proposals since the last one).
+    /// windows commit and say about themselves (new size hints aside), and
+    /// every setting (`Model::settling` counts proposals since the last
+    /// one).
     pub external: usize,
     /// Every update's targets are kept here while `record` is on (the
     /// clients of `settle.rs` get each update's proposals).
@@ -179,6 +180,12 @@ impl World {
                 | Input::Urgent { .. }
                 | Input::Bell { .. }
         ) {
+            self.external += 1;
+        }
+        // New size hints are a window's request (I-G10).
+        if let Input::WindowInfo { id, info } = &input
+            && self.model.window(*id).is_some_and(|w| w.info.hints() != info.hints())
+        {
             self.external += 1;
         }
         if let Input::WindowClosed { id } = input {

@@ -6,8 +6,9 @@
 //! (`layout.rs`); configuration reloads as victi-config gives them
 //! (`config.rs`); the shell's socket under random and hostile input
 //! (`ipc.rs`); proposals that settle against clients that answer late,
-//! rounded or out of order (`settle.rs`); and the minimal cases of what
-//! they found (`regressions.rs`).
+//! rounded or out of order (`settle.rs`); tiled windows within their size
+//! hints (`hints.rs`); and the minimal cases of what they found
+//! (`regressions.rs`).
 //!
 //! The default case counts keep the target well under 30 s. For a deep run:
 //! `METATOR_PROPTEST_CASES=5000 cargo test --release --test properties`.
@@ -15,6 +16,7 @@
 mod arb;
 mod config;
 mod harness;
+mod hints;
 mod invariants;
 mod ipc;
 mod layout;
