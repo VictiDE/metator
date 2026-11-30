@@ -248,6 +248,13 @@ impl Harness {
         self.seat().pointer_position(x, y);
     }
 
+    /// Pointer tracking: the window under the pointer changed.
+    fn pointer_window(&mut self, name: Option<&str>) {
+        self.between_updates();
+        let window = name.map(|n| self.window(n));
+        self.seat().pointer_window(window.as_ref());
+    }
+
     /// Presses the pointer binding of a button with modifiers.
     fn press_button(&mut self, button: u32, modifiers: u32) {
         self.between_updates();

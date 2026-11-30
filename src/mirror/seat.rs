@@ -18,8 +18,11 @@ pub struct MirrorSeat {
     /// The focus last sent: `None` before anything was sent.
     pub sent_focus: Option<Option<WindowId>>,
     /// The window under the pointer, as `pointer_window` last said (only
-    /// while pointer tracking is on, which metator does not switch on yet).
+    /// while pointer tracking is on: with `[focus] follows_mouse`).
     pub pointer_window: Option<WindowId>,
+    /// Pointer tracking as last asked for (`set_pointer_tracking`): `None`
+    /// before anything was asked, which is limen's default, none.
+    pub tracking: Option<bool>,
     /// The keymap's layouts (`keyboard_layouts`, `keyboard_layout_name`)
     /// and the active one (`keyboard_layout`), for the shell.
     pub layouts: Vec<String>,
@@ -38,6 +41,7 @@ impl Mirror {
                 bindings_registered: false,
                 sent_focus: None,
                 pointer_window: None,
+                tracking: None,
                 layouts: Vec::new(),
                 layout: None,
             },

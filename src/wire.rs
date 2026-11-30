@@ -596,6 +596,23 @@ impl Wm {
                 seat.proxy.set_keyboard_layout(index);
             }
         }
+        // Focus follows the mouse: limen starts an update when the window
+        // under the pointer changes, and reports where the pointer is with
+        // it (a move alone starts none). Off, nothing is reported.
+        let follows = self.model.focus_policy().follows_mouse;
+        for seat in self.mirror.seats.values_mut() {
+            if seat.tracking.unwrap_or(false) != follows {
+                seat.proxy.set_pointer_tracking(if follows {
+                    limen_seat_v1::PointerTracking::Windows
+                } else {
+                    limen_seat_v1::PointerTracking::None
+                });
+                seat.tracking = Some(follows);
+                if !follows {
+                    seat.pointer_window = None;
+                }
+            }
+        }
         for (&id, seat) in &self.mirror.seats {
             if !self.wire.pointer.has_seat(id) {
                 self.wire.pointer.register_seat(id, &seat.proxy, qh);

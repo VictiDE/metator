@@ -109,6 +109,8 @@ pub enum Req {
     Confine(String, Option<u32>, bool),
     /// `set_keyboard_layout`.
     KeyboardLayout(u32),
+    /// `set_pointer_tracking` (0 none, 1 windows).
+    PointerTracking(u32),
     Other(String),
 }
 
@@ -805,6 +807,13 @@ impl Dispatch<limen_seat_v1::LimenSeatV1, ()> for Fake {
                     }
                     Request::ClearFocus => state.record(Req::ClearFocus),
                     Request::SetKeyboardLayout { index } => state.record(Req::KeyboardLayout(index)),
+                    Request::SetPointerTracking { mode } => {
+                        let mode = match mode {
+                            wayland_server::WEnum::Value(m) => m as u32,
+                            wayland_server::WEnum::Unknown(m) => m,
+                        };
+                        state.record(Req::PointerTracking(mode));
+                    }
                     Request::FocusShellSurface { shell_surface } => {
                         let number = shell_surface.data::<ShellData>().map_or(0, |d| d.number);
                         state.record(Req::FocusShell(number));

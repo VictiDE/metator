@@ -507,6 +507,67 @@ fn focus_follows_the_mouse_when_asked() {
     assert_eq!(h.finish(), Exit::Finished);
 }
 
+/// Focus follows the mouse through limen's pointer tracking: switched on
+/// with `[focus] follows_mouse` (off by default, and then never asked
+/// for), so a change of the window under the pointer starts an update by
+/// itself; the window under the pointer then takes focus, without being
+/// raised or moved. A window that comes under a pointer that did not move
+/// (the strip scrolled, a window closed) takes nothing. Switched off again
+/// by a reload.
+#[test]
+fn focus_follows_the_mouse_through_pointer_tracking() {
+    let tracking = |log: &[Req]| -> Vec<u32> {
+        log.iter()
+            .filter_map(|r| match r {
+                Req::PointerTracking(m) => Some(*m),
+                _ => None,
+            })
+            .collect()
+    };
+    // Off by default: never asked for.
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), None);
+    desktop(&mut h);
+    h.add_window("w1");
+    let log = h.update();
+    assert_eq!(tracking(&log), Vec::<u32>::new(), "{log:#?}");
+    assert_eq!(h.finish(), Exit::Finished);
+
+    let (tx, rx) = mpsc::channel();
+    let on: MetatorConfig =
+        victi_config::load_str(Path::new("metator.toml"), "[focus]\nfollows_mouse = true\n").unwrap();
+    let mut h = Harness::new();
+    h.connect(on, Some(rx));
+    desktop(&mut h);
+    h.add_window("w1");
+    h.add_window("w2");
+    let log = h.update();
+    assert_eq!(tracking(&log), vec![1], "tracking windows: {log:#?}");
+    let log = h.update();
+    assert_eq!(tracking(&log), Vec::<u32>::new(), "asked once");
+    // w2 has focus (the newest); the pointer moves onto w1 (the left
+    // column): limen reports the window and where the pointer is.
+    h.pointer_window(Some("w1"));
+    h.pointer_at(400.0, 400.0);
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("w1"))), "{log:#?}");
+    assert_eq!(position(&log, "w1"), None, "nothing moves");
+    // Something else comes under the pointer while it rests: no focus.
+    h.pointer_window(Some("w2"));
+    let log = h.update();
+    assert!(!log.iter().any(|r| matches!(r, Req::Focus(_))), "{log:#?}");
+    // Off again: tracking is switched off and the pointer is followed no
+    // more.
+    tx.send(ConfigEvent::Updated(MetatorConfig::default())).unwrap();
+    h.pump_until("update_dirty", |f| f.dirty_requests > 0);
+    let log = h.update();
+    assert_eq!(tracking(&log), vec![0], "{log:#?}");
+    h.pointer_at(1400.0, 400.0);
+    let log = h.update();
+    assert!(!log.iter().any(|r| matches!(r, Req::Focus(_))), "{log:#?}");
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
 #[test]
 fn outputs_are_known_by_connector_and_get_their_windows_back() {
     let mut h = Harness::new();
