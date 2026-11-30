@@ -326,6 +326,12 @@ fn focus(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<String
         }
         None => {}
     }
+    // I-F5: what the connection checks at run time (and repairs): no focus
+    // while the focused output shows a window that can take it, rules or
+    // not (a window a rule kept from focus is not one).
+    if has_outputs && let Some(w) = model.focus_lost() {
+        out.push(format!("I-F5: nothing has focus, {w:?} could have it"));
+    }
     let lists = model
         .outputs()
         .iter()

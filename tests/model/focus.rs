@@ -141,3 +141,57 @@ fn free_windows_take_focus_by_direction() {
     // Focusing a free window raises it.
     assert_eq!(model.targets().stack, [w(3), w(1), w(2)]);
 }
+
+/// Found in a soak run: nothing focused while the focused output shows
+/// windows is found (`focus_lost`) and repaired with the window the shown
+/// workspace remembers. One way to get there: a state file older than the
+/// windows' tags saying nothing had focus on an output that shows windows.
+#[test]
+fn lost_focus_is_found_and_given_back() {
+    let mut model = model(Mode::Tiling);
+    add(&mut model, 1);
+    add(&mut model, 2);
+    command(&mut model, Command::Focus(Direction::Left));
+    assert_eq!(model.focus(), Some(w(1)));
+    assert_eq!(model.focus_lost(), None);
+    model.apply(Input::Resume(Box::new(metator::model::Resume {
+        focused_output: Some("DP-1".into()),
+        ..Default::default()
+    })));
+    assert_eq!(model.focus(), None);
+    assert_eq!(model.focus_lost(), Some(w(1)), "what the workspace remembers");
+    assert_eq!(model.repair_focus(), Some(w(1)));
+    assert_eq!(model.focus(), Some(w(1)));
+    assert_eq!(model.targets().focus, Some(w(1)));
+    assert_eq!(model.focus_lost(), None);
+}
+
+/// A window a rule kept from taking focus when it opened is not one that
+/// lost it; once it has had focus it is like any other.
+#[test]
+fn a_window_kept_from_focus_by_a_rule_has_not_lost_it() {
+    use metator::model::WindowInfo;
+    use metator::rules::{Pattern, Rule};
+    let mut model = model(Mode::Tiling);
+    model.apply(Input::Rules(vec![Rule {
+        app_id: Some(Pattern::parse("quiet").unwrap()),
+        focus: Some(false),
+        ..Rule::default()
+    }]));
+    model.apply(Input::WindowOpened {
+        id: w(1),
+        info: WindowInfo {
+            app_id: Some("quiet".into()),
+            ..WindowInfo::default()
+        },
+    });
+    assert_eq!(model.focus(), None);
+    assert_eq!(model.focus_lost(), None);
+    assert_eq!(model.repair_focus(), None);
+    model.apply(Input::WindowClicked { id: w(1) });
+    assert_eq!(model.focus(), Some(w(1)));
+    command(&mut model, Command::FocusWorkspace(2));
+    command(&mut model, Command::FocusWorkspace(1));
+    assert_eq!(model.focus(), Some(w(1)));
+    assert_eq!(model.focus_lost(), None);
+}

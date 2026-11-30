@@ -528,6 +528,9 @@ pub struct Model {
     /// What each window was proposed last and how many proposals it got
     /// since the last external change (`crate::settle`, [`Model::settling`]).
     settle: BTreeMap<WindowId, Settling>,
+    /// Windows a rule kept from taking focus when they opened, until they
+    /// have it ([`Model::focus_lost`] leaves them alone).
+    kept_from_focus: BTreeSet<WindowId>,
 }
 
 /// One window's proposals since the last external change.
@@ -579,6 +582,7 @@ impl Model {
             scripts: None,
             external: true,
             settle: BTreeMap::new(),
+            kept_from_focus: BTreeSet::new(),
         }
     }
 
@@ -1490,6 +1494,7 @@ impl Model {
     }
 
     fn remove_window(&mut self, id: WindowId) {
+        self.kept_from_focus.remove(&id);
         self.restored_tiles.remove(&id);
         self.restored_seen.remove(&id);
         self.restored_full.remove(&id);
@@ -2602,6 +2607,7 @@ impl Model {
         window.urgent = false;
         let (ws_id, floating) = (window.workspace, window.floating);
         self.focus = Some(id);
+        self.kept_from_focus.remove(&id);
         if let Some(Place::Output(o, _)) = self.locate(ws_id) {
             self.focused_output = Some(self.outputs[o].id);
         }
@@ -2641,6 +2647,45 @@ impl Model {
         if let Some(choice) = choice {
             self.set_focus(choice);
         }
+    }
+
+    /// The window that should have focus and has not (found in a soak run):
+    /// nothing has focus while the focused output's shown workspace shows
+    /// a window that can take it (not minimized, not hidden by its layout,
+    /// not one a rule kept from taking focus when it opened). The one to
+    /// focus is what that workspace remembers, as when it is shown again.
+    /// `None` when all is well. Invariant I-F5; the connection checks it
+    /// after every update and repairs it ([`Model::repair_focus`]).
+    pub fn focus_lost(&self) -> Option<WindowId> {
+        if self.focus.is_some() {
+            return None;
+        }
+        let output = self
+            .focused_output
+            .and_then(|id| self.outputs.iter().find(|o| o.id == id))?;
+        let ws = output.active_workspace()?;
+        let can = |w: &WindowId| self.is_shown(*w) && !self.kept_from_focus.contains(w);
+        let remembered = ws
+            .focus
+            .filter(|w| ws.windows.contains(w))
+            .or_else(|| ws.last_focused())
+            .or_else(|| ws.layout.active())
+            .filter(can);
+        let top = || {
+            self.stack
+                .iter()
+                .rev()
+                .copied()
+                .find(|w| ws.windows.contains(w) && can(w))
+        };
+        remembered.or_else(top)
+    }
+
+    /// Focuses the window [`Model::focus_lost`] names, if any; returns it.
+    pub fn repair_focus(&mut self) -> Option<WindowId> {
+        let id = self.focus_lost()?;
+        self.focus_window(id, false);
+        Some(id)
     }
 
     fn raise(&mut self, id: WindowId) {
