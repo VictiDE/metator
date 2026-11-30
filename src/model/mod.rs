@@ -1932,6 +1932,47 @@ impl Model {
         }
     }
 
+    /// The workspace named `name` on an output other than `o` (or without
+    /// one) that nothing was brought back to yet: empty, or holding only
+    /// `id` (a window lands on the shown workspace as it opens, before it
+    /// is put back). As a restarted metator starts, the settings make it
+    /// where they say (`ensure_named`), which need not be where the
+    /// previous one had it.
+    fn named_elsewhere(&self, name: &str, o: usize, id: WindowId) -> Option<WorkspaceId> {
+        self.outputs
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| *i != o)
+            .flat_map(|(_, x)| x.workspaces.iter())
+            .chain(self.homeless.iter())
+            .find(|w| w.name.as_deref() == Some(name))
+            .filter(|w| w.windows.iter().all(|&x| x == id))
+            .filter(|w| !self.restored.values().any(|r| *r == w.id))
+            .map(|w| w.id)
+    }
+
+    /// Takes a workspace out of its output (or the homeless ones), the
+    /// output keeping what it shows; the window it may hold goes along.
+    fn detach_workspace(&mut self, id: WorkspaceId) -> Option<Workspace> {
+        let ws = match self.locate(id)? {
+            Place::Output(o, w) => {
+                let output = &mut self.outputs[o];
+                let shown = output.workspaces.get(output.active).map(|x| x.id);
+                let ws = output.workspaces.remove(w);
+                output.active = shown
+                    .and_then(|s| output.workspaces.iter().position(|x| x.id == s))
+                    .unwrap_or_else(|| w.min(output.workspaces.len().saturating_sub(1)));
+                if output.previous == Some(id) {
+                    output.previous = None;
+                }
+                ws
+            }
+            Place::Homeless(h) => self.homeless.remove(h),
+        };
+        self.normalize_all();
+        Some(ws)
+    }
+
     /// A named workspace: its output and index (from 0).
     pub fn named_workspace(&self, name: &str) -> Option<(OutputId, usize)> {
         self.outputs.iter().find_map(|o| {
@@ -2445,9 +2486,18 @@ impl Model {
                             .map(|w| w.id)
                     });
                     let active_named = output.workspaces[output.active].name.is_some();
+                    // One the settings made on another output as this
+                    // metator started (theirs, or the first), while the
+                    // previous one had it here: it comes here with its
+                    // windows, as it was (a restart moves no workspace).
+                    let elsewhere = if named.is_none() {
+                        name.and_then(|n| self.named_elsewhere(n, o, id))
+                    } else {
+                        None
+                    };
                     let ws = if let Some(named) = named {
                         named
-                    } else if shows && !taken(active) && !active_named {
+                    } else if elsewhere.is_none() && shows && !taken(active) && !active_named {
                         active
                     } else {
                         // Before the first workspace made again for a
@@ -2455,7 +2505,10 @@ impl Model {
                         // nothing is known of it (it is empty, and the
                         // windows shown there come later), else before the
                         // empty one at the end.
-                        let made = self.new_workspace();
+                        let made = match elsewhere {
+                            Some(ws) => self.detach_workspace(ws).unwrap_or_else(|| self.new_workspace()),
+                            None => self.new_workspace(),
+                        };
                         let ws = made.id;
                         let restored = &self.restored;
                         let output = &mut self.outputs[o];
@@ -2473,6 +2526,25 @@ impl Model {
                         output.active = output.workspaces.iter().position(|w| w.id == active_id).unwrap_or(0);
                         ws
                     };
+                    // The settings name it but made it nowhere (they put it
+                    // on an output that is not there): it keeps its name
+                    // where the previous metator had it.
+                    let unmade = name.filter(|n| {
+                        self.named.iter().any(|e| e.name == *n)
+                            && !self
+                                .outputs
+                                .iter()
+                                .flat_map(|x| x.workspaces.iter())
+                                .chain(self.homeless.iter())
+                                .any(|w| w.name.as_deref() == Some(n))
+                    });
+                    if let Some(n) = unmade
+                        && let Some(w) = self.workspace_mut(ws)
+                        && w.name.is_none()
+                    {
+                        w.name = Some(n.to_owned());
+                        self.normalize_all();
+                    }
                     self.restored.insert((key.clone(), index), ws);
                     ws
                 }
