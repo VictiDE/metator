@@ -205,6 +205,34 @@ fn focus_window_under_a_fullscreen_window_takes_that_one_out_of_fullscreen() {
     }
 }
 
+/// A fullscreen window on all workspaces comes along to the workspace a
+/// `focus-window` shows: it leaves fullscreen at once, as a fullscreen
+/// window of that workspace would, not only when the window is asked for a
+/// second time (found by I-D2 in the property tests: stating it twice was
+/// not stating it once).
+#[test]
+fn focus_window_on_another_workspace_lifts_a_fullscreen_window_on_all_workspaces() {
+    use metator::model::Vertical;
+    let mut model = model(Mode::Tiling);
+    add(&mut model, 1);
+    add(&mut model, 2);
+    command(&mut model, Command::MoveWindowToWorkspace(Vertical::Down));
+    command(&mut model, Command::FocusWindow(w(1)));
+    command(&mut model, Command::ToggleSticky);
+    command(&mut model, Command::ToggleFullscreen);
+    assert!(model.targets().windows[&w(1)].fullscreen);
+    command(&mut model, Command::FocusWindow(w(2)));
+    let once = model.targets();
+    assert_eq!(model.focus(), Some(w(2)));
+    assert!(
+        !once.windows[&w(1)].fullscreen,
+        "w1 left fullscreen with the first focus-window"
+    );
+    assert!(once.cover.is_empty());
+    command(&mut model, Command::FocusWindow(w(2)));
+    assert_eq!(model.targets(), once, "the second is the first again");
+}
+
 #[test]
 fn focus_window_leaves_fullscreen_windows_of_other_places_alone() {
     // A fullscreen window on another workspace of the output, or on another

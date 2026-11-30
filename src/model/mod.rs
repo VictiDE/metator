@@ -2351,7 +2351,9 @@ impl Model {
             .filter(|(other, w)| {
                 **other != id
                     && w.fullscreen
-                    && self.is_visible(**other)
+                    // Shown, or on all workspaces (carried to the shown one
+                    // when the targets are made: `carry_sticky`).
+                    && (self.is_visible(**other) || w.sticky && !w.minimized && !w.scratch)
                     && self.output_of(w.workspace).map(|o| o.id) == Some(output)
                     && !self.descends_from(Some(id), **other)
             })
