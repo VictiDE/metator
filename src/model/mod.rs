@@ -1144,10 +1144,16 @@ impl Model {
 
     /// The place a fullscreen window is shown in while it does not cover
     /// its output ([`Model::fullscreen_on`]): its slot when it is tiled,
-    /// its free geometry when it is free (none of no size).
+    /// its free geometry when it is free (where a new free window would go
+    /// while it has none of any size).
     fn own_place(&self, window: &Window) -> Option<IRect> {
         if self.uses_free(window) {
-            window.free.filter(|f| f.w > 0 && f.h > 0)
+            // One still to commit its first size (a dialog to be centred)
+            // has no free size yet: where a new free window would go.
+            window.free.filter(|f| f.w > 0 && f.h > 0).or_else(|| {
+                self.area_of(window.workspace)
+                    .map(|a| a.centred(place::fallback_size(a)))
+            })
         } else {
             window.slot
         }
@@ -1246,7 +1252,8 @@ impl Model {
     /// The stacking order, bottom to top: in tiling mode tiled windows
     /// below floating ones; dialogs above their parents; windows that cover
     /// their output ([`Model::covers_output`]) above everything, with their
-    /// dialogs.
+    /// dialogs; a fullscreen window that does not cover its output below
+    /// everything.
     pub fn stacking(&self) -> Vec<WindowId> {
         let order: Vec<WindowId> = match self.mode {
             Mode::Tiling => {
@@ -1268,7 +1275,17 @@ impl Model {
         };
         // Windows kept on top above the rest.
         let (top, rest): (Vec<_>, Vec<_>) = order.into_iter().partition(|id| self.windows[id].on_top);
-        let mut order: Vec<WindowId> = rest.into_iter().chain(top).collect();
+        let order: Vec<WindowId> = rest.into_iter().chain(top).collect();
+        // A fullscreen window its workspace's focus left (a new window took
+        // it, say) goes below everything: it no longer covers the output,
+        // and above the window with focus it would hide it (a floating one
+        // is above every tiled window otherwise, a maximized tile of a list
+        // layout above the other tiles). Its dialogs stay above it.
+        let (sunk, rest): (Vec<_>, Vec<_>) = order.into_iter().partition(|id| {
+            let w = &self.windows[id];
+            w.fullscreen && !self.fullscreen_on(w)
+        });
+        let mut order: Vec<WindowId> = sunk.into_iter().chain(rest).collect();
         self.lift_children(&mut order);
         let (fullscreen, rest): (Vec<_>, Vec<_>) = order.into_iter().partition(|id| self.covers_output(*id));
         let mut order: Vec<WindowId> = rest.into_iter().chain(fullscreen).collect();

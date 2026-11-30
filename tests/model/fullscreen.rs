@@ -369,3 +369,45 @@ fn moving_the_fullscreen_column_keeps_it_over_its_output() {
     assert_eq!(rect(&targets, 2), SCREEN);
     assert_eq!(targets.cover, [OutputId(1)]);
 }
+
+/// The soak's finding (`victi-soak loop fullscreen 60 --seed 967`, steps
+/// 18 to 57): a free window (floating, or any in stacking mode) made
+/// fullscreen, then a new window opens and takes focus: the fullscreen one
+/// no longer covers the output, and it must not be stacked over the new
+/// window either (it was: floating windows go above tiled ones, and limen
+/// drew it over the focused window). An unfocused free fullscreen window
+/// goes below the others of its workspace, cut to its own place.
+#[test]
+fn a_new_window_over_a_free_fullscreen_window_is_stacked_above_it() {
+    for (mode, floating, right) in [
+        (Mode::Tiling, true, false),
+        (Mode::Tiling, true, true),
+        (Mode::Stacking, false, false),
+        (Mode::Stacking, false, true),
+    ] {
+        let mut model = setup(mode, None);
+        command(&mut model, Command::ToggleFullscreen);
+        if floating {
+            command(&mut model, Command::ToggleFloating);
+        }
+        command(&mut model, Command::ToggleFullscreen);
+        assert_eq!(model.targets().cover, [OutputId(1)], "{mode:?}");
+        if right {
+            // Super+Right: nothing on that side of a window over the
+            // whole output, or a window picked (which takes it out).
+            command(&mut model, Command::Focus(Direction::Right));
+        }
+        add(&mut model, 4);
+        let targets = model.targets();
+        seen(&model, &targets, 4);
+        let at = |w: u64| targets.stack.iter().position(|&x| x == super::w(w));
+        assert!(
+            at(4) > at(2),
+            "{mode:?} {right}: the new window above 2: {:?}",
+            targets.stack
+        );
+        if targets.windows[&super::w(2)].fullscreen {
+            in_its_place(&model, &targets, 2);
+        }
+    }
+}
