@@ -775,3 +775,43 @@ fn a_restart_keeps_the_name_of_a_workspace_the_settings_place_elsewhere() {
     assert_eq!(model.outputs()[0].workspaces[0].windows, [w(1)]);
 }
 
+/// Three named workspaces without windows, the second shown (a swipe up,
+/// or a key, switched to it): a restarted metator showed the first, the
+/// one the settings put first, and lost which was shown before. The state
+/// file now says which named workspace without windows was shown
+/// (`OutputResume::shown_named`). Found at 2000 cases, after a gesture.
+#[test]
+fn a_restart_shows_the_named_workspace_without_windows_that_was_shown() {
+    use super::arb::Step;
+    let model = holds(&[
+        named(&[("web", None), ("mail", None), ("code", None)]),
+        add_output(0, 640, 480),
+        Step::Command(Command::SwitchWorkspace(Vertical::Down)),
+        Step::Restart,
+    ]);
+    let o = &model.outputs()[0];
+    assert_eq!(o.active_workspace().and_then(|w| w.name.as_deref()), Some("mail"));
+    let previous = o.previous.and_then(|p| o.workspaces.iter().find(|w| w.id == p));
+    assert_eq!(previous.and_then(|w| w.name.as_deref()), Some("web"));
+}
+
+/// A named workspace without windows moved to the other output: a
+/// restarted metator made it again on the first output, where the
+/// settings put it. The state file now puts it back
+/// (`Model::place_named`).
+#[test]
+fn a_restart_keeps_a_named_workspace_without_windows_where_it_was() {
+    use super::arb::Step;
+    let model = holds(&[
+        named(&[("code", None)]),
+        add_output(0, 640, 480),
+        add_output(1, 800, 600),
+        Step::Command(Command::FocusOutputId(OutputId(0))),
+        Step::Command(Command::FocusWorkspace(1)),
+        Step::Command(Command::MoveWorkspaceToOutput(layout::Horizontal::Right)),
+        Step::Restart,
+    ]);
+    let (output, _) = model.named_workspace("code").expect("made");
+    assert_eq!(model.outputs()[1].id, output);
+}
+
