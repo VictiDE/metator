@@ -165,6 +165,8 @@ struct Resuming {
     read: Option<crate::model::Resume>,
     written: Option<crate::model::Resume>,
     due: Option<Instant>,
+    /// The mode a write was last asked for at once (`Wm::resume_changed`).
+    mode_due: Option<crate::model::Mode>,
 }
 
 /// The window manager's state on one connection.
@@ -443,13 +445,32 @@ impl Wm {
     /// The state for a restarted metator changed: written a moment later
     /// (`resume_file::DEBOUNCE`), so a burst of changes is written once.
     fn resume_changed(&mut self) {
-        if self.resume.file.is_none() || self.resume.due.is_some() {
+        if self.resume.file.is_none() || self.mode_due_now() || self.resume.due.is_some() {
             return;
         }
         let now = self.model.resume_state();
         if self.resume.written.as_ref() != Some(&now) {
             self.resume.due = Some(Instant::now() + crate::resume_file::DEBOUNCE);
         }
+    }
+
+    /// A new mode is written at once, as soon as the model has it (a
+    /// binding or the socket's action, before the update that shows it):
+    /// with no window, no tag carries it, and a metator that ends within the
+    /// moment (killed, or thrown out by a protocol error before it could
+    /// write at exit) left the old one. Whether it is due now.
+    fn mode_due_now(&mut self) -> bool {
+        if self.resume.file.is_none() {
+            return false;
+        }
+        let mode = Some(self.model.mode());
+        let written = self.resume.written.as_ref().and_then(|w| w.mode);
+        if written != mode && self.resume.mode_due != mode {
+            self.resume.mode_due = mode;
+            self.resume.due = Some(Instant::now());
+            return true;
+        }
+        false
     }
 
     /// How long the main loop may sleep before the state file is due.
@@ -459,6 +480,7 @@ impl Wm {
 
     /// Writes the state file when it is due (and now, with `force`).
     fn write_resume(&mut self, force: bool) {
+        self.mode_due_now();
         let due = self.resume.due.is_some_and(|at| at <= Instant::now());
         if !(due || (force && self.resume.due.is_some())) {
             return;
@@ -1105,6 +1127,8 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
             if inbox_ready {
                 wm.watchdog.begin("main loop", "the shell's socket and timers");
                 wm.wake();
+                // A mode the socket asked for is kept at once.
+                wm.write_resume(false);
                 wm.watchdog.end();
             }
             if chrome_ready {
