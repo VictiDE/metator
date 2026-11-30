@@ -243,11 +243,12 @@ impl Drop for Ended {
 fn show(nodes: &[Value]) {
     for n in nodes {
         eprintln!(
-            "{}{} «{}» screen {}",
+            "{}{} «{}» screen {} {}",
             "  ".repeat(n["depth"].as_u64().unwrap_or(0) as usize),
             n["role"].as_str().unwrap_or(""),
             n["name"].as_str().unwrap_or(""),
-            n["screen"]
+            n["screen"],
+            n["states"]
         );
     }
 }

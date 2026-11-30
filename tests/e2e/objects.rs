@@ -53,16 +53,32 @@ fn registries_at_most(entry: &Value) -> u64 {
 }
 
 impl Session {
-    /// metator's connection has one registry: at most one counted, and it
-    /// always has its own.
+    /// metator's connection has one registry. limen lists the ten
+    /// interfaces with the most objects: when `wl_registry` is not among
+    /// them it has no more than the tenth, which says it exactly when the
+    /// tenth has one (metator always has its own registry). So this is
+    /// asked where few interfaces have more than one object: with no
+    /// window.
     fn one_registry(&mut self, when: &str) {
         let entry = wm_entry(&self.settle());
+        let (_, interfaces) = counts(&entry);
+        let listed = interfaces.iter().any(|(n, _)| n == "wl_registry");
         let at_most = registries_at_most(&entry);
-        if at_most != 1 {
+        if at_most != 1 || (!listed && interfaces.len() == 10 && interfaces[9].1 != 1) {
             self.fail(&format!(
-                "{when}: metator's connection has {} registries (at most): {entry}",
-                at_most
+                "{when}: metator's connection has {at_most} registries at most, or it cannot be told: {entry}"
             ));
+        }
+    }
+
+    /// No more than one registry while windows are open: listed with more
+    /// than one it would be among the ten (a registry a surface, as a
+    /// graphics driver's swapchain makes them, would be).
+    fn no_registry_more(&mut self, when: &str) {
+        let entry = wm_entry(&self.settle());
+        let (_, interfaces) = counts(&entry);
+        if interfaces.iter().any(|(n, c)| n == "wl_registry" && *c != 1) {
+            self.fail(&format!("{when}: more than one registry: {entry}"));
         }
     }
 
@@ -119,7 +135,7 @@ fn frames_opened_and_closed_leave_nothing_behind() {
             });
         }
         if r == 0 {
-            s.one_registry("with four frames");
+            s.no_registry_more("with four frames");
         }
         for app in &apps {
             s.close_stub(app);
@@ -148,6 +164,7 @@ fn the_switcher_the_overview_and_the_menu_leave_nothing_behind() {
     let Some(mut s) = start("objects-shells") else {
         return;
     };
+    s.one_registry("at start");
     s.open_window("a", "c84040");
     s.open_window("b", "4060c8");
     s.wait_for("the frames", |st| {
@@ -194,5 +211,8 @@ fn the_switcher_the_overview_and_the_menu_leave_nothing_behind() {
              {now:?}, were {by_interface:?}"
         ));
     }
-    s.one_registry("after 50 rounds");
+    s.no_registry_more("after 50 rounds");
+    s.close_stub("a");
+    s.close_stub("b");
+    s.one_registry("after 50 rounds, the windows closed");
 }
