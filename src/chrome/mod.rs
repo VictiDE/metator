@@ -915,6 +915,10 @@ impl Wm {
         if let Some(stage) = self.chrome.stage.as_mut() {
             stage.stop(scene, Box::new(|| {}));
         }
+        // A part that had the keyboard loses its surface: the keyboard goes
+        // back to the focused window (limen's focus was on the surface, which
+        // `sync_focus` would otherwise take for the window's still).
+        let mut had_keyboard = false;
         match part {
             Part::Frame(id) => {
                 // Its window menu, a popup of the frame's decoration, goes
@@ -948,6 +952,7 @@ impl Wm {
                         p.values.clear();
                     }
                     if let Some(shell) = m.shell.take() {
+                        had_keyboard |= m.focused;
                         m.focused = false;
                         shell.node.destroy();
                         shell.shell.destroy();
@@ -960,6 +965,7 @@ impl Wm {
                     shell.node.destroy();
                     shell.shell.destroy();
                     shell.surface.destroy();
+                    had_keyboard |= self.chrome.switcher_focused;
                     self.chrome.switcher_focused = false;
                     self.chrome.switcher_hold.reset();
                 }
@@ -972,6 +978,7 @@ impl Wm {
                         o.overlay.take()
                     };
                     if part == Part::Overlay {
+                        had_keyboard |= o.focused;
                         o.focused = false;
                         self.chrome.overview_hold.reset();
                     }
@@ -989,6 +996,9 @@ impl Wm {
                     h.surface.destroy();
                 }
             }
+        }
+        if had_keyboard {
+            self.unfocus_shell();
         }
         self.manager.update_dirty();
         self.wake_at(again);

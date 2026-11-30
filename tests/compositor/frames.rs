@@ -1419,3 +1419,38 @@ fn the_switcher_and_the_overview_go_when_the_keyboard_leaves_them() {
     );
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
+
+/// Found in a soak run: a switcher holding the keyboard whose scene stops
+/// gives the keyboard back to the focused window at once. Before, metator
+/// forgot it had given the keyboard away and counted the window's focus
+/// as sent: limen's keyboard stayed on the surface that went until the
+/// focus changed.
+#[test]
+fn a_switcher_whose_scene_stops_gives_the_keyboard_back() {
+    let (mut h, stage) = Harness::with_stage_keyboard();
+    for w in ["w1", "w2"] {
+        h.add_window(w);
+    }
+    h.update();
+    for w in ["w1", "w2"] {
+        h.resize(w, 600, 500);
+    }
+    h.update();
+    h.press(0xff09, 8);
+    let log = h.update();
+    let (shell, surface) = last_shell(&log);
+    assert!(log.contains(&Req::FocusShell(shell)), "{log:?}");
+    h.fake.keyboard_enter(surface, 8); // Alt still held
+    h.settle_stage();
+    h.update();
+    let scene = stage.scene_on(surface);
+    stage.send(scene, StageEvent::Lost("render failed".into()));
+    h.settle_stage();
+    let log = h.update();
+    let log2 = h.update();
+    assert!(
+        log.iter().chain(&log2).any(|r| matches!(r, Req::Focus(_))),
+        "the window gets the keyboard back: {log:?} {log2:?}"
+    );
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
