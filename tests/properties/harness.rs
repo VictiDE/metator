@@ -715,6 +715,14 @@ impl World {
     /// one kept with it, its size, whether its node was shown, and the
     /// focus as limen reports it.
     pub fn restart(&mut self) {
+        self.restart_with(Kept::Fresh);
+    }
+
+    /// A restart with the state file as `kept` says: what the old metator
+    /// kept a moment ago, an older one (written before its last changes:
+    /// it is written a moment after a change, and a metator killed in that
+    /// moment leaves the one before), or none.
+    pub fn restart_with(&mut self, kept: Kept) {
         self.restarts += 1;
         let targets = self.targets();
         // The configuration as it is: the mode comes back from the tags.
@@ -776,8 +784,13 @@ impl World {
             model.apply(Input::WindowClicked { id: focus });
         }
         // Then what the old one kept in the state file, written and read
-        // as the file has it (JSON).
-        let kept = serde_json::to_string(&self.model.resume_state()).expect("the state as JSON");
+        // as the file has it (JSON); none is read as the default.
+        let kept = match kept {
+            Kept::Fresh => self.model.resume_state(),
+            Kept::Old(old) => old,
+            Kept::Nothing => metator::model::Resume::default(),
+        };
+        let kept = serde_json::to_string(&kept).expect("the state as JSON");
         let kept: metator::model::Resume = serde_json::from_str(&kept).expect("the state read back");
         model.apply(Input::Resume(Box::new(kept)));
         // A new connection: no operation, no direct mode.
@@ -789,6 +802,14 @@ impl World {
         self.config = config;
         self.model = model;
     }
+}
+
+/// The state file a restarted metator finds.
+#[derive(Debug, Clone)]
+pub enum Kept {
+    Fresh,
+    Old(metator::model::Resume),
+    Nothing,
 }
 
 pub fn geometry(geom: GeomSpec) -> IRect {

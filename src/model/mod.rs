@@ -485,6 +485,9 @@ pub struct Model {
     restored: BTreeMap<(String, usize), WorkspaceId>,
     /// Of those, the ones a shown window was restored to.
     restored_shown: BTreeSet<WorkspaceId>,
+    /// Where the tags said each output's shown workspace was, by output key,
+    /// when it had no windows ([`Saved::shown_empty`]).
+    restored_show: BTreeMap<String, usize>,
     /// The mode was taken from a tag.
     restored_mode: bool,
     /// A window was focused as if picked (limen's `focused_window` in the
@@ -557,6 +560,7 @@ impl Model {
             saved_free: BTreeMap::new(),
             restored: BTreeMap::new(),
             restored_shown: BTreeSet::new(),
+            restored_show: BTreeMap::new(),
             restored_mode: false,
             focus_chosen: false,
             restored_tiles: BTreeMap::new(),
@@ -2408,6 +2412,9 @@ impl Model {
             None => (shown && !minimized, !shown && !minimized),
         };
         let placed = place.is_some();
+        if let (Some((key, _)), Some(at)) = (&place, saved.and_then(|s| s.shown_empty)) {
+            self.restored_show.entry(key.clone()).or_insert(at);
+        }
         if let Some((key, index)) = place
             && let Some(o) = self.outputs.iter().position(|o| o.key == key)
         {

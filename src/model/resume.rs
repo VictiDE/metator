@@ -257,6 +257,12 @@ impl Model {
             .values()
             .filter_map(|w| Some((w.info.identifier.clone()?, w.id)))
             .collect();
+        // The tags said where an empty shown workspace was: shown again
+        // there, the workspaces after it keeping their numbers.
+        let shows: Vec<(String, usize)> = std::mem::take(&mut self.restored_show).into_iter().collect();
+        for (key, at) in &shows {
+            self.show_empty_restored(key, *at);
+        }
         for out in &state.outputs {
             let Some(o) = self.outputs.iter().position(|x| x.key == out.key) else {
                 continue;
@@ -264,8 +270,10 @@ impl Model {
             // The shown workspace was an empty unnamed one: shown again
             // where it was, unless a window's tag says another was shown
             // (an empty one is shown now: a named one, the first, or the
-            // empty one at the end).
-            if let Some(at) = out.shown_empty {
+            // empty one at the end), or where an empty one was (above).
+            if let Some(at) = out.shown_empty
+                && !shows.iter().any(|(k, _)| *k == out.key)
+            {
                 let output = &mut self.outputs[o];
                 let last = output.workspaces.len().saturating_sub(1);
                 if output.workspaces.get(output.active).is_some_and(|w| w.is_empty()) {
@@ -349,6 +357,40 @@ impl Model {
                 }
             }
         }
+    }
+
+    /// Shows the workspace at `at` of the output with key `key`, which the
+    /// tags say was shown and empty: the empty one there (named, or the one
+    /// at the end), else an empty one made there, before the first
+    /// workspace made again for a greater index.
+    fn show_empty_restored(&mut self, key: &str, at: usize) {
+        let Some(o) = self.outputs.iter().position(|x| x.key == key) else {
+            return;
+        };
+        // A window's tag says that index has windows: those tags are newer.
+        if self.restored.contains_key(&(key.to_owned(), at)) {
+            return;
+        }
+        let restored = &self.restored;
+        let output = &self.outputs[o];
+        // Shown already as it should be (a shown window's tag said it).
+        if output.active_workspace().is_some_and(|w| !w.is_empty()) {
+            return;
+        }
+        let w = if output.workspaces.get(at).is_some_and(|w| w.is_empty()) {
+            at
+        } else {
+            let last = output.workspaces.len().saturating_sub(1);
+            let p = output.workspaces[..last]
+                .iter()
+                .position(|w| restored.iter().any(|((k, i), r)| *r == w.id && k == key && *i > at))
+                .unwrap_or(last);
+            let made = self.new_workspace();
+            self.outputs[o].workspaces.insert(p, made);
+            p
+        };
+        self.outputs[o].active = w;
+        self.normalize_all();
     }
 
     /// A workspace of output `o` (or, by name, of any output) that a

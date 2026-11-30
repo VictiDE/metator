@@ -297,6 +297,9 @@ pub fn write_tag(tag: &crate::model::Tag) -> String {
         if let Some(seen) = s.seen {
             let _ = write!(out, " seen={seen}");
         }
+        if let Some(shown) = s.shown_empty {
+            let _ = write!(out, " show={shown}");
+        }
     }
     if let Some(name) = &tag.name {
         let room = TAG_MAX.saturating_sub(out.len() + " name=".len());
@@ -389,6 +392,7 @@ pub fn read_tag(tag: &str) -> Option<crate::model::Tag> {
             "all" => saved.sticky = true,
             "scratch" => saved.scratch = true,
             "seen" => saved.seen = value.parse().ok(),
+            "show" => saved.shown_empty = value.parse().ok(),
             _ => {}
         }
     }
