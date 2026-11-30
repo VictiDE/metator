@@ -622,6 +622,15 @@ pub struct Model {
     restored_show: BTreeMap<String, usize>,
     /// The mode was taken from a tag.
     restored_mode: bool,
+    /// Windows a previous window manager left are being restored: from
+    /// the first [`Input::Restore`] to [`Input::Resume`], which ends the
+    /// first update.
+    restoring: bool,
+    /// The shape a rule's column width changed as the last window opened
+    /// (its workspace's shape before): a window a previous window manager
+    /// left is opened with the rules, then restored to its workspace, and
+    /// the shape it changed on the way is put back (I-R3).
+    rule_shape: Option<(WindowId, WorkspaceId, String)>,
     /// A window was focused as if picked (limen's `focused_window` in the
     /// first update, a click): a restarted metator then keeps that focus
     /// rather than the focused output the state file says ([`Resume`]).
@@ -697,6 +706,8 @@ impl Model {
             restored_shown: BTreeSet::new(),
             restored_show: BTreeMap::new(),
             restored_mode: false,
+            rule_shape: None,
+            restoring: false,
             focus_chosen: false,
             focus_count: 0,
             switches: BTreeMap::new(),
@@ -956,10 +967,16 @@ impl Model {
             Input::WindowClicked { id } => {
                 // Only a window that is seen can be clicked: nothing to
                 // take out of the way (and limen's focused window at a
-                // takeover comes this way too, which must change nothing).
+                // takeover comes this way too, which must change nothing:
+                // a window that had focus with a modal dialog open, which a
+                // rule kept from focus, keeps it, I-R3).
                 if self.is_visible(id) {
                     self.focus_chosen = true;
-                    self.set_focus(id);
+                    if self.restoring {
+                        self.focus_exactly(id, true);
+                    } else {
+                        self.set_focus(id);
+                    }
                 }
             }
             Input::Request { id, request } => self.request(id, request),
@@ -2855,6 +2872,17 @@ impl Model {
         if !self.windows.contains_key(&id) {
             return;
         }
+        self.restoring = true;
+        // Opened with the rules, it changed a layout's shape by a rule's
+        // column width: what its tag says comes instead, so the shape it
+        // changed (where it opened, maybe not its workspace) is put back.
+        if let Some((w, ws, shape)) = self.rule_shape.take()
+            && w == id
+            && saved.is_some()
+            && let Some(ws) = self.workspace_mut(ws)
+        {
+            ws.layout.set_shape(&shape);
+        }
         // Whether its workspace was the shown one (`shows`) or was not
         // (`hides`): a newer tag says; the node's visibility only guesses
         // it (a window monocle hides, or a minimized one, is not shown on
@@ -3005,7 +3033,23 @@ impl Model {
         // which window had it, `focused_window`).
         if self.focus.is_none_or(|f| !self.is_visible(f)) {
             self.focus = None;
+            // Its focus history stays what the tags gave back, as below: a
+            // window never focused there (kept from focus by a rule) is
+            // not made the one its focus is on, which would make a
+            // fullscreen one cover its output (I-R3).
+            let shown = self
+                .focused_output
+                .and_then(|o| self.outputs.iter().find(|x| x.id == o))
+                .and_then(|o| o.active_workspace())
+                .filter(|ws| ws.windows.iter().any(|w| self.restored_full.contains(w)))
+                .map(|ws| (ws.id, ws.history.clone(), ws.focus));
             self.focus_workspace_of_output(self.focused_output);
+            if let Some((ws_id, history, focus)) = shown
+                && let Some(ws) = self.workspace_mut(ws_id)
+            {
+                ws.history = history;
+                ws.focus = focus;
+            }
         } else if self.focus == Some(id) {
             // Shown, maybe on another output: that one is focused. Its
             // workspace's focus history stays the one the tags gave back
@@ -3103,6 +3147,11 @@ impl Model {
             }
             return self.focus_window(dialog, raise);
         }
+        self.focus_exactly(id, raise);
+    }
+
+    /// Focuses this window, whatever dialog it has open.
+    fn focus_exactly(&mut self, id: WindowId, raise: bool) {
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };

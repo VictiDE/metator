@@ -999,18 +999,17 @@ fn a_restart_shows_the_empty_workspace_the_tags_say_was_shown() {
     assert_eq!(model.focus(), None);
 }
 
-/// Pending (I-R3, open since the properties work found it at 5000 cases; shrunk again at
-/// 100 000 cases of `config::reloads_keep_every_invariant`, about one
-/// failure in 400 000 cases): a rule `floating = false, focus = false` for
-/// every window, windows opened and closed, the layout cycled, a window
-/// clicked and a modal dialog of it opened: after a restart the strip's
-/// active column is the second (scroll 376) where it was the first (scroll
-/// 0). The cause is not pinned down: the layout's active window as the
-/// tags give it back while the focus is on the floating dialog
-/// (`Model::settle_active`).
+/// I-R3, open since the properties work found it at 5000 cases (shrunk again at 100 000
+/// cases of `config::reloads_keep_every_invariant`, about one failure in
+/// 400 000 cases): a rule `floating = false, focus = false` for every
+/// window, windows opened and closed, the layout cycled, a window clicked
+/// and a modal dialog of it opened: after a restart the strip's active
+/// column was the second (scroll 376) where it was the first (scroll 0).
+/// limen's focused window at the takeover (a click to the model) handed
+/// the focus to the window's modal dialog, which the rule had kept from
+/// it; it now focuses that window itself (`Model::restoring`).
 #[test]
-#[ignore = "pending: I-R3 with a no-focus rule and a modal dialog (docs/invariants.md)"]
-fn pending_a_restart_keeps_the_active_column_under_a_modal_dialog_with_a_no_focus_rule() {
+fn a_restart_keeps_the_active_column_under_a_modal_dialog_with_a_no_focus_rule() {
     use super::arb::{Cfg, OpenSpec, Step};
     let rule = metator::rules::Rule {
         app_id: Some(metator::rules::Pattern::parse("*").unwrap()),
@@ -1128,4 +1127,105 @@ fn a_crowded_strip_settles_in_one_update() {
     steps.push(Step::Command(Command::Focus(Direction::Left)));
     steps.push(Step::Command(Command::Focus(Direction::Right)));
     holds(&steps);
+}
+
+// A free fullscreen window that never had focus, across a restart -----------
+
+/// Rules made every window floating and fullscreen and kept focus from it;
+/// one window opened and a restarted metator moved it from where it was
+/// shown (its own place, 160,60) to the output's corner (I-R3). Recorded
+/// at the default case count by another run of the suite.
+#[test]
+fn a_restart_keeps_a_free_fullscreen_window_that_never_had_focus_in_its_place() {
+    use super::arb::{Cfg, Step};
+    use metator::rules::{Pattern, Rule};
+    let rule = Rule {
+        app_id: Some(Pattern::parse("*").expect("valid")),
+        floating: Some(true),
+        fullscreen: Some(true),
+        focus: Some(false),
+        ..Rule::default()
+    };
+    holds(&[
+        Step::Config(Cfg::Rules(vec![rule])),
+        add_output(0, 640, 480),
+        plain_open(),
+        Step::Restart,
+    ]);
+}
+
+/// Rules kept every window tiled and from taking focus; the third window
+/// was made fullscreen (its column covers the output only while its
+/// workspace's focus is on it), then a modal dialog opened. A restarted
+/// metator made the dialog's column the strip's active one, and the view
+/// moved (I-R3). Found at the default case count (1 run in 20).
+#[test]
+fn a_restart_keeps_the_strips_active_column_with_windows_kept_from_focus() {
+    use super::arb::{Cfg, OpenSpec, Req, Step};
+    use metator::rules::{Pattern, Rule};
+    let rule = Rule {
+        app_id: Some(Pattern::parse("*").expect("valid")),
+        floating: Some(false),
+        focus: Some(false),
+        ..Rule::default()
+    };
+    holds(&[
+        add_output(0, 640, 480),
+        plain_open(),
+        plain_open(),
+        Step::Config(Cfg::Rules(vec![rule])),
+        plain_open(),
+        Step::Request(2, Req::Fullscreen(None)),
+        Step::Open(OpenSpec {
+            parent: Some(8),
+            modal: true,
+            app: None,
+            title: None,
+            min: Size::default(),
+            max: Size::default(),
+            commit: None,
+            bare: false,
+        }),
+        Step::Restart,
+    ]);
+}
+
+/// A rule gave windows titled "*o*" the second workspace and a column
+/// width of a tenth; that workspace's layout was master and stack. A
+/// restarted metator opened the windows again with the rule, whose width
+/// set the master's share to 0.9 (I-R3). Found at the default case count
+/// (1 run in 20).
+#[test]
+fn a_restart_does_not_apply_a_rules_column_width_again() {
+    use super::arb::{Cfg, OpenSpec, Step};
+    use metator::rules::{Pattern, Rule};
+    let rule = Rule {
+        title: Some(Pattern::parse("*o*").expect("valid")),
+        workspace: Some(2),
+        column_width: Some(0.1),
+        always_on_top: Some(true),
+        ..Rule::default()
+    };
+    let titled = |t: Option<usize>| {
+        Step::Open(OpenSpec {
+            parent: None,
+            modal: false,
+            app: None,
+            title: t,
+            min: Size::default(),
+            max: Size::default(),
+            commit: None,
+            bare: false,
+        })
+    };
+    holds(&[
+        add_output(0, 640, 480),
+        Step::Command(Command::CycleLayout(true)),
+        Step::Config(Cfg::Rules(vec![rule])),
+        titled(None),
+        titled(Some(2)),
+        named(&[("web", None)]),
+        titled(None),
+        Step::Restart,
+    ]);
 }

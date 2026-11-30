@@ -242,6 +242,7 @@ impl Model {
     /// focus, each workspace's earlier layouts, an empty workspace's own
     /// layout and place, the workspace each output showed before.
     pub(super) fn resume(&mut self, state: &Resume) {
+        self.restoring = false;
         if let Some(mode) = state.mode
             && !self.restored_mode
         {

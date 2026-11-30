@@ -87,14 +87,20 @@ impl Model {
         let ws = self.workspace_mut(ws_id).expect("workspace for a new window exists");
         let was_active = ws.layout.active();
         ws.windows.push(id);
+        let mut shaped = None;
         if !floating {
             // New windows open next to the layout's active window, in both
             // modes, so that they have a slot when the mode switches.
             ws.layout.insert(id);
             if let Some(width) = rule.column_width {
+                let before = ws.layout.shape();
                 ws.layout.message(Message::SetColumnWidth(width));
+                shaped = before
+                    .filter(|b| ws.layout.shape().as_ref() != Some(b))
+                    .map(|b| (id, ws_id, b));
             }
         }
+        self.rule_shape = shaped;
         self.windows.insert(id, window);
         self.stack.push(id);
         self.normalize_all();
