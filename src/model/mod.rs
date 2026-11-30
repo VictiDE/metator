@@ -637,6 +637,12 @@ impl Model {
         self.primary.filter(|p| self.outputs.iter().any(|o| o.id == *p))
     }
 
+    /// The output the pointer is on (else the nearest), where the
+    /// compositor last said the pointer is; `None` before it said.
+    pub fn pointer_output(&self) -> Option<OutputId> {
+        self.output_at(self.pointer?).map(|o| self.outputs[o].id)
+    }
+
     fn set_primary(&mut self, id: OutputId, primary: bool) {
         if primary {
             self.primary = Some(id);
