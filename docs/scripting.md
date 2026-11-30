@@ -130,6 +130,7 @@ end)
 | `output-added`, `output-removed` | `output` |
 | `title-changed` | `window`, `old` |
 | `urgent` | `window`: it began asking for attention |
+| `switch` | `kind` (`"lid"`, `"tablet_mode"`), `on` (the lid closed, in tablet mode): a switch of the seat's devices changed (`limen_seat_v1.switch_toggled`); every change in order, a lid closed and opened within one update too. What to do on it is the script's: `metator.on("switch", function(e) if e.kind == "lid" and e.on then metator.spawn("victi-lock") end end)`. limen turns a closed laptop's panel off by itself when another output is on |
 
 After an update's inputs are applied metator compares the model with how it was at the update's start and runs the handlers for what changed, in this order: outputs added, windows opened, titles, urgent, focus, workspaces shown, windows closed, outputs removed (by id within each). What their commands change is heard in a next round, at most 4 per update.
 
