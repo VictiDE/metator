@@ -17,6 +17,8 @@ use super::{Harness, desktop, s};
 const KEY_ESC: u32 = 1;
 const KEY_ENTER: u32 = 28;
 const KEY_RIGHT: u32 = 106;
+/// `limen_window_v1` states.
+const FULLSCREEN: u32 = 2;
 
 /// The output's name as the socket says it (the fake has no `wl_output`).
 const OUTPUT: &str = "wl_output-30";
@@ -327,5 +329,57 @@ fn the_dock_minimizes_and_brings_back_a_window_by_its_id() {
     assert!(log.contains(&Req::Close(s("e1"))), "{log:?}");
     // An unknown id: nothing, and no error (it may have just gone).
     assert_eq!(ipc.request("action focus-window nope")["ok"], true);
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+#[test]
+fn focus_window_under_a_fullscreen_window_takes_it_out_of_fullscreen() {
+    let path = socket_path("dock-fs");
+    let (mut h, _stage) = Harness::with_dock(&path);
+    let mut ipc = Ipc::connect(&path);
+    h.app_window("e1", "ed");
+    h.add_window("b1");
+    h.update();
+    h.resize("e1", 944, 1020);
+    h.resize("b1", 944, 1020);
+    h.update();
+    // b1 fullscreen over the workspace, e1 under it.
+    h.window("b1").fullscreen_requested(None);
+    let log = h.update();
+    assert!(log.contains(&Req::States(s("b1"), FULLSCREEN)), "{log:?}");
+    // The dock asks for e1: b1 leaves fullscreen, e1 is focused and seen.
+    let (_, log) = h.act(&mut ipc, "action focus-window e1");
+    let unfull = |log: &[Req]| {
+        log.iter()
+            .any(|r| matches!(r, Req::States(w, st) if w == "b1" && st & FULLSCREEN == 0))
+    };
+    assert!(unfull(&log), "{log:?}");
+    assert!(log.contains(&Req::Focus(s("e1"))), "{log:?}");
+    let st = state(&mut ipc);
+    let entry = |id: &str| {
+        st["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    assert_eq!(entry("b1")["fullscreen"], false);
+    assert_eq!(st["focus"]["window"], "e1");
+    // The fullscreen window itself, asked for, stays fullscreen.
+    h.window("b1").fullscreen_requested(None);
+    h.update();
+    let (_, log) = h.act(&mut ipc, "action focus-window b1");
+    assert!(!unfull(&log), "{log:?}");
+    let st = state(&mut ipc);
+    let b1 = st["windows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|w| w["id"] == "b1")
+        .unwrap()
+        .clone();
+    assert_eq!(b1["fullscreen"], true);
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }

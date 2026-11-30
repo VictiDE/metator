@@ -71,7 +71,7 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
 - **On another workspace** of its output: that workspace is shown (the one shown before is left as it is) and the window focused; in tiling the strip scrolls to show it, in stacking it is raised.
 - **On another output**: that output takes focus (`outputs[].focused`), shows the window's workspace, and the window is focused; the other outputs keep what they show.
 - **A fullscreen window**: shown (its workspace, as above) and focused, still fullscreen over its whole output with the bar's layer hidden; a fullscreen window minimized (`minimize-window ID`) gives the bar back until it is brought back, fullscreen again.
-- **A window on a workspace where another window is fullscreen**: it gets focus, but the fullscreen window stays above it (as for any change of focus there); the dock may want to `focus-window` the fullscreen one or ask it to leave fullscreen first.
+- **A window on a workspace where another window is fullscreen** (shown on the same output): that window leaves fullscreen (back to its place in the layout, or its free geometry; the bar's layer comes back) and the one asked for is focused, so it is seen, as a click on it would do on most desktops. Not when the window asked for is a dialog of the fullscreen one (it comes up with it), and a fullscreen window on another output or another workspace stays as it is. The switcher's and the overview's picks are the same action and do the same.
 - **A window with a modal dialog**: the dialog takes focus (`docs/architecture.md`, "Focus").
 - A window of the scratchpad: shown on its workspace like a minimized window (`toggle-scratchpad` is what shows it on the focused output).
 

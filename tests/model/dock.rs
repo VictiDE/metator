@@ -179,18 +179,57 @@ fn focus_window_on_a_fullscreen_window_shows_it_fullscreen() {
 }
 
 #[test]
-fn focus_window_under_a_fullscreen_window_focuses_it_where_it_is() {
-    // Another window of the workspace is fullscreen: the window gets focus,
-    // and the fullscreen one stays above it (as for any change of focus).
+fn focus_window_under_a_fullscreen_window_takes_that_one_out_of_fullscreen() {
+    // Another window of the workspace is fullscreen: it leaves fullscreen,
+    // so the window asked for is seen, and that one is focused.
+    for mode in [Mode::Tiling, Mode::Stacking] {
+        let mut model = model(mode);
+        add(&mut model, 1);
+        add(&mut model, 2);
+        command(&mut model, Command::ToggleFullscreen);
+        assert_eq!(model.targets().cover, [OutputId(1)], "{mode:?}: w2 fullscreen");
+        command(&mut model, Command::FocusWindow(w(1)));
+        let targets = model.targets();
+        assert_eq!(model.focus(), Some(w(1)), "{mode:?}");
+        assert!(!targets.windows[&w(2)].fullscreen, "{mode:?}: w2 left fullscreen");
+        assert!(targets.cover.is_empty(), "{mode:?}: the bar back");
+        assert_ne!(rect(&targets, 2), super::SCREEN, "{mode:?}: w2 back in its place");
+        if mode == Mode::Stacking {
+            assert_eq!(targets.stack.last(), Some(&w(1)), "raised");
+        }
+        // Focusing the fullscreen window itself keeps it fullscreen.
+        command(&mut model, Command::FocusWindow(w(2)));
+        command(&mut model, Command::ToggleFullscreen);
+        command(&mut model, Command::FocusWindow(w(2)));
+        assert!(model.targets().windows[&w(2)].fullscreen, "{mode:?}");
+    }
+}
+
+#[test]
+fn focus_window_leaves_fullscreen_windows_of_other_places_alone() {
+    // A fullscreen window on another workspace of the output, or on another
+    // output, is not in the way: it stays fullscreen.
     let mut model = model(Mode::Tiling);
     add(&mut model, 1);
-    add(&mut model, 2);
     command(&mut model, Command::ToggleFullscreen);
+    command(&mut model, Command::FocusWorkspace(2));
+    add(&mut model, 2);
+    command(&mut model, Command::FocusWindow(w(2)));
+    assert!(model.targets().windows[&w(1)].fullscreen, "on a workspace not shown");
     command(&mut model, Command::FocusWindow(w(1)));
-    let targets = model.targets();
     assert_eq!(model.focus(), Some(w(1)));
-    assert!(targets.windows[&w(2)].fullscreen);
-    assert_eq!(targets.stack.last(), Some(&w(2)));
+    assert!(model.targets().windows[&w(1)].fullscreen);
+    // On another output: shown there, it is not over the window asked for.
+    model.apply(Input::OutputAdded {
+        id: OutputId(2),
+        key: "HDMI-A-1".into(),
+        area: IRect::new(1920, 0, 1280, 1024),
+    });
+    command(&mut model, Command::FocusOutputId(OutputId(2)));
+    add(&mut model, 3);
+    command(&mut model, Command::FocusWindow(w(3)));
+    assert_eq!(model.focus(), Some(w(3)));
+    assert!(model.targets().windows[&w(1)].fullscreen, "w1 on the other output");
 }
 
 #[test]

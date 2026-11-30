@@ -2118,6 +2118,7 @@ impl Model {
             self.normalize_all();
         }
         if self.is_visible(id) {
+            self.leave_fullscreen_over(id);
             self.set_focus(id);
         } else if let Some(active) = was_active
             && let Some(ws) = self.workspace_mut(ws_id)
@@ -2125,6 +2126,35 @@ impl Model {
             // Not focused (no output shows it): the view stays with the
             // window it followed.
             ws.layout.set_active(active);
+        }
+    }
+
+    /// A window brought to the front (`focus-window ID`, a pick in the
+    /// switcher or the overview) under another one shown fullscreen on its
+    /// output: that one leaves fullscreen, so the window asked for is seen,
+    /// as a click on it would do on most desktops. Not one it is a dialog of
+    /// (it comes up with its parent).
+    fn leave_fullscreen_over(&mut self, id: WindowId) {
+        let Some(ws) = self.windows.get(&id).map(|w| w.workspace) else {
+            return;
+        };
+        let Some(output) = self.output_of(ws).map(|o| o.id) else {
+            return;
+        };
+        let over: Vec<WindowId> = self
+            .windows
+            .iter()
+            .filter(|(other, w)| {
+                **other != id
+                    && w.fullscreen
+                    && self.is_visible(**other)
+                    && self.output_of(w.workspace).map(|o| o.id) == Some(output)
+                    && !self.descends_from(Some(id), **other)
+            })
+            .map(|(other, _)| *other)
+            .collect();
+        for other in over {
+            self.set_fullscreen(other, false);
         }
     }
 
