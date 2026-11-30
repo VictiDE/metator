@@ -80,6 +80,9 @@ impl Model {
         }
         window.info = info;
         let take_focus = rule.focus.unwrap_or(true);
+        if !take_focus {
+            self.kept_from_focus.insert(id);
+        }
 
         let ws = self.workspace_mut(ws_id).expect("workspace for a new window exists");
         let was_active = ws.layout.active();

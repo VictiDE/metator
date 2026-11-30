@@ -997,3 +997,114 @@ fn plain() -> arb::OpenSpec {
         bare: false,
     }
 }
+
+/// Each output's shown workspace (its index) and every window's workspace
+/// (output key, index), and the focus: what a restart must keep exactly,
+/// numbers included.
+type Numbered = (
+    BTreeMap<String, usize>,
+    BTreeMap<WindowId, (String, usize)>,
+    Option<WindowId>,
+);
+
+fn numbered(model: &Model) -> Numbered {
+    let mut shown = BTreeMap::new();
+    let mut windows = BTreeMap::new();
+    for o in model.outputs() {
+        shown.insert(o.key.clone(), o.active);
+        for (i, ws) in o.workspaces.iter().enumerate() {
+            for w in &ws.windows {
+                windows.insert(*w, (o.key.clone(), i));
+            }
+        }
+    }
+    (shown, windows, model.focus())
+}
+
+proptest! {
+    #![proptest_config(config(96))]
+
+    /// I-R3 with a shown empty workspace at every position (found in a
+    /// soak run): windows on workspaces 1 to n of an output (and one on a second
+    /// output), workspace k shown and emptied (its windows closed, the
+    /// one a restart cannot learn from any window), then a restart with
+    /// the state file as it is, with an older one (written before the
+    /// workspace was emptied: a metator killed within the file's moment)
+    /// or with none: the same workspace is shown, every window keeps its
+    /// workspace's number, the focus and every target are the same.
+    #[test]
+    fn a_restart_shows_an_empty_workspace_where_it_was(
+        mode in mode(),
+        counts in prop::collection::vec(1..3usize, 1..5),
+        shown in 0..6usize,
+        file in 0..3u8,
+        second in any::<bool>(),
+        focus_second in any::<bool>(),
+    ) {
+        use super::harness::Kept;
+        let mut world = World::new(Config { mode, ..Config::default() });
+        let mut steps = vec![Step::Output(Out::Add {
+            slot: 0,
+            geom: arb::GeomSpec { x: 0, y: 0, w: 1280, h: 720, bar: 30 },
+            key: 0,
+            identity: Some(0),
+        })];
+        if second {
+            steps.push(Step::Output(Out::Add {
+                slot: 1,
+                geom: arb::GeomSpec { x: 1280, y: 0, w: 1024, h: 768, bar: 0 },
+                key: 1,
+                identity: Some(1),
+            }));
+            steps.push(Step::Command(Command::FocusOutputId(OutputId(1))));
+            steps.push(Step::Open(plain()));
+            steps.push(Step::Command(Command::FocusOutputId(OutputId(0))));
+        }
+        for (i, n) in counts.iter().enumerate() {
+            steps.push(Step::Command(Command::FocusWorkspace(i + 1)));
+            for _ in 0..*n {
+                steps.push(Step::Open(plain()));
+            }
+        }
+        let shown = shown.min(counts.len());
+        steps.push(Step::Command(Command::FocusWorkspace(shown + 1)));
+        for step in &steps {
+            play(&mut world, step).map_err(TestCaseError::fail)?;
+        }
+        let old = world.model.resume_state();
+        // Its windows go: shown and empty.
+        let gone: Vec<WindowId> = {
+            let o = &world.model.outputs()[0];
+            o.workspaces[o.active].windows.clone()
+        };
+        for id in gone {
+            world.apply(Input::WindowClosed { id });
+            world.targets();
+        }
+        if second && focus_second {
+            play(&mut world, &Step::Command(Command::FocusOutputId(OutputId(1)))).map_err(TestCaseError::fail)?;
+        }
+        let targets = world.targets();
+        let before = numbered(&world.model);
+        let arranged = arrangement(&targets);
+        prop_assert!(world.model.outputs()[0].active_workspace().is_some_and(|w| w.is_empty()));
+        world.restart_with(match file {
+            0 => Kept::Fresh,
+            1 => Kept::Old(old),
+            _ => Kept::Nothing,
+        });
+        let targets = world.targets();
+        let errors = check(&world.model, &targets, &world.config);
+        prop_assert!(errors.is_empty(), "{}", errors.join("\n"));
+        let mut after = numbered(&world.model);
+        let mut arranged_after = arrangement(&targets);
+        // Without a file, where nothing had focus is lost (the focused
+        // output is the file's to say: docs/invariants.md).
+        if file == 2 && before.2.is_none() {
+            after.2 = None;
+            arranged_after.1 = None;
+        }
+        prop_assert_eq!(&before, &after, "shown workspaces, windows' workspaces, focus");
+        prop_assert_eq!(arranged, arranged_after);
+    }
+}

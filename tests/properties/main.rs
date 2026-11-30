@@ -5,7 +5,9 @@
 //! differential checks of the model (`model.rs`) and the layouts
 //! (`layout.rs`); configuration reloads as victi-config gives them
 //! (`config.rs`); the shell's socket under random and hostile input
-//! (`ipc.rs`); and the minimal cases of what they found (`regressions.rs`).
+//! (`ipc.rs`); proposals that settle against clients that answer late,
+//! rounded or out of order (`settle.rs`); and the minimal cases of what
+//! they found (`regressions.rs`).
 //!
 //! The default case counts keep the target well under 30 s. For a deep run:
 //! `METATOR_PROPTEST_CASES=5000 cargo test --release --test properties`.
@@ -18,6 +20,7 @@ mod ipc;
 mod layout;
 mod model;
 mod regressions;
+mod settle;
 
 use proptest::test_runner::{Config, FileFailurePersistence};
 

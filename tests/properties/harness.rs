@@ -134,6 +134,14 @@ pub struct World {
     /// Windows closed in an earlier update, and in this one.
     closed_earlier: std::collections::BTreeSet<WindowId>,
     closed_now: Vec<WindowId>,
+    /// External changes given to the model so far: every input but what
+    /// windows commit and say about themselves, and every setting
+    /// (`Model::settling` counts proposals since the last one).
+    pub external: usize,
+    /// Every update's targets are kept here while `record` is on (the
+    /// clients of `settle.rs` get each update's proposals).
+    pub record: bool,
+    pub recorded: Vec<Targets>,
 }
 
 impl World {
@@ -155,11 +163,24 @@ impl World {
             seen_free: BTreeMap::new(),
             closed_earlier: Default::default(),
             closed_now: Vec::new(),
+            external: 0,
+            record: false,
+            recorded: Vec::new(),
         }
     }
 
     pub fn apply(&mut self, input: Input) {
         self.log.push(format!("{input:?}"));
+        if !matches!(
+            input,
+            Input::WindowResized { .. }
+                | Input::WindowAnswered { .. }
+                | Input::WindowInfo { .. }
+                | Input::Urgent { .. }
+                | Input::Bell { .. }
+        ) {
+            self.external += 1;
+        }
         if let Input::WindowClosed { id } = input {
             if self.live.contains(&id) {
                 self.closed_now.push(id);
@@ -209,6 +230,9 @@ impl World {
         self.protocol
             .update(&effects, &self.model, &self.closed_earlier, &mut self.violations);
         self.closed_earlier.extend(self.closed_now.drain(..));
+        if self.record {
+            self.recorded.push(targets.clone());
+        }
         targets
     }
 
@@ -652,6 +676,7 @@ impl World {
 
     pub fn configure(&mut self, cfg: Cfg) {
         self.log.push(format!("{cfg:?}"));
+        self.external += 1;
         match cfg {
             Cfg::Params(p) => {
                 self.config.params = p;
@@ -690,6 +715,14 @@ impl World {
     /// one kept with it, its size, whether its node was shown, and the
     /// focus as limen reports it.
     pub fn restart(&mut self) {
+        self.restart_with(Kept::Fresh);
+    }
+
+    /// A restart with the state file as `kept` says: what the old metator
+    /// kept a moment ago, an older one (written before its last changes:
+    /// it is written a moment after a change, and a metator killed in that
+    /// moment leaves the one before), or none.
+    pub fn restart_with(&mut self, kept: Kept) {
         self.restarts += 1;
         let targets = self.targets();
         // The configuration as it is: the mode comes back from the tags.
@@ -751,8 +784,13 @@ impl World {
             model.apply(Input::WindowClicked { id: focus });
         }
         // Then what the old one kept in the state file, written and read
-        // as the file has it (JSON).
-        let kept = serde_json::to_string(&self.model.resume_state()).expect("the state as JSON");
+        // as the file has it (JSON); none is read as the default.
+        let kept = match kept {
+            Kept::Fresh => self.model.resume_state(),
+            Kept::Old(old) => old,
+            Kept::Nothing => metator::model::Resume::default(),
+        };
+        let kept = serde_json::to_string(&kept).expect("the state as JSON");
         let kept: metator::model::Resume = serde_json::from_str(&kept).expect("the state read back");
         model.apply(Input::Resume(Box::new(kept)));
         // A new connection: no operation, no direct mode.
@@ -764,6 +802,14 @@ impl World {
         self.config = config;
         self.model = model;
     }
+}
+
+/// The state file a restarted metator finds.
+#[derive(Debug, Clone)]
+pub enum Kept {
+    Fresh,
+    Old(metator::model::Resume),
+    Nothing,
 }
 
 pub fn geometry(geom: GeomSpec) -> IRect {

@@ -150,6 +150,17 @@ pub fn check(model: &Model, targets: &Targets, config: &Config) -> Vec<String> {
     geometry(model, targets, config, &mut out);
     stacking(model, targets, &mut out);
     hit_test(model, targets, &mut out);
+    // I-D3: a window gets a bounded number of proposals after the last
+    // external change, whatever it commits (`settle.rs` has the clients).
+    for window in model.windows() {
+        let n = model.settling(window.id);
+        if n > metator::settle::LIMIT {
+            out.push(format!(
+                "I-D3: window {} got {n} proposals since the last external change",
+                window.id.0
+            ));
+        }
+    }
     out
 }
 
@@ -314,6 +325,12 @@ fn focus(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<String
             }
         }
         None => {}
+    }
+    // I-F5: what the connection checks at run time (and repairs): no focus
+    // while the focused output shows a window that can take it, rules or
+    // not (a window a rule kept from focus is not one).
+    if has_outputs && let Some(w) = model.focus_lost() {
+        out.push(format!("I-F5: nothing has focus, {w:?} could have it"));
     }
     let lists = model
         .outputs()

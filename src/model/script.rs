@@ -73,6 +73,8 @@ pub enum ScriptCommand {
 impl Model {
     /// Applies a script's command.
     pub fn script_command(&mut self, command: ScriptCommand) {
+        // A script's command counts as the user's (`Model::settling`).
+        self.external = true;
         match command {
             ScriptCommand::Focus(id) => self.bring(id),
             ScriptCommand::Close(id) => {

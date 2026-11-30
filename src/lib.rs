@@ -32,6 +32,7 @@ pub mod policy;
 pub mod resume_file;
 pub mod rules;
 pub mod script;
+pub mod settle;
 pub mod stack;
 pub mod stacks;
 pub mod state_file;

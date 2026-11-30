@@ -154,6 +154,9 @@ pub enum Pending {
     Gesture(crate::bindings::gesture::GestureEvent),
 }
 
+/// How many of the model's last inputs the connection keeps for the log.
+const RECENT: usize = 24;
+
 /// The state file of `crate::resume_file`, as the connection keeps it.
 #[derive(Default)]
 struct Resuming {
@@ -200,6 +203,10 @@ pub struct Wm {
     /// in the order windows were announced, which is their stacking order,
     /// so the mirror's order is the compositor's.)
     stack_unknown: bool,
+    /// The model's last inputs, for the log when focus is found lost
+    /// (`Model::focus_lost`), which is said once.
+    recent: std::collections::VecDeque<Input>,
+    focus_lost_said: bool,
     exit: Option<Exit>,
 }
 
@@ -256,6 +263,8 @@ impl Wm {
             state_file: state_file.map(|p| (p, (0, 0))),
             resume: Resuming::default(),
             stack_unknown: false,
+            recent: std::collections::VecDeque::new(),
+            focus_lost_said: false,
             exit: None,
         })
     }
@@ -314,6 +323,10 @@ impl Wm {
                     let Some(input) = self.enrich(input) else {
                         continue;
                     };
+                    if self.recent.len() == RECENT {
+                        self.recent.pop_front();
+                    }
+                    self.recent.push_back(input.clone());
                     self.model.apply(input);
                     for after in std::mem::take(&mut self.wire.after) {
                         self.model.apply(after);
@@ -344,6 +357,8 @@ impl Wm {
             }
         }
 
+        self.watchdog.step("the focus");
+        self.check_focus();
         // Outer boxes (frames included) become what the clients are told.
         let targets = self.model.targets();
         self.watchdog.step("the frames' boxes");
@@ -372,6 +387,33 @@ impl Wm {
         self.watchdog.step("the state file");
         self.save_state_file();
         self.resume_changed();
+    }
+
+    /// Nothing has focus while the focused output shows a window that can
+    /// take it (`Model::focus_lost`; found in a soak run): that is a bug
+    /// somewhere, said once with what led to it, and repaired (the window
+    /// the workspace remembers takes focus).
+    fn check_focus(&mut self) {
+        let Some(id) = self.model.focus_lost() else {
+            return;
+        };
+        if self.focus_lost_said {
+            tracing::debug!("focus lost again, given to window {}", id.0);
+        } else {
+            self.focus_lost_said = true;
+            let output = self
+                .model
+                .focused_output()
+                .and_then(|o| self.model.outputs().iter().find(|x| x.id == o))
+                .map(|o| o.key.clone());
+            tracing::warn!(
+                "nothing had focus while the focused output ({}) showed windows; window {} takes it (said once). The inputs before: {:?}",
+                output.as_deref().unwrap_or("?"),
+                id.0,
+                self.recent
+            );
+        }
+        self.model.repair_focus();
     }
 
     /// The state for a restarted metator changed: written a moment later
@@ -631,6 +673,12 @@ impl Wm {
                 if window.sent.proposed != Some(rect.size()) {
                     window.proxy.propose_size(rect.w.max(0), rect.h.max(0));
                     window.sent.proposed = Some(rect.size());
+                    let now = self.wire.now();
+                    self.wire
+                        .proposals
+                        .entry(*id)
+                        .or_default()
+                        .proposed(rect.size(), window.dimensions, now);
                 }
             }
             let states = wire::states(target);

@@ -62,6 +62,12 @@ pub struct Saved {
     pub scroll: Option<f64>,
     /// Its place in its workspace's focus history (0 had focus first).
     pub seen: Option<usize>,
+    /// Where the workspace its output shows is, when that one has no
+    /// windows (no window's `active` says it): every window of the output
+    /// carries it, so a restart shows an empty workspace in the middle
+    /// where it was, and the workspaces after it keep their numbers (found
+    /// in a soak run), even when the state file is older than the tags.
+    pub shown_empty: Option<usize>,
 }
 
 impl Model {
@@ -104,6 +110,11 @@ impl Model {
                 scroll: tile.map(|_| ws.scroll),
                 tile,
                 seen: ws.history.iter().position(|&w| w == id),
+                shown_empty: output
+                    .workspaces
+                    .get(output.active)
+                    .filter(|w| w.is_empty())
+                    .map(|_| output.active),
             }),
         })
     }
