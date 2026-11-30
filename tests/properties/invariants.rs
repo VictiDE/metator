@@ -331,6 +331,44 @@ fn focus(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<String
                         ));
                     }
                 }
+                // And as limen is told it: no fullscreen window (covering
+                // its output or shown in its own place) is stacked above
+                // the focused one where that one's middle is drawn, among
+                // free windows or over tiled ones (the soak's finding: a
+                // floating fullscreen window over a new window that took
+                // focus).
+                let pos = |w: WindowId| targets.stack.iter().position(|&x| x == w);
+                let middle = model.drawn_rect(f).filter(|r| r.w > 0 && r.h > 0).map(|r| {
+                    metator::geom::PointF::new(
+                        f64::from(r.x) + f64::from(r.w) / 2.0,
+                        f64::from(r.y) + f64::from(r.h) / 2.0,
+                    )
+                });
+                if targets.windows[&f].visible
+                    && let Some(middle) = middle
+                {
+                    for other in model.windows() {
+                        let over = other.id != f
+                            && other.fullscreen
+                            && targets.windows[&other.id].visible
+                            && model.output_of(other.workspace).map(|o| o.id) == output
+                            && !descends(model, f, other.id)
+                            // (Its own dialog is above it, as any; a dialog
+                            // stays above its parent, which places it.)
+                            && !descends(model, other.id, f)
+                            && other.info.parent.is_none_or(|p| model.window(p).is_none())
+                            && pos(other.id) > pos(f)
+                            && model.drawn_rect(other.id).is_some_and(|r| r.contains(middle));
+                        if over {
+                            out.push(format!(
+                                "I-F6: focus on {f:?}, under fullscreen {:?} in the stacking order ({:?} over {:?})",
+                                other.id,
+                                model.drawn_rect(other.id),
+                                model.drawn_rect(f)
+                            ));
+                        }
+                    }
+                }
             }
             Some(_) => {}
         },
@@ -695,6 +733,26 @@ fn stacking(model: &Model, targets: &Targets, out: &mut Vec<String>) {
             }
         }
     }
+    // I-S1: a fullscreen window its workspace's focus left is below
+    // every window but its dialogs (and others like it); one that is a
+    // dialog itself stays above its parent.
+    let sunk = |w: &metator::model::Window| w.fullscreen && !model.fullscreen_on(w);
+    for g in model.windows().filter(|w| sunk(w) && chains[&w.id].is_empty()) {
+        for x in model.windows() {
+            if x.id != g.id
+                && !sunk(x)
+                && !descends(model, x.id, g.id)
+                && !descends(model, g.id, x.id)
+                && !looped.contains(&x.id)
+                && pos[&x.id] < pos[&g.id]
+            {
+                out.push(format!(
+                    "I-S1: {:?} is below free fullscreen {:?}, which does not cover its output",
+                    x.id, g.id
+                ));
+            }
+        }
+    }
     // I-S2: dialogs above their parents.
     for window in model.windows() {
         if looped.contains(&window.id) {
@@ -710,7 +768,7 @@ fn stacking(model: &Model, targets: &Targets, out: &mut Vec<String>) {
     // Windows that only the general order places.
     let plain: Vec<&metator::model::Window> = model
         .windows()
-        .filter(|w| chains[&w.id].is_empty() && !looped.contains(&w.id) && !under_fullscreen(w.id))
+        .filter(|w| chains[&w.id].is_empty() && !looped.contains(&w.id) && !under_fullscreen(w.id) && !w.fullscreen)
         .filter(|w| !model.windows().any(|c| c.info.parent == Some(w.id)))
         .collect();
     for a in &plain {
