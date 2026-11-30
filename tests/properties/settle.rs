@@ -9,7 +9,8 @@
 //! their own, ignoring proposals, and resizing themselves. Their commits
 //! go through `settle::Proposals` as the connection's do (a late answer to
 //! a replaced proposal becomes `Input::WindowAnswered`), between random
-//! steps of the whole alphabet (`arb::step`, without restarts).
+//! steps of the whole alphabet (`arb::step`, without restarts), and on
+//! fractional and mixed scales (`arb::Scaled`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
@@ -116,6 +117,10 @@ pub enum Act {
     OutOfOrder(usize),
     /// Commits a size of its own choice.
     Own(Size),
+    /// Answers its oldest configure the way clients do on its output's
+    /// scale (`arb::Scaled`: a pixel less or more, an X11 window larger by
+    /// its scale over the smallest).
+    Scaled(arb::Scaled),
 }
 
 #[derive(Debug, Clone)]
@@ -142,8 +147,10 @@ fn moves(max: usize) -> impl Strategy<Value = Vec<Move>> {
         4 => arb::step()
             .prop_filter("no restarts", |s| !matches!(s, Step::Restart))
             .prop_map(|s| match s {
-                // A size of its own goes through the client.
+                // A size of its own goes through the client, and so does
+                // an answer on a scale.
                 Step::Commit(i, size) => Move::Client(i, Act::Own(size)),
+                Step::Answer(i, how) => Move::Client(i, Act::Scaled(how)),
                 s => Move::Step(s),
             }),
         6 => (0..16usize, act()).prop_map(|(i, a)| Move::Client(i, a)),
@@ -340,6 +347,7 @@ impl Run {
 
     fn client(&mut self, index: usize, act: Act) -> Option<()> {
         let id = self.world.window(index)?;
+        let scales = self.world.scales_of(id);
         let now = self.now;
         let client = self.clients.get_mut(&id)?;
         if client
@@ -374,9 +382,17 @@ impl Run {
                 client.taint = true;
                 size
             }
+            Act::Scaled(how) => {
+                let p = client.queue.pop_front()?;
+                // Not the size proposed: only the bound holds for it.
+                client.unruly = true;
+                client.taint = true;
+                let (scale, least) = scales;
+                how.answer(shape.answer(p, current), scale, least)
+            }
         };
         client.oldest_at = (!client.queue.is_empty()).then_some(now);
-        if client.queue.is_empty() && !matches!(act, Act::Own(_)) {
+        if client.queue.is_empty() && !matches!(act, Act::Own(_) | Act::Scaled(_)) {
             // Everything it was told is answered: nothing of before is in
             // flight any more.
             client.taint = false;
