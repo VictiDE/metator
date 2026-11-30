@@ -333,14 +333,15 @@ impl Model {
             }
             (GrabKind::Resize(edges), false) => {
                 let info = self.windows[&id].info.clone();
-                let mut size = interact::resized(grab.start, edges, delta, |s| info.clamp(s));
+                let within = self.area_of(self.windows[&id].workspace);
+                let mut size = interact::resized(grab.start, edges, delta, |s| info.clamp_within(s, within));
                 // Dragged edges stick to the edges near them.
                 if let Some(area) = self.area_of(self.windows[&id].workspace) {
                     let at = interact::anchored(grab.origin, grab.start.size(), edges, size);
                     let rect = IRect::new(at.x.round() as i32, at.y.round() as i32, size.w, size.h);
                     let stuck = snap::magnet_resize(rect, edges, area, &self.magnet_others(id), self.snap.magnet);
                     // Never below the minimum, as without a magnet.
-                    let s = info.clamp(stuck.size());
+                    let s = info.clamp_within(stuck.size(), Some(area));
                     size = Size::new(s.w.max(interact::MIN_SIZE.w), s.h.max(interact::MIN_SIZE.h));
                 }
                 self.grab.as_mut().expect("grab exists").size = size;

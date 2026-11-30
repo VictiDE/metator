@@ -385,6 +385,23 @@ proptest! {
     }
 }
 
+proptest! {
+    #![proptest_config(config(48))]
+
+    /// I-G9 and the rest on outputs too small for their windows: twelve
+    /// windows on 320 × 200 and less, with size hints that say nothing,
+    /// contradict each other or exceed the output, and sizes of nothing:
+    /// never a window tiled into (or proposed) a rectangle of no size,
+    /// every other invariant as anywhere.
+    #[test]
+    fn crowded_small_outputs_with_extreme_hints(
+        mode in prop_oneof![Just(Mode::Tiling), Just(Mode::Stacking)],
+        steps in arb::crowded(30),
+    ) {
+        run(mode, &steps).map_err(TestCaseError::fail)?;
+    }
+}
+
 /// What every window looks like on screen: target rectangle, shown, and
 /// the focus.
 pub fn arrangement(targets: &Targets) -> Shown {

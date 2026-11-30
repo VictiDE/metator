@@ -32,25 +32,71 @@ pub struct WindowInfo {
     pub pid: Option<u32>,
 }
 
+/// A committed size or a size hint of this many pixels or fewer in a
+/// dimension says nothing: some clients commit 1 × 1 or 0 × 0, or give such
+/// hints, while they start.
+pub const TINY: i32 = 1;
+
 impl WindowInfo {
+    /// The size hints as metator takes them: a hint of [`TINY`] or less is
+    /// no hint, and a maximum below the minimum is dropped (the minimum is
+    /// what the client cannot draw below). 0 means no limit, as in the
+    /// protocol.
+    pub fn hints(&self) -> (Size, Size) {
+        let one = |min: i32, max: i32| {
+            let min = if min > TINY { min } else { 0 };
+            let max = if max > TINY && max >= min { max } else { 0 };
+            (min, max)
+        };
+        let (min_w, max_w) = one(self.min_size.w, self.max_size.w);
+        let (min_h, max_h) = one(self.min_size.h, self.max_size.h);
+        (Size::new(min_w, min_h), Size::new(max_w, max_h))
+    }
+
+    /// [`WindowInfo::hints`], and never beyond the usable `area` of the
+    /// window's output: a minimum or a maximum larger than it is taken as
+    /// the area's size, so no hint makes metator ask a window for more than
+    /// its output can show.
+    pub fn hints_within(&self, area: Option<IRect>) -> (Size, Size) {
+        let (mut min, mut max) = self.hints();
+        if let Some(area) = area.filter(|a| a.w > 0 && a.h > 0) {
+            min = Size::new(min.w.min(area.w), min.h.min(area.h));
+            if max.w > 0 {
+                max.w = max.w.min(area.w);
+            }
+            if max.h > 0 {
+                max.h = max.h.min(area.h);
+            }
+        }
+        (min, max)
+    }
+
     /// The size of a window that cannot be resized: minimum and maximum
-    /// size are the same and not zero.
+    /// size are the same, and more than [`TINY`].
     pub fn fixed_size(&self) -> Option<Size> {
-        let (min, max) = (self.min_size, self.max_size);
+        let (min, max) = self.hints();
         (min.w > 0 && min.h > 0 && min == max).then_some(min)
     }
 
     /// Clamps a size to the window's size hints (and to at least 1 × 1).
     pub fn clamp(&self, size: Size) -> Size {
-        let clamp = |v: i32, min: i32, max: i32| {
-            let v = if max > 0 { v.min(max) } else { v };
-            v.max(min).max(1)
-        };
-        Size::new(
-            clamp(size.w, self.min_size.w, self.max_size.w),
-            clamp(size.h, self.min_size.h, self.max_size.h),
-        )
+        clamp_to(self.hints(), size)
     }
+
+    /// Clamps a size to the window's size hints as they are on an output
+    /// with this usable area ([`WindowInfo::hints_within`]), and to at
+    /// least 1 × 1.
+    pub fn clamp_within(&self, size: Size, area: Option<IRect>) -> Size {
+        clamp_to(self.hints_within(area), size)
+    }
+}
+
+fn clamp_to((min, max): (Size, Size), size: Size) -> Size {
+    let clamp = |v: i32, min: i32, max: i32| {
+        let v = if max > 0 { v.min(max) } else { v };
+        v.max(min).max(1)
+    };
+    Size::new(clamp(size.w, min.w, max.w), clamp(size.h, min.h, max.h))
 }
 
 /// What metator knows and decides about one window.

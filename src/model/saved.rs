@@ -75,6 +75,9 @@ impl Model {
         let origin = output.area.origin();
         let relative = |r: IRect| IRect::new(r.x - origin.x, r.y - origin.y, r.w, r.h);
         let tile = ws.layout.placed(id);
+        let real_size = window
+            .size
+            .filter(|s| s.w > super::window::TINY && s.h > super::window::TINY);
         Some(Tag {
             output: output.key.clone(),
             index,
@@ -87,9 +90,10 @@ impl Model {
                 shape: ws.layout.shape(),
                 floating: window.floating,
                 free: window.free.map(relative),
-                // Only one that has not committed yet: the size a restarted
-                // metator learns first is then its first commit.
-                centre: window.centre_on_commit && window.size.is_none(),
+                // Only one that has not committed yet (a size of nothing
+                // is none): the size a restarted metator learns first is
+                // then its first commit.
+                centre: window.centre_on_commit && real_size.is_none(),
                 sized: window.size.is_some(),
                 maximized: window.maximized,
                 fullscreen: window.fullscreen,

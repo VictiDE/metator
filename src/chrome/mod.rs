@@ -545,7 +545,12 @@ impl Chrome {
     }
 
     pub fn outer_size(&self, id: WindowId, inner: Size) -> Size {
-        self.insets(id).outer(inner)
+        // A size of nothing (0 or 1 in a dimension, as some clients commit
+        // while they start) stays one: the model does not take it for the
+        // window's size (`model::window::TINY`).
+        let outer = self.insets(id).outer(inner);
+        let keep = |v: i32, o: i32| if v <= crate::model::window::TINY { v } else { o };
+        Size::new(keep(inner.w, outer.w), keep(inner.h, outer.h))
     }
 
     /// A content size hint, as an outer one.

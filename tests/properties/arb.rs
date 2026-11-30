@@ -299,7 +299,18 @@ fn hint_size() -> impl Strategy<Value = (Size, Size)> {
             .prop_map(|(w, h, dw, dh)| (Size::new(w, h), Size::new(w + dw, h + dh))),
         // Fixed: it cannot be resized.
         1 => (50..900i32, 50..700i32).prop_map(|(w, h)| (Size::new(w, h), Size::new(w, h))),
+        // What no window should say, and some do: hints of nothing (0 or 1,
+        // while starting), a maximum below the minimum, more than any
+        // output.
+        1 => extreme_hints(),
     ]
+}
+
+/// Size hints that contradict each other, say nothing or exceed any output.
+pub fn extreme_hints() -> impl Strategy<Value = (Size, Size)> {
+    let extreme = || prop::sample::select(vec![0, 1, 2, 50, 400, 3000, 100_000, i32::MAX / 4]);
+    (extreme(), extreme(), extreme(), extreme())
+        .prop_map(|(a, b, c, d)| (Size::new(a, b), Size::new(c, d)))
 }
 
 pub fn commit_size() -> impl Strategy<Value = Size> {
@@ -309,6 +320,7 @@ pub fn commit_size() -> impl Strategy<Value = Size> {
         1 => Just(Size::new(0, 0)),
         1 => (1..40i32, 1..40i32).prop_map(|(w, h)| Size::new(w, h)),
         1 => (3000..9000i32, 2000..6000i32).prop_map(|(w, h)| Size::new(w, h)),
+        1 => prop::sample::select(vec![Size::new(1, 1), Size::new(0, 1), Size::new(1, 0), Size::new(800, 1)]),
     ]
 }
 
@@ -645,6 +657,60 @@ pub fn steps(max: usize) -> impl Strategy<Value = Vec<Step>> {
             }),
         );
         rest
+    })
+}
+
+/// A small output (320 × 200 down to a few pixels) crowded with twelve
+/// windows whose size hints say nothing, contradict each other or exceed
+/// the output, which commit sizes of nothing or of more than the output,
+/// then anything: layouts, gaps, hints changing, drags, mode switches.
+pub fn crowded(max: usize) -> impl Strategy<Value = Vec<Step>> {
+    let small = prop::sample::select(vec![(320, 200), (200, 320), (160, 100), (64, 48), (33, 17), (2, 2)]);
+    let window = (
+        extreme_hints(),
+        option::weighted(0.7, commit_size()),
+        option::of(0..APPS.len()),
+        prop::bool::weighted(0.1),
+    )
+        .prop_map(|((min, max), commit, app, parent)| {
+            Step::Open(OpenSpec {
+                parent: parent.then_some(0),
+                modal: false,
+                app,
+                title: None,
+                min,
+                max,
+                commit,
+                bare: false,
+            })
+        });
+    let later = prop_oneof![
+        4 => kind().prop_map(|k| Step::Command(Command::SetLayout(k))),
+        3 => params().prop_map(|p| Step::Config(Cfg::Params(p))),
+        3 => (0..12usize, extreme_hints()).prop_map(|(i, (min, max))| Step::Info(i, InfoSpec::Hints(min, max))),
+        3 => (0..12usize, commit_size()).prop_map(|(i, s)| Step::Commit(i, s)),
+        2 => Just(Step::Command(Command::ToggleMode)),
+        2 => Just(Step::Command(Command::ToggleFloating)),
+        2 => drag().prop_map(Step::Drag),
+        2 => message().prop_map(|m| Step::Command(Command::Layout(m))),
+        2 => direction().prop_map(|d| Step::Command(Command::Focus(d))),
+        1 => direction().prop_map(|d| Step::Command(Command::Snap(d))),
+        1 => Just(Step::Command(Command::ToggleMaximize)),
+        1 => (0..SLOTS, small.clone()).prop_map(|(slot, (w, h))| {
+            Step::Output(Out::Resize(slot, GeomSpec { x: 0, y: 0, w, h, bar: 0 }))
+        }),
+        1 => Just(Step::Restart),
+    ];
+    (small, -8..24i32, vec(window, 12..=12), vec(later, 0..max)).prop_map(|((w, h), bar, windows, rest)| {
+        let mut steps = vec![Step::Output(Out::Add {
+            slot: 0,
+            geom: GeomSpec { x: 0, y: 0, w, h, bar },
+            key: 0,
+            identity: Some(0),
+        })];
+        steps.extend(windows);
+        steps.extend(rest);
+        steps
     })
 }
 

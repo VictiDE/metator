@@ -228,7 +228,7 @@ impl Model {
             return;
         };
         if let Some(size) = size {
-            let size = window.info.clamp(size);
+            let size = window.info.clamp_within(size, area);
             rect = IRect::new(rect.x, rect.y, size.w, size.h);
         }
         if let (Some(at), Some(area)) = (at, area) {

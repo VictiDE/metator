@@ -857,6 +857,7 @@ impl Model {
             r.w = grab.size.w;
             r.h = grab.size.h;
         }
+        let rect = rect.map(|r| sized(r, window, output.map(|o| o.area)));
         let tiled = !free && !window.fullscreen;
         let clip = match (window.slot, window.size) {
             (Some(slot), Some(size)) if tiled && (size.w > slot.w || size.h > slot.h) => {
@@ -1310,10 +1311,18 @@ impl Model {
             return;
         };
         window.size = Some(size);
+        // A size of nothing (0 × 0, 1 × 1: some clients commit one while
+        // they start) is what the window draws, not a size to take: a free
+        // window keeps its free size in that dimension, and one still to be
+        // centred waits for a real size.
+        let tiny = |v: i32| v <= window::TINY;
         if restored && !window.centre_on_commit {
             // The size a restarted metator learns with a window it takes
             // over: its free geometry is the one its tag kept.
         } else if window.centre_on_commit {
+            if tiny(size.w) || tiny(size.h) {
+                return;
+            }
             window.centre_on_commit = false;
             let size = window.growth.follow(id, size, area);
             self.centre(id, size);
@@ -1330,8 +1339,12 @@ impl Model {
             } else {
                 window.growth.follow(id, size, area)
             };
-            rect.w = size.w;
-            rect.h = size.h;
+            if !tiny(size.w) {
+                rect.w = size.w;
+            }
+            if !tiny(size.h) {
+                rect.h = size.h;
+            }
         }
         if let Some(grab) = &mut self.grab
             && grab.window == id
@@ -2686,8 +2699,8 @@ impl Model {
                 identifier: w.info.identifier.clone(),
                 app_id: w.info.app_id.clone(),
                 title: w.info.title.clone(),
-                min: w.info.min_size,
-                max: w.info.max_size,
+                min: w.info.hints().0,
+                max: w.info.hints().1,
                 fixed: w.info.fixed_size().is_some(),
                 focused: focus == Some(id),
                 urgent: w.urgent,
@@ -2715,7 +2728,7 @@ impl Model {
                 ws.raised = arrangement.raised;
                 for tile in arrangement.tiles {
                     if let Some(window) = windows.get_mut(&tile.window) {
-                        window.slot = Some(tile.rect.round());
+                        window.slot = Some(at_least_a_pixel(tile.rect.round()));
                     }
                 }
             }
@@ -2800,6 +2813,44 @@ fn ordered(ws: &Workspace) -> Vec<WindowId> {
     let rest: Vec<WindowId> = ws.windows.iter().filter(|w| !order.contains(w)).copied().collect();
     order.extend(rest);
     order
+}
+
+/// A target of some size (I-G9): a window proposed 0 in a dimension is told
+/// to choose its own size there, which is right only for a floating window
+/// that has not committed its first size yet (it is centred once it has).
+/// Anything else of no size (a free geometry of no size whose window was
+/// tiled meanwhile, an output of no size, a slot collapsed on a tiny
+/// output) takes the size the window committed there, else the size a new
+/// free window gets, and at least a pixel.
+fn sized(rect: IRect, window: &Window, area: Option<IRect>) -> IRect {
+    if (rect.w >= 1 && rect.h >= 1) || (window.centre_on_commit && rect.w == 0 && rect.h == 0) {
+        return rect;
+    }
+    let fallback = area.map(place::fallback_size).unwrap_or_default();
+    let committed = window.size.unwrap_or_default();
+    let pick = |now: i32, committed: i32, fallback: i32| {
+        if now >= 1 {
+            now
+        } else if committed > window::TINY {
+            committed
+        } else {
+            fallback.max(1)
+        }
+    };
+    IRect::new(
+        rect.x,
+        rect.y,
+        pick(rect.w, committed.w, fallback.w),
+        pick(rect.h, committed.h, fallback.h),
+    )
+}
+
+/// A slot of at least a pixel each way: a layout on an output too small for
+/// its windows and gaps (twelve windows in a spiral on 320 × 200) collapses
+/// tiles to nothing, and a window proposed 0 there would be told to choose
+/// its own size, which is not tiling it.
+fn at_least_a_pixel(r: IRect) -> IRect {
+    IRect::new(r.x, r.y, r.w.max(1), r.h.max(1))
 }
 
 /// What a tiled window shows of its slot: its own size (where smaller),

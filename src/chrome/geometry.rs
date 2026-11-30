@@ -219,9 +219,10 @@ impl Insets {
     }
 
     /// Size hints of the content as size hints of the outer box (0, no
-    /// limit, stays 0).
+    /// limit, stays 0, as does a hint of 1 that says nothing either:
+    /// `model::window::TINY`).
     pub fn outer_hint(&self, hint: Size) -> Size {
-        let grow = |v: i32, by: i32| if v == 0 { 0 } else { v + by };
+        let grow = |v: i32, by: i32| if v <= crate::model::window::TINY { 0 } else { v + by };
         Size::new(grow(hint.w, self.horizontal()), grow(hint.h, self.vertical()))
     }
 }

@@ -156,7 +156,7 @@ impl Model {
         {
             return (Some(rect), false);
         }
-        let size = rule.size.or(info.fixed_size()).map(|s| info.clamp(s));
+        let size = rule.size.or(info.fixed_size()).map(|s| info.clamp_within(s, Some(area)));
         let over = parent.and_then(|p| self.drawn_rect(p)).unwrap_or(area);
         match (rule.position, size) {
             (Some(Position::At(at)), size) => {

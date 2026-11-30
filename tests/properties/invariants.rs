@@ -357,14 +357,28 @@ fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<Str
         {
             out.push(format!("I-N1: {id:?} gets {r:?}"));
         }
+        // I-G9: never a rectangle of no size (a window proposed 0 chooses
+        // its own size), but for a floating window still to commit its
+        // first one, which is proposed 0 × 0 on purpose.
+        if let Some(r) = target.rect
+            && (r.w < 1 || r.h < 1)
+            && !(window.centre_on_commit && r.w == 0 && r.h == 0)
+        {
+            out.push(format!("I-G9: {id:?} gets {r:?}"));
+        }
         if !target.opacity.is_finite() || !(0.0..=1.0).contains(&target.opacity) {
             out.push(format!("I-N1: {id:?} has opacity {}", target.opacity));
         }
         let output = model.output_of(window.workspace);
-        // I-G5: fullscreen covers its whole output.
+        // I-G5: fullscreen covers its whole output (on an output of no
+        // size it is at its corner with some size: I-G9).
+        let covers = |r: Option<IRect>, g: IRect| match r {
+            Some(r) if g.w <= 0 || g.h <= 0 => r.origin() == g.origin(),
+            r => r == Some(g),
+        };
         if let Some(o) = output
             && window.fullscreen
-            && target.rect != Some(o.geometry)
+            && !covers(target.rect, o.geometry)
         {
             out.push(format!(
                 "I-G5: fullscreen {id:?} at {:?}, its output is {:?}",
@@ -444,7 +458,8 @@ fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<Str
         for &(w, slot) in &tiled {
             // A tile thinner than the gap collapses inside its cell, which
             // may reach into the outer gap (tests/properties/layout.rs).
-            if !roomy || slot.w == 0 || slot.h == 0 {
+            // (A tile collapsed to nothing is a pixel: I-G9.)
+            if !roomy || slot.w <= 1 || slot.h <= 1 {
                 continue;
             }
             let window = model.window(w).expect("listed");
@@ -462,11 +477,19 @@ fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<Str
             }
         }
         // I-G4: tiles do not overlap (list layouts draw maximized windows
-        // over the others on purpose).
-        for (i, &(a, ra)) in tiled.iter().enumerate() {
+        // over the others on purpose). Not on outputs of a few pixels,
+        // where tiles collapse to a pixel each (I-G9) and may lie on each
+        // other.
+        for (i, &(a, ra)) in tiled.iter().enumerate().filter(|_| roomy) {
             for &(b, rb) in &tiled[i + 1..] {
                 let max = |w: WindowId| model.window(w).is_some_and(|w| w.maximized);
                 if !columns && (max(a) || max(b)) {
+                    continue;
+                }
+                // Tiles collapsed to a pixel (more windows than the area
+                // has room for, I-G9) may lie on each other.
+                let collapsed = |r: IRect| r.w <= 1 || r.h <= 1;
+                if collapsed(ra) || collapsed(rb) {
                     continue;
                 }
                 // (Without gaps, edges computed apart may round a pixel
@@ -497,7 +520,10 @@ fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<Str
         && (grab.delta.x != 0.0 || grab.delta.y != 0.0)
         && let Some(window) = model.window(grab.window)
     {
-        let (min, max) = (window.info.min_size, window.info.max_size);
+        // The hints as metator takes them: sane, and none beyond the
+        // output's usable area (I-G9).
+        let area = model.output_of(window.workspace).map(|o| o.area);
+        let (min, max) = window.info.hints_within(area);
         let ok = |v: i32, lo: i32, hi: i32, floor: i32| v >= floor && v >= lo && (hi <= 0 || v <= hi.max(floor));
         if !ok(grab.size.w, min.w, max.w, MIN_SIZE.w) || !ok(grab.size.h, min.h, max.h, MIN_SIZE.h) {
             out.push(format!("I-G6: resize asks {:?}, hints {min:?}..{max:?}", grab.size));
