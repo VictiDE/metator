@@ -532,7 +532,8 @@ mod tests {
         assert!(parse("action set-layout Tabs!").is_err());
         assert!(parse("action next-layout").is_ok());
         assert!(parse("action spawn").is_err());
-        assert!(parse("action close-window now").is_err());
+        // One word is a window's id (below); more is an error.
+        assert!(parse("action close-window two words").is_err());
         assert_eq!(
             parse("action switcher-next"),
             Ok(Request::Action(victi_config::Action::SwitcherNext))
