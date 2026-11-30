@@ -10,6 +10,7 @@ mod frames;
 mod gestures;
 mod menu;
 mod popups;
+mod repeat;
 mod script;
 mod takeover;
 mod wm2;
@@ -548,16 +549,13 @@ fn configuration_changes_apply_live() {
     config.columns.gap = 16.0;
     config.columns.outer_gap = 16.0;
     config.bindings = vec![
-        Binding {
-            chord: "Super+Space".parse().unwrap(),
-            action: victi_config::Action::ToggleMode,
-        },
-        Binding {
-            chord: "Super+T".parse().unwrap(),
-            action: victi_config::Action::Spawn {
+        Binding::new("Super+Space".parse().unwrap(), victi_config::Action::ToggleMode),
+        Binding::new(
+            "Super+T".parse().unwrap(),
+            victi_config::Action::Spawn {
                 command: vec![s("foot"), s("-e"), s("top")],
             },
-        },
+        ),
     ];
     tx.send(ConfigEvent::Updated(config)).unwrap();
     h.pump_until("update_dirty", |f| f.dirty_requests > 0);

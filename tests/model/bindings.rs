@@ -31,6 +31,8 @@ fn every_default_binding_has_a_keysym_and_a_model_command_or_spawn() {
             (Action::Spawn { .. }, Dispatch::Spawn(_)) => {}
             (_, Dispatch::Model(_)) => {}
             (Action::SwitcherNext | Action::SwitcherPrevious | Action::ToggleOverview, Dispatch::Chrome(_)) => {}
+            // The compositor's to do (the protocol's next revision).
+            (Action::ToggleKeyboardShortcutsInhibit, Dispatch::ShortcutsInhibitor) => {}
             (action, other) => panic!("{action:?} dispatches to {other:?}"),
         }
     }
@@ -155,7 +157,7 @@ fn metator_s_own_actions_have_names_chords_and_commands() {
         assert_eq!(parse(name, &[]).as_ref(), Ok(action), "{name}");
         assert_eq!(metator::bindings::actions::name(action), *name);
         match dispatch(action) {
-            Dispatch::Model(_) | Dispatch::Chrome(_) => {}
+            Dispatch::Model(_) | Dispatch::Chrome(_) | Dispatch::ShortcutsInhibitor => {}
             other => panic!("{name} dispatches to {other:?}"),
         }
     }

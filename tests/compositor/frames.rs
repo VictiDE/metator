@@ -311,7 +311,7 @@ impl Harness {
 
     /// [`Harness::with_stage`] with a `wl_seat` that has a keyboard: the
     /// keyboard enters and leaves metator's surfaces when the test says.
-    fn with_stage_keyboard() -> (Harness, Shared) {
+    pub(crate) fn with_stage_keyboard() -> (Harness, Shared) {
         let mut h = Harness::new();
         h.handle.create_global::<Fake, WlCompositor, ()>(6, ());
         h.handle.create_global::<Fake, WlSeat, ()>(7, ());

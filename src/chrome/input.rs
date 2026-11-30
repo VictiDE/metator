@@ -467,6 +467,8 @@ impl Dispatch<WlKeyboard, ()> for Wm {
                 }
             }
             wl_keyboard::Event::RepeatInfo { rate, delay } => {
+                // A held binding repeats as keys do (`bindings`).
+                wm.bindings.set_repeat_info(rate, delay);
                 if let Some(stage) = wm.stage_mut() {
                     stage.repeat_info(rate, delay);
                 }

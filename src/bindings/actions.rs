@@ -27,6 +27,7 @@ pub fn dispatch(action: &Action) -> Dispatch {
             KeyboardLayout::Next => LayoutChoice::Next,
             KeyboardLayout::Index(n) => LayoutChoice::Index(*n),
         }),
+        Action::ToggleKeyboardShortcutsInhibit => Dispatch::ShortcutsInhibitor,
         action => Dispatch::Model(model_command(action)),
     }
 }
@@ -93,7 +94,8 @@ fn model_command(action: &Action) -> Command {
         | Action::SwitcherNext
         | Action::SwitcherPrevious
         | Action::ToggleOverview
-        | Action::SwitchKeyboardLayout { .. } => unreachable!("dispatched by their own variants"),
+        | Action::SwitchKeyboardLayout { .. }
+        | Action::ToggleKeyboardShortcutsInhibit => unreachable!("dispatched by their own variants"),
     }
 }
 
@@ -111,6 +113,10 @@ pub enum Dispatch {
     /// Switch the keyboard's layout (`limen_seat_v1.set_keyboard_layout`,
     /// sent with the update).
     KeyboardLayout(LayoutChoice),
+    /// Let the focused window's keyboard shortcuts inhibitor go, or take
+    /// effect again: the compositor's to do, and revision 4 of the
+    /// window-management protocol has no request for it.
+    ShortcutsInhibitor,
 }
 
 /// The actions without arguments, by the names `metator.toml` uses.
@@ -170,6 +176,10 @@ pub const SIMPLE_ACTIONS: &[(&str, Action)] = &[
     ("focus-workspace-previous", Action::FocusWorkspacePrevious),
     ("move-to-scratchpad", Action::MoveToScratchpad),
     ("toggle-scratchpad", Action::ToggleScratchpad),
+    (
+        "toggle-keyboard-shortcuts-inhibit",
+        Action::ToggleKeyboardShortcutsInhibit,
+    ),
 ];
 
 /// Every action name the IPC accepts: all the actions victi-config can bind.
