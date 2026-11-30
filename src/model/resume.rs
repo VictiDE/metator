@@ -273,6 +273,24 @@ impl Model {
             self.focus = None;
             self.focused_output = Some(o);
         }
+        // Each column shows the tab its places say: a window that opened
+        // as the windows came back (and took focus then) made itself its
+        // column's shown tab, also where focus is now elsewhere.
+        let mut by_ws: BTreeMap<WorkspaceId, Vec<(WindowId, Placed)>> = BTreeMap::new();
+        for (id, p) in &self.restored_tiles {
+            if let Some(w) = self.windows.get(id) {
+                by_ws.entry(w.workspace).or_default().push((*id, *p));
+            }
+        }
+        let focus = self.focus;
+        for (ws_id, placed) in by_ws {
+            if let Some(ws) = self.workspace_mut(ws_id) {
+                ws.layout.restore(&placed);
+                if let Some(f) = focus.filter(|f| ws.layout.contains(*f)) {
+                    ws.layout.set_active(f);
+                }
+            }
+        }
         // The focus is what it will be: each workspace's layout gets back
         // the active window its tags said, where the focus is not on one
         // of its tiled windows (a window focused while the restore went on,

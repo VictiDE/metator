@@ -815,3 +815,24 @@ fn a_restart_keeps_a_named_workspace_without_windows_where_it_was() {
     assert_eq!(model.outputs()[1].id, output);
 }
 
+/// A tabbed column showing its first tab (focus moved up in it), focus
+/// then on another column: a restarted metator showed the column's last
+/// tab, the window that made itself active as it opened, instead. Found by
+/// the exhaustive run of every triple (`exhaustive.rs`, from "tabbed
+/// column": focus up, focus left, restart).
+#[test]
+fn a_restart_shows_the_tab_that_was_shown() {
+    use super::arb::Step;
+    let mut steps = super::exhaustive::starts()
+        .into_iter()
+        .find(|(name, _, _)| *name == "tabbed column")
+        .expect("a start state")
+        .2;
+    steps.extend([
+        Step::Command(Command::Focus(Direction::Up)),
+        Step::Command(Command::Focus(Direction::Left)),
+        Step::Restart,
+    ]);
+    holds(&steps);
+}
+
