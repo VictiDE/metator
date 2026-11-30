@@ -148,8 +148,17 @@ pub enum Input {
         id: WindowId,
         info: WindowInfo,
     },
-    /// A window committed content of a new size.
+    /// A window committed content of a new size: its choice, or the size
+    /// it was proposed last.
     WindowResized {
+        id: WindowId,
+        size: Size,
+    },
+    /// A window committed content of a new size that answers a proposal
+    /// metator has replaced since (`crate::settle`): what it draws for the
+    /// moment, not its choice. A free window keeps its free size, and it
+    /// is never proposed back (found in a soak run).
+    WindowAnswered {
         id: WindowId,
         size: Size,
     },
@@ -509,6 +518,22 @@ pub struct Model {
     remembered_version: u64,
     /// The user's scripts (`crate::script`): scripted layouts, rules.
     scripts: Option<crate::script::Scripts>,
+    /// Something other than the windows' own commits changed since the
+    /// last targets (an output, the layout, the user, a window's request,
+    /// the settings): the windows' settling counts start again.
+    external: bool,
+    /// What each window was proposed last and how many proposals it got
+    /// since the last external change (`crate::settle`, [`Model::settling`]).
+    settle: BTreeMap<WindowId, Settling>,
+}
+
+/// One window's proposals since the last external change.
+#[derive(Debug, Clone, Copy, PartialEq, Default)]
+struct Settling {
+    /// The size and states it was proposed last.
+    proposed: Option<(Size, [bool; 4])>,
+    /// Proposals since the last external change.
+    count: u32,
 }
 
 impl Model {
@@ -548,12 +573,15 @@ impl Model {
             remembered: BTreeMap::new(),
             remembered_version: 0,
             scripts: None,
+            external: true,
+            settle: BTreeMap::new(),
         }
     }
 
     /// The scripts scripted layouts and script rules ask (none: scripted
     /// layouts use their fallback, script rules do nothing).
     pub fn set_scripts(&mut self, scripts: Option<crate::script::Scripts>) {
+        self.external = true;
         self.scripts = scripts;
     }
 
@@ -593,6 +621,7 @@ impl Model {
     /// The layout new workspaces get, and the layouts the cycle goes
     /// through (all of them when empty). Workspaces that exist keep theirs.
     pub fn set_layouts(&mut self, default: Kind, cycle: &[Kind]) {
+        self.external = true;
         self.default_layout = default;
         self.layout_cycle = if cycle.is_empty() {
             Kind::ALL.to_vec()
@@ -702,6 +731,18 @@ impl Model {
 
     /// Applies one input.
     pub fn apply(&mut self, input: Input) {
+        // What the windows commit and say about themselves is not an
+        // external change (`settling`); everything else is.
+        if !matches!(
+            input,
+            Input::WindowResized { .. }
+                | Input::WindowAnswered { .. }
+                | Input::WindowInfo { .. }
+                | Input::Urgent { .. }
+                | Input::Bell { .. }
+        ) {
+            self.external = true;
+        }
         match input {
             Input::OutputAdded { id, key, area } => self.add_output(id, key, area),
             Input::OutputChanged { id, area } => {
@@ -731,7 +772,8 @@ impl Model {
                     window.info = info;
                 }
             }
-            Input::WindowResized { id, size } => self.window_resized(id, size),
+            Input::WindowResized { id, size } => self.window_resized(id, size, false),
+            Input::WindowAnswered { id, size } => self.window_resized(id, size, true),
             Input::WindowClosed { id } => self.remove_window(id),
             Input::WindowClicked { id } => {
                 if self.is_visible(id) {
@@ -838,6 +880,7 @@ impl Model {
         }
         targets.stack = self.stacking();
         self.grab_effects();
+        self.count_proposals(&targets);
         targets
     }
 
@@ -1315,21 +1358,34 @@ impl Model {
 
     // Windows ----------------------------------------------------------------
 
-    fn window_resized(&mut self, id: WindowId, size: Size) {
+    /// A window committed `size`. `answered`: a late answer to a proposal
+    /// replaced since (`crate::settle`), what the window draws for the
+    /// moment and nothing it chose. Nor is a size the window commits after
+    /// it has had [`crate::settle::LIMIT`] proposals since the last
+    /// external change: past that metator draws what the window commits
+    /// and proposes nothing new, so no client keeps it proposing.
+    fn window_resized(&mut self, id: WindowId, size: Size, answered: bool) {
         let free = self.windows.get(&id).is_some_and(|w| self.uses_free(w));
         let area = self.windows.get(&id).and_then(|w| self.area_of(w.workspace));
         let resizing = self.grab.as_ref().is_some_and(|g| g.window == id && g.is_resize());
-        let restored = self.restored_unsized.remove(&id);
+        let follow = !answered && self.settling(id) < crate::settle::LIMIT;
+        let restored = follow && self.restored_unsized.remove(&id);
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
         window.size = Some(size);
+        if follow {
+            window.chosen = Some(size);
+        }
         // A size of nothing (0 × 0, 1 × 1: some clients commit one while
         // they start) is what the window draws, not a size to take: a free
         // window keeps its free size in that dimension, and one still to be
         // centred waits for a real size.
         let tiny = |v: i32| v <= window::TINY;
-        if restored && !window.centre_on_commit {
+        if !follow {
+            // Drawn where it is, at the size it drew; its free geometry
+            // stays what it was proposed.
+        } else if restored && !window.centre_on_commit {
             // The size a restarted metator learns with a window it takes
             // over: its free geometry is the one its tag kept.
         } else if window.centre_on_commit {
@@ -1363,6 +1419,37 @@ impl Model {
             && grab.window == id
         {
             grab.mark_dirty();
+        }
+    }
+
+    /// How many proposals (a new size or new states) a window got since
+    /// the last external change: an output, the layout, the user, a
+    /// window's request, the settings, a script; not the windows' own
+    /// commits. At most [`crate::settle::LIMIT`] (found in a soak run: a slowly
+    /// painting window and metator chased two sizes for minutes). The
+    /// shell's socket shows it (`windows[].settling`).
+    pub fn settling(&self, id: WindowId) -> u32 {
+        self.settle.get(&id).map_or(0, |s| s.count)
+    }
+
+    /// Counts each window's new proposals in this update's targets.
+    fn count_proposals(&mut self, targets: &Targets) {
+        let external = std::mem::take(&mut self.external);
+        self.settle.retain(|id, _| targets.windows.contains_key(id));
+        for (id, t) in &targets.windows {
+            let proposed = t
+                .rect
+                .map(|r| (r.size(), [t.tiled, t.maximized, t.fullscreen, t.resizing]));
+            let s = self.settle.entry(*id).or_default();
+            if external {
+                s.count = 0;
+            }
+            if proposed.is_some() && s.proposed != proposed && !external {
+                s.count += 1;
+            }
+            if proposed.is_some() {
+                s.proposed = proposed;
+            }
         }
     }
 
@@ -1776,6 +1863,7 @@ impl Model {
     /// Workspaces that were named and are not any more (a settings change)
     /// are ordinary ones again, and go when they are empty.
     pub fn set_named_workspaces(&mut self, named: Vec<NamedWorkspace>) {
+        self.external = true;
         self.named = named;
         let keep: Vec<String> = self.named.iter().map(|n| n.name.clone()).collect();
         for ws in self.workspaces_mut() {
@@ -2840,7 +2928,7 @@ fn sized(rect: IRect, window: &Window, area: Option<IRect>) -> IRect {
         return rect;
     }
     let fallback = area.map(place::fallback_size).unwrap_or_default();
-    let committed = window.size.unwrap_or_default();
+    let committed = window.chosen.unwrap_or_default();
     let pick = |now: i32, committed: i32, fallback: i32| {
         if now >= 1 {
             now

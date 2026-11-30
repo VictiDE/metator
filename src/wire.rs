@@ -79,6 +79,12 @@ pub struct Wire {
     /// Bells rung since the last update, by window identifier (`None`: for
     /// no window), for the shell's socket.
     bells: Vec<Option<String>>,
+    /// The sizes each window was proposed and has not answered yet, in
+    /// content coordinates as they went out (`crate::settle`): which
+    /// proposal a committed size answers.
+    pub(crate) proposals: BTreeMap<WindowId, crate::settle::Proposals>,
+    /// The clock of `proposals`.
+    epoch: std::time::Instant,
     inbox: Inbox,
     ipc: Option<ipc::Server>,
 }
@@ -122,9 +128,16 @@ impl Wire {
             switch_layout: None,
             after: Vec::new(),
             bells: Vec::new(),
+            proposals: BTreeMap::new(),
+            epoch: std::time::Instant::now(),
             inbox,
             ipc,
         })
+    }
+
+    /// The time on the clock of the proposals (`crate::settle`).
+    pub(crate) fn now(&self) -> std::time::Duration {
+        self.epoch.elapsed()
     }
 
     /// The socket the main loop polls for messages from other threads.
@@ -561,6 +574,7 @@ impl Wm {
             },
             Input::WindowClosed { id } => {
                 self.wire.fed_info.remove(&id);
+                self.wire.proposals.remove(&id);
                 self.wire.sent_opacity.remove(&id);
                 self.wire.direct.remove(&id);
                 self.chrome_forget(id);
@@ -568,11 +582,24 @@ impl Wm {
                 input
             }
             // The model works in outer boxes: a committed content size gets
-            // the frame's insets.
-            Input::WindowResized { id, size } => Input::WindowResized {
-                id,
-                size: self.chrome.outer_size(id, size),
-            },
+            // the frame's insets. A late answer to a proposal replaced since
+            // is not the window's choice (`crate::settle`).
+            Input::WindowResized { id, size } => {
+                let now = self.wire.now();
+                let answer = self
+                    .wire
+                    .proposals
+                    .get_mut(&id)
+                    .map_or(crate::settle::Answer::Own, |p| p.committed(size, now));
+                let size = self.chrome.outer_size(id, size);
+                match answer {
+                    crate::settle::Answer::Stale => {
+                        tracing::debug!("window {}: committed {}×{}, a late answer", id.0, size.w, size.h);
+                        Input::WindowAnswered { id, size }
+                    }
+                    _ => Input::WindowResized { id, size },
+                }
+            }
             Input::WindowClicked { id } => {
                 self.chrome_window_clicked(id);
                 input

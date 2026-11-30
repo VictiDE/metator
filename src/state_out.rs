@@ -34,6 +34,19 @@ pub struct State {
     /// The keyboard's layouts and the active one, once the compositor has
     /// said them (`limen_seat_v1.keyboard_layouts`).
     pub keyboard: Option<KeyboardState>,
+    /// How far the windows are from settling (`crate::settle`).
+    pub settling: SettlingState,
+}
+
+/// The proposals (a new size or new states) windows got since the last
+/// external change (an output, the layout, the user, a window's request,
+/// the settings): never more than `limit` (found in a soak run). A window at
+/// the limit is one whose commits metator stopped following.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SettlingState {
+    pub limit: u32,
+    /// By window identifier, the windows that got any.
+    pub windows: std::collections::BTreeMap<String, u32>,
 }
 
 /// The keyboard layouts of the (first) seat: their names as xkb gives them
@@ -326,6 +339,17 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
         attention,
         windows,
         keyboard: None,
+        settling: SettlingState {
+            limit: crate::settle::LIMIT,
+            windows: model
+                .windows()
+                .filter(|w| model.settling(w.id) > 0)
+                .map(|w| {
+                    let id = w.info.identifier.clone().unwrap_or_else(|| format!("{}", w.id.0));
+                    (id, model.settling(w.id))
+                })
+                .collect(),
+        },
     }
 }
 

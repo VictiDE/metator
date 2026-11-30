@@ -987,3 +987,55 @@ fn a_binding_switches_the_keyboard_layout() {
     assert!(log.contains(&Req::KeyboardLayout(1)), "{log:#?}");
     assert_eq!(h.finish(), Exit::Finished);
 }
+
+/// Found in a soak run: a window that answers late. Maximized and back
+/// before it answered, it commits the maximized size after metator has
+/// proposed its own size again, then its own size. Before, metator took
+/// the late answer for the window's choice and proposed it back, then the
+/// other, for minutes; now neither commit is proposed back, and the
+/// shell's socket counts what a window's commits alone made metator
+/// propose (never more than `settle::LIMIT`).
+#[test]
+fn a_late_answer_is_not_proposed_back() {
+    let path = socket_path("settle");
+    let mut h = Harness::new();
+    let socket = path.clone();
+    h.connect_with(stacking(), None, move |o| o.ipc_socket = Some(socket));
+    h.add_output(30, (0, 0, 1920, 1080), (0, 40, 1920, 1040));
+    h.add_seat();
+    h.add_window("w1");
+    h.resize("w1", 800, 600);
+    h.update();
+    h.update();
+    h.window("w1").maximize_requested();
+    let log = h.update();
+    assert!(log.contains(&Req::Propose(s("w1"), 1920, 1040)), "{log:#?}");
+    h.window("w1").unmaximize_requested();
+    let log = h.update();
+    assert!(log.contains(&Req::Propose(s("w1"), 800, 600)), "{log:#?}");
+    h.resize("w1", 1920, 1040);
+    let log = h.update();
+    assert!(
+        !log.iter().any(|r| matches!(r, Req::Propose(..))),
+        "the late answer: {log:#?}"
+    );
+    h.resize("w1", 800, 600);
+    let log = h.update();
+    assert!(!log.iter().any(|r| matches!(r, Req::Propose(..))), "{log:#?}");
+    let mut ipc = Ipc::connect(&path);
+    let settling = &ipc.request("state")["state"]["settling"];
+    assert_eq!(settling["limit"], metator::settle::LIMIT, "{settling}");
+    assert_eq!(settling["windows"], serde_json::json!({}), "{settling}");
+
+    // Sizes of its own, one after another with nothing else changing:
+    // followed `LIMIT` times, then drawn as they come.
+    for i in 1..=5 {
+        h.resize("w1", 800 + 10 * i, 600);
+        let log = h.update();
+        let proposed = log.iter().any(|r| matches!(r, Req::Propose(..)));
+        assert_eq!(proposed, i <= metator::settle::LIMIT as i32, "commit {i}: {log:#?}");
+    }
+    let settling = &ipc.request("state")["state"]["settling"];
+    assert_eq!(settling["windows"]["w1"], metator::settle::LIMIT, "{settling}");
+    assert_eq!(h.finish(), Exit::Finished);
+}

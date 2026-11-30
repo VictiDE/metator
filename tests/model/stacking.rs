@@ -420,7 +420,7 @@ fn the_scratchpad_hides_a_window_and_brings_it_where_one_is() {
 /// Found in a soak run: a client that commits every size it is proposed
 /// times 1.25 (an X11 window on outputs of mixed scales, before limen
 /// reported its size with the viewport) grows until its output's usable
-/// area and no further.
+/// area and no further, however often something else changes meanwhile.
 #[test]
 fn a_window_that_grows_every_size_it_is_told_stops_at_its_output() {
     let mut model = one_free_window();
@@ -428,12 +428,69 @@ fn a_window_that_grows_every_size_it_is_told_stops_at_its_output() {
     for _ in 0..12 {
         let grown = Size::new(proposed.w * 5 / 4, proposed.h * 5 / 4);
         resized(&mut model, 1, grown.w, grown.h);
+        // An external change each round (a click): the settling bound
+        // below starts again.
+        model.apply(Input::WindowClicked { id: w(1) });
         proposed = rect(&model.targets(), 1).size();
     }
     assert_eq!(proposed, Size::new(SCREEN.w, SCREEN.h));
     // A size of its own, smaller, is followed again.
     resized(&mut model, 1, 700, 500);
     assert_eq!(rect(&model.targets(), 1).size(), Size::new(700, 500));
+}
+
+/// Found in a soak run: with nothing else changing, a window's commits alone
+/// get it at most `settle::LIMIT` proposals; what it commits after that is
+/// drawn, not followed, until something else changes.
+#[test]
+fn commits_alone_get_a_window_a_bounded_number_of_proposals() {
+    let mut model = one_free_window();
+    let start = rect(&model.targets(), 1).size();
+    let mut proposed = start;
+    let mut sizes = vec![start];
+    for _ in 0..12 {
+        let grown = Size::new(proposed.w + 10, proposed.h + 10);
+        resized(&mut model, 1, grown.w, grown.h);
+        proposed = rect(&model.targets(), 1).size();
+        if sizes.last() != Some(&proposed) {
+            sizes.push(proposed);
+        }
+    }
+    assert_eq!(sizes.len(), 1 + metator::settle::LIMIT as usize, "{sizes:?}");
+    assert_eq!(model.settling(w(1)), metator::settle::LIMIT);
+    let window = model.window(w(1)).unwrap();
+    assert_eq!(
+        window.size,
+        Some(Size::new(start.w + 40, start.h + 40)),
+        "what it draws"
+    );
+    // Something else changes: followed again, counted from nothing.
+    model.apply(Input::WindowClicked { id: w(1) });
+    model.targets();
+    assert_eq!(model.settling(w(1)), 0);
+    resized(&mut model, 1, 700, 500);
+    assert_eq!(rect(&model.targets(), 1).size(), Size::new(700, 500));
+    assert_eq!(model.settling(w(1)), 1);
+}
+
+/// Found in a soak run: a late answer to a proposal metator has replaced
+/// since is what the window draws, not its choice: its free size stays
+/// what it was proposed last, and nothing is proposed back.
+#[test]
+fn a_late_answer_keeps_the_free_size() {
+    let mut model = one_free_window();
+    let before = rect(&model.targets(), 1);
+    model.apply(Input::WindowAnswered {
+        id: w(1),
+        size: Size::new(before.w + 100, before.h - 50),
+    });
+    let after = rect(&model.targets(), 1);
+    assert_eq!(after, before);
+    assert_eq!(model.settling(w(1)), 0);
+    assert_eq!(
+        model.window(w(1)).unwrap().size,
+        Some(Size::new(before.w + 100, before.h - 50))
+    );
 }
 
 /// A commit far beyond the output (a buffer of 20000 pixels) is proposed

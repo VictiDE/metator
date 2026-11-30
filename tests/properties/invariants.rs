@@ -150,6 +150,17 @@ pub fn check(model: &Model, targets: &Targets, config: &Config) -> Vec<String> {
     geometry(model, targets, config, &mut out);
     stacking(model, targets, &mut out);
     hit_test(model, targets, &mut out);
+    // I-D3: a window gets a bounded number of proposals after the last
+    // external change, whatever it commits (`settle.rs` has the clients).
+    for window in model.windows() {
+        let n = model.settling(window.id);
+        if n > metator::settle::LIMIT {
+            out.push(format!(
+                "I-D3: window {} got {n} proposals since the last external change",
+                window.id.0
+            ));
+        }
+    }
     out
 }
 

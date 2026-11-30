@@ -57,10 +57,12 @@ impl Model {
 
     /// Whether sizes and places are kept and used.
     pub fn set_remember(&mut self, on: bool) {
+        self.external = true;
         self.remember = on;
     }
 
     pub fn set_snap(&mut self, settings: snap::SnapSettings) {
+        self.external = true;
         self.snap = settings;
     }
 

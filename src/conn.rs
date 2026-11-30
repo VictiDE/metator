@@ -631,6 +631,12 @@ impl Wm {
                 if window.sent.proposed != Some(rect.size()) {
                     window.proxy.propose_size(rect.w.max(0), rect.h.max(0));
                     window.sent.proposed = Some(rect.size());
+                    let now = self.wire.now();
+                    self.wire
+                        .proposals
+                        .entry(*id)
+                        .or_default()
+                        .proposed(rect.size(), window.dimensions, now);
                 }
             }
             let states = wire::states(target);

@@ -122,6 +122,10 @@ pub struct Window {
     pub free: Option<IRect>,
     /// The content size the window last committed, if it has.
     pub size: Option<Size>,
+    /// The last size it committed that the model followed (`size` but for
+    /// late answers and what it commits past the settling limit,
+    /// `crate::settle`): what a target of no size falls back to.
+    pub chosen: Option<Size>,
     pub info: WindowInfo,
     /// Maximized: a free window covers the usable area of its output; a
     /// tiled window's column takes the full width.
@@ -212,6 +216,7 @@ impl Window {
             slot: None,
             free: None,
             size: None,
+            chosen: None,
             info: WindowInfo::default(),
             maximized: false,
             fullscreen: false,

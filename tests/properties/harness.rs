@@ -134,6 +134,14 @@ pub struct World {
     /// Windows closed in an earlier update, and in this one.
     closed_earlier: std::collections::BTreeSet<WindowId>,
     closed_now: Vec<WindowId>,
+    /// External changes given to the model so far: every input but what
+    /// windows commit and say about themselves, and every setting
+    /// (`Model::settling` counts proposals since the last one).
+    pub external: usize,
+    /// Every update's targets are kept here while `record` is on (the
+    /// clients of `settle.rs` get each update's proposals).
+    pub record: bool,
+    pub recorded: Vec<Targets>,
 }
 
 impl World {
@@ -155,11 +163,24 @@ impl World {
             seen_free: BTreeMap::new(),
             closed_earlier: Default::default(),
             closed_now: Vec::new(),
+            external: 0,
+            record: false,
+            recorded: Vec::new(),
         }
     }
 
     pub fn apply(&mut self, input: Input) {
         self.log.push(format!("{input:?}"));
+        if !matches!(
+            input,
+            Input::WindowResized { .. }
+                | Input::WindowAnswered { .. }
+                | Input::WindowInfo { .. }
+                | Input::Urgent { .. }
+                | Input::Bell { .. }
+        ) {
+            self.external += 1;
+        }
         if let Input::WindowClosed { id } = input {
             if self.live.contains(&id) {
                 self.closed_now.push(id);
@@ -209,6 +230,9 @@ impl World {
         self.protocol
             .update(&effects, &self.model, &self.closed_earlier, &mut self.violations);
         self.closed_earlier.extend(self.closed_now.drain(..));
+        if self.record {
+            self.recorded.push(targets.clone());
+        }
         targets
     }
 
@@ -652,6 +676,7 @@ impl World {
 
     pub fn configure(&mut self, cfg: Cfg) {
         self.log.push(format!("{cfg:?}"));
+        self.external += 1;
         match cfg {
             Cfg::Params(p) => {
                 self.config.params = p;
