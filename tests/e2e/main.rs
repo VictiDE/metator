@@ -34,6 +34,7 @@ mod outputs;
 mod polish;
 mod restart;
 mod script;
+mod sizing;
 mod stall;
 mod strip;
 mod wm2;
