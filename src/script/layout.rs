@@ -304,6 +304,13 @@ impl Scripted {
             let r = from_script.unwrap_or(fallback[i]);
             raw.push(r);
             let r = if half > 0.0 { r.inset(half) } else { r };
+            // Never below the minimum tile, as in every layout.
+            let (gap, outer) = if self.gaps() {
+                (self.params.gap, self.params.outer_gap)
+            } else {
+                (0.0, 0.0)
+            };
+            let r = crate::layout::hold_minimum(r, area, gap, outer);
             let min = self.facts.get(&window).map_or_else(Default::default, |f| f.min);
             let (r, why) = validate::clamp(r, area, min);
             if let (Some(why), true) = (why, from_script.is_some()) {

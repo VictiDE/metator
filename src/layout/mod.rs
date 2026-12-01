@@ -358,6 +358,48 @@ impl Limits {
     }
 }
 
+/// The smallest a tile is each way, in logical pixels, where the area holds
+/// that much (the smallest size a free window is resized to too): no tile
+/// collapses to nothing, which a window would be proposed as "choose your
+/// own size". In scrolling columns a column is at least this wide and a
+/// gap, so columns too narrow for the area's width go past its edge and
+/// the strip scrolls to them; in the other layouts a tile whose cell is
+/// smaller is held at this size ([`hold_minimum`]).
+pub const MIN_TILE: f64 = 32.0;
+
+/// A tile of a layout with gaps `gap` and `outer_gap` in `area`, held at
+/// the minimum size each way: [`MIN_TILE`], or all of the area within the
+/// outer gap where that is smaller (all of the area where the outer gap
+/// leaves nothing). A smaller tile (a cell narrower than the minimum and a
+/// gap: a deep spiral, many rows in a column, a crowded output) grows about
+/// its middle; one whose cell lies in the area is kept inside the outer
+/// gap, over its neighbours if need be. A tile off the area (a column
+/// scrolled away) is not moved.
+pub fn hold_minimum(tile: Rect, area: Rect, gap: f64, outer_gap: f64) -> Rect {
+    let axis = |at: f64, len: f64, area_at: f64, area_len: f64| -> (f64, f64) {
+        let (lo, span) = if area_len - 2.0 * outer_gap > 0.0 {
+            (area_at + outer_gap, area_len - 2.0 * outer_gap)
+        } else {
+            (area_at, area_len.max(0.0))
+        };
+        let min = MIN_TILE.min(span);
+        if !at.is_finite() || !len.is_finite() || len >= min {
+            return (at, len);
+        }
+        let mut start = at + len / 2.0 - min / 2.0;
+        // Its cell (the tile and half a gap around it) in the area: kept
+        // inside the outer gap.
+        let (cells_lo, cells_hi) = (lo - gap / 2.0, lo + span + gap / 2.0);
+        if at >= cells_lo.min(area_at) - 1e-6 && at + len <= cells_hi.max(area_at + area_len) + 1e-6 {
+            start = start.min(lo + span - min).max(lo);
+        }
+        (start, min)
+    };
+    let (x, w) = axis(tile.x, tile.w, area.x, area.w);
+    let (y, h) = axis(tile.y, tile.h, area.y, area.h);
+    Rect::new(x, y, w, h)
+}
+
 /// What [`Layout::arrange`] returns.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Arrangement {

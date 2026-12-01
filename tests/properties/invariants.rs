@@ -596,10 +596,23 @@ fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<Str
             .filter(|w| targets.windows[w].tiled && targets.windows[w].visible && Some(*w) != dragged)
             .filter_map(|w| Some((w, model.window(w)?.slot?)))
             .collect();
+        // I-L10: no tile below the minimum each way (or the area within
+        // the outer gap, where that is less), to a grid step.
+        let span = |len: i32| {
+            let inner = f64::from(len) - 2.0 * params.outer_gap;
+            if inner > 0.0 { inner } else { f64::from(len.max(0)) }
+        };
+        let least = |len: i32| (metator::layout::MIN_TILE.min(span(len)) - 4.0).floor() as i32;
         for &(w, slot) in &tiled {
-            // A tile thinner than the gap collapses inside its cell, which
-            // may reach into the outer gap (tests/properties/layout.rs).
-            // (A tile collapsed to nothing is a pixel: I-G9.)
+            let window = model.window(w).expect("listed");
+            if !(window.maximized || window.fullscreen) && (slot.w < least(area.w) || slot.h < least(area.h)) {
+                out.push(format!(
+                    "I-L10: {w:?}'s slot {slot:?} is below the minimum tile in {area:?}"
+                ));
+            }
+        }
+        for &(w, slot) in &tiled {
+            // (A tile on an output of a few pixels is a pixel: I-G9.)
             if !roomy || slot.w <= 1 || slot.h <= 1 {
                 continue;
             }
@@ -667,9 +680,11 @@ fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<Str
                 if !columns && (max(a) || max(b)) {
                     continue;
                 }
-                // Tiles collapsed to a pixel (more windows than the area
-                // has room for, I-G9) may lie on each other.
-                let collapsed = |r: IRect| r.w <= 1 || r.h <= 1;
+                // Tiles held at the minimum (cells smaller than it: more
+                // windows than the area has room for, I-L10) may lie on
+                // each other, to the grid's rounding.
+                let held = metator::layout::MIN_TILE as i32 + 8;
+                let collapsed = |r: IRect| r.w <= held || r.h <= held;
                 if collapsed(ra) || collapsed(rb) {
                     continue;
                 }

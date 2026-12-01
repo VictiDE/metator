@@ -9,6 +9,10 @@
 //! For scrolling columns this has a pleasant consequence: a column of width
 //! 0.5 is half the area including its share of the gap, so two of them fill
 //! the screen exactly with the gaps between and around them.
+//!
+//! No tile is smaller than [`super::MIN_TILE`] each way where the area
+//! holds that much: a tile whose cell leaves less once the gaps are taken
+//! is held at that size ([`super::hold_minimum`]).
 
 use crate::geom::{PointF, Rect};
 use crate::model::WindowId;
@@ -81,11 +85,13 @@ impl<L: Layout> Layout for Gaps<L> {
         self.inner.set_params(params);
     }
 
+    /// The inner layout's cells less half a gap each side, but never below
+    /// the minimum tile ([`super::hold_minimum`]).
     fn arrange(&self, area: Rect, scroll: f64) -> Arrangement {
         let half = self.gap / 2.0;
         let mut arrangement = self.inner.arrange(self.inner_area(area), scroll);
         for tile in &mut arrangement.tiles {
-            tile.rect = tile.rect.inset(half);
+            tile.rect = super::hold_minimum(tile.rect.inset(half), area, self.gap, self.outer_gap);
         }
         arrangement
     }
