@@ -535,8 +535,8 @@ fn a_stacked_window_gets_a_title_bar_and_keeps_it_maximized() {
 #[test]
 fn minimize_hides_until_the_switcher_brings_it_back() {
     let (mut h, stage) = Harness::with_stage();
-    h.add_window("w1").dimensions(400, 300);
-    h.add_window("w2").dimensions(300, 300);
+    h.add_window("w1").dimensions(400, 300, 0);
+    h.add_window("w2").dimensions(300, 300, 0);
     let log = h.update();
     let surface = decoration_surface(&log, "w2");
     let scene = stage.scene_on(surface);
@@ -1159,8 +1159,8 @@ fn a_modal_dialog_takes_the_focus_its_parent_is_given() {
 #[test]
 fn a_tabbed_column_s_frame_names_its_tabs_and_a_click_on_one_shows_it() {
     let (mut h, stage) = Harness::with_stage();
-    h.add_window("w1").dimensions(944, 1020);
-    h.add_window("w2").dimensions(944, 1020);
+    h.add_window("w1").dimensions(944, 1020, 0);
+    h.add_window("w2").dimensions(944, 1020, 0);
     let log = h.update();
     let surface = decoration_surface(&log, "w2");
     let scene = stage.scene_on(surface);

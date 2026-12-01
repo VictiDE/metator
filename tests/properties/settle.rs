@@ -6,11 +6,14 @@
 //! worse: late (configures pile up and are answered steps later), only the
 //! last of a batch (xdg clients ack the newest configure they have), out of
 //! order, rounded to a cell grid (terminals), clamped to size hints of
-//! their own, ignoring proposals, and resizing themselves. Their commits
-//! go through `settle::Proposals` as the connection's do (a late answer to
-//! a replaced proposal becomes `Input::WindowAnswered`), between random
-//! steps of the whole alphabet (`arb::step`, without restarts), and on
-//! fractional and mixed scales (`arb::Scaled`).
+//! their own, ignoring proposals, and resizing themselves. Each commit
+//! carries the serial of the proposal it answers, as limen reports it in
+//! `dimensions` since the sixth revision (0 for a size of its own), and
+//! an answer with the size the client already had is reported too; the
+//! commits go through `settle::Proposals` as the connection's do (a late
+//! answer to a replaced proposal becomes `Input::WindowAnswered`), between
+//! random steps of the whole alphabet (`arb::step`, without restarts), and
+//! on fractional and mixed scales (`arb::Scaled`).
 
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Duration;
@@ -89,21 +92,21 @@ struct Client {
     shape: Shape,
     /// What it committed last.
     size: Size,
-    /// Configures it has and has not answered yet, oldest first.
-    queue: VecDeque<Size>,
+    /// Configures it has and has not answered yet, oldest first: the
+    /// proposal's serial and size.
+    queue: VecDeque<(u32, Size)>,
+    /// The serial limen last reported with a commit of it.
+    reported: u32,
     /// The size the connection proposed last (it sends only changes).
     sent: Option<Size>,
     /// The connection's side (`crate::settle`).
     proposals: Proposals,
     /// Since the last external change it misbehaved (out of order, a size
-    /// of its own), more was in flight than the connection keeps, a
-    /// proposal waited longer than they are kept, or what it was told
-    /// before it misbehaved was still in flight: only the bound holds.
+    /// of its own), or what it was told before it misbehaved was still in
+    /// flight: only the bound holds.
     unruly: bool,
     /// It misbehaved, and has not answered everything since.
     taint: bool,
-    /// When its oldest unanswered configure was sent.
-    oldest_at: Option<Duration>,
 }
 
 /// What a client does in one step.
@@ -168,6 +171,8 @@ struct Run {
     clients: BTreeMap<WindowId, Client>,
     shapes: Vec<Shape>,
     now: Duration,
+    /// The connection's last `propose_size` serial.
+    serial: u32,
     /// External changes the model had at the last update.
     external: usize,
     /// Each window's last proposal (size and states) and how many it got
@@ -188,6 +193,7 @@ impl Run {
             clients: BTreeMap::new(),
             shapes,
             now: Duration::ZERO,
+            serial: 0,
             external: 0,
             proposed: BTreeMap::new(),
             trace: None,
@@ -222,11 +228,11 @@ impl Run {
                         shape,
                         size,
                         queue: VecDeque::new(),
+                        reported: 0,
                         sent: None,
                         proposals: Proposals::default(),
                         unruly: own,
                         taint: own,
-                        oldest_at: None,
                     },
                 );
             }
@@ -269,16 +275,17 @@ impl Run {
             }
             // A client that answers every proposal in order with exactly
             // the size proposed (a soak run's slow stubs) is proposed
-            // nothing after an external change but, once, a size it took cut
-            // to its usable area (a drag may propose more): no late answer is
-            // fed back. One that rounds or clamps may get its rounding
-            // taken, and the bound above holds for it (several proposals
-            // of one size in flight, answered by a size that coincides
-            // with a later one, cannot be told apart from sizes alone).
+            // nothing after an external change but, once, a size it took
+            // cut to its usable area (a drag may propose more): no late
+            // answer is fed back, and the serials say which proposal a
+            // commit answers however many are in flight. One that rounds or
+            // clamps has its answer followed, and may answer that again
+            // otherwise (its cells of a size cut to the usable area): the
+            // bound above holds for it.
             if !client.unruly && matches!(client.shape, Shape::Exact) && count > 1 {
                 errors.push(format!(
-                    "I-D3: window {} (answering in order with the sizes proposed) got {count} proposals since the last external change",
-                    id.0
+                    "I-D3: window {} (answering in order, {:?}) got {count} proposals since the last external change",
+                    id.0, client.shape
                 ));
             }
         }
@@ -301,12 +308,9 @@ impl Run {
                 && client.sent != Some(rect.size())
             {
                 client.sent = Some(rect.size());
-                let current = (client.size != Size::default()).then_some(client.size);
-                client.proposals.proposed(rect.size(), current, self.now);
-                if client.queue.is_empty() {
-                    client.oldest_at = Some(self.now);
-                }
-                client.queue.push_back(rect.size());
+                self.serial += 1;
+                client.proposals.proposed(self.serial);
+                client.queue.push_back((self.serial, rect.size()));
                 if let Some(trace) = &mut self.trace {
                     trace.push(format!(
                         "  propose {} {}x{} (settling {})",
@@ -316,28 +320,28 @@ impl Run {
                         self.world.model.settling(*id)
                     ));
                 }
-                if client.queue.len() > settle::HISTORY {
-                    client.unruly = true;
-                    client.taint = true;
-                }
             }
         }
     }
 
-    /// A client commits `size`: through the connection's record to the
-    /// model, as an answer or a choice. Nothing if it is the size it has
-    /// (limen reports changes only).
-    fn commit(&mut self, id: WindowId, size: Size) {
-        let now = self.now;
+    /// A client commits `size`, answering the proposal of `serial` (0: a
+    /// size of its own): through the connection's record to the model, as
+    /// an answer or a choice. Nothing if it is the size it has and answers
+    /// no newer proposal than limen last reported (limen reports a new
+    /// size, and an answer to a newer proposal with the same size).
+    fn commit(&mut self, id: WindowId, size: Size, serial: u32) {
         let Some(client) = self.clients.get_mut(&id) else {
             return;
         };
-        if size == client.size {
+        if size == client.size && (serial == 0 || serial <= client.reported) {
             return;
         }
         client.size = size;
-        let answer = client.proposals.committed(size, now);
-        self.note(|| format!("  commit {} {}x{}: {answer:?}", id.0, size.w, size.h));
+        if serial != 0 {
+            client.reported = serial;
+        }
+        let answer = client.proposals.committed(size, serial);
+        self.note(|| format!("  commit {} {}x{} #{serial}: {answer:?}", id.0, size.w, size.h));
         self.world.sizes.insert(id, size);
         self.world.apply(match answer {
             Answer::Stale => Input::WindowAnswered { id, size },
@@ -348,56 +352,47 @@ impl Run {
     fn client(&mut self, index: usize, act: Act) -> Option<()> {
         let id = self.world.window(index)?;
         let scales = self.world.scales_of(id);
-        let now = self.now;
         let client = self.clients.get_mut(&id)?;
-        if client
-            .oldest_at
-            .is_some_and(|at| now.saturating_sub(at) > settle::EXPIRY)
-        {
-            client.unruly = true;
-            client.taint = true;
-        }
         let (shape, current) = (client.shape, client.size);
-        let size = match act {
+        let (size, serial) = match act {
             Act::Oldest => {
-                let p = client.queue.pop_front()?;
-                shape.answer(p, current)
+                let (serial, p) = client.queue.pop_front()?;
+                (shape.answer(p, current), serial)
             }
             Act::Newest => {
-                let p = client.queue.pop_back()?;
+                let (serial, p) = client.queue.pop_back()?;
                 client.queue.clear();
-                shape.answer(p, current)
+                (shape.answer(p, current), serial)
             }
             Act::OutOfOrder(n) => {
                 if client.queue.len() < 2 {
                     return None;
                 }
-                let p = client.queue.remove(1 + n % (client.queue.len() - 1))?;
+                let (serial, p) = client.queue.remove(1 + n % (client.queue.len() - 1))?;
                 client.unruly = true;
                 client.taint = true;
-                shape.answer(p, current)
+                (shape.answer(p, current), serial)
             }
             Act::Own(size) => {
                 client.unruly = true;
                 client.taint = true;
-                size
+                (size, 0)
             }
             Act::Scaled(how) => {
-                let p = client.queue.pop_front()?;
+                let (serial, p) = client.queue.pop_front()?;
                 // Not the size proposed: only the bound holds for it.
                 client.unruly = true;
                 client.taint = true;
                 let (scale, least) = scales;
-                how.answer(shape.answer(p, current), scale, least)
+                (how.answer(shape.answer(p, current), scale, least), serial)
             }
         };
-        client.oldest_at = (!client.queue.is_empty()).then_some(now);
         if client.queue.is_empty() && !matches!(act, Act::Own(_) | Act::Scaled(_)) {
             // Everything it was told is answered: nothing of before is in
             // flight any more.
             client.taint = false;
         }
-        self.commit(id, size);
+        self.commit(id, size, serial);
         Some(())
     }
 

@@ -218,6 +218,9 @@ pub struct WindowState {
     pub resource: LimenWindowV1,
     pub closed: bool,
     pub has_node: bool,
+    /// The proposals not answered yet, oldest first: serial, width, height
+    /// (`Harness::resize` answers them as a client acks configures).
+    pub proposals: Vec<(u32, i32, i32)>,
 }
 
 #[derive(Debug)]
@@ -440,6 +443,19 @@ impl GlobalDispatch<LimenWindowManagerV1, ()> for Fake {
         init: &mut DataInit<'_, Self>,
     ) {
         let manager = init.init(resource, ());
+        let revision = limen_protocols::window_management::REVISION;
+        if manager.version() != revision {
+            state.errors.push("revision".into());
+            manager.post_error(
+                limen_window_manager_v1::Error::Revision,
+                format!(
+                    "this compositor speaks revision {revision} of limen_window_management_v1; \
+                     the window manager bound version {}",
+                    manager.version()
+                ),
+            );
+            return;
+        }
         if state.manager.as_ref().is_some_and(|m| m.is_alive()) {
             state.errors.push("already_bound".into());
             manager.post_error(
@@ -448,6 +464,7 @@ impl GlobalDispatch<LimenWindowManagerV1, ()> for Fake {
             );
             return;
         }
+        manager.capabilities(limen_window_manager_v1::Capabilities::NestedPopups);
         state.manager = Some(manager);
         state.in_update = false;
     }
@@ -564,11 +581,20 @@ impl Dispatch<LimenWindowV1, WindowData> for Fake {
                         state.record(Req::DecorationMode(name, mode));
                     }
                     Request::Close => state.record(Req::Close(name)),
-                    Request::ProposeSize { width, height } => {
+                    Request::ProposeSize { width, height, serial } => {
                         if width < 0 || height < 0 {
                             state.errors.push(format!("invalid_size: {name} {width}x{height}"));
                             window.post_error(limen_window_v1::Error::InvalidSize, "negative proposed size");
                             return;
+                        }
+                        if serial == 0 {
+                            state.violations.push(format!("{name}: proposed with serial 0"));
+                        }
+                        if let Some(w) = state.windows.get_mut(&name) {
+                            if w.proposals.last().is_some_and(|&(last, ..)| serial <= last) {
+                                state.violations.push(format!("{name}: serial {serial} does not grow"));
+                            }
+                            w.proposals.push((serial, width, height));
                         }
                         state.record(Req::Propose(name, width, height));
                     }

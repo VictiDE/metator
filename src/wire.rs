@@ -18,7 +18,8 @@
 //!   key from the start ([`crate::mirror::MirrorOutput::key`]), and a name
 //!   that changes later goes to the model as [`Input::OutputKey`]. Without
 //!   a name the key is the wl_output global's name. The whole output's
-//!   geometry goes in as [`Input::OutputGeometry`].
+//!   geometry goes in as [`Input::OutputGeometry`], its scale as
+//!   [`Input::OutputScale`].
 //! - **Extra targets.** States (maximized, fullscreen, resizing, tiled),
 //!   opacity, and hiding top-layer surfaces (the bar) on outputs that show
 //!   a fullscreen window: limen draws top layers above every node, and its
@@ -84,11 +85,12 @@ pub struct Wire {
     /// Bells rung since the last update, by window identifier (`None`: for
     /// no window), for the shell's socket.
     bells: Vec<Option<String>>,
-    /// The sizes each window was proposed and has not answered yet, in
-    /// content coordinates as they went out (`crate::settle`): which
+    /// The newest proposal each window was sent (`crate::settle`): which
     /// proposal a committed size answers.
     pub(crate) proposals: BTreeMap<WindowId, crate::settle::Proposals>,
-    /// The clock of `proposals`.
+    /// The serials of `propose_size`.
+    pub(crate) serials: crate::settle::Serials,
+    /// The clock of `hint_pace`.
     epoch: std::time::Instant,
     inbox: Inbox,
     ipc: Option<ipc::Server>,
@@ -136,13 +138,14 @@ impl Wire {
             after: Vec::new(),
             bells: Vec::new(),
             proposals: BTreeMap::new(),
+            serials: Default::default(),
             epoch: std::time::Instant::now(),
             inbox,
             ipc,
         })
     }
 
-    /// The time on the clock of the proposals (`crate::settle`).
+    /// The time on the connection's clock (`crate::hint_pace`).
     pub(crate) fn now(&self) -> std::time::Duration {
         self.epoch.elapsed()
     }
@@ -517,6 +520,12 @@ impl Wm {
                 self.model.apply(Input::OutputGeometry { id, rect: geometry });
                 self.wire.fed_geometry.insert(id, geometry);
             }
+            if self.model.outputs().iter().find(|o| o.id == id).map(|o| o.scale) != Some(output.scale120) {
+                self.model.apply(Input::OutputScale {
+                    id,
+                    scale: output.scale120,
+                });
+            }
             if let Some(name) = &output.name
                 && self.wire.fed_keys.get(&id) != Some(name)
             {
@@ -603,24 +612,15 @@ impl Wm {
                 self.model.window(id)?;
                 input
             }
-            // The model works in outer boxes: a committed content size gets
-            // the frame's insets. A late answer to a proposal replaced since
-            // is not the window's choice (`crate::settle`).
+            // A window's size stated again (its frame's insets became
+            // known): taken as its commit was (`crate::settle`).
             Input::WindowResized { id, size } => {
-                let now = self.wire.now();
                 let answer = self
                     .wire
                     .proposals
-                    .get_mut(&id)
-                    .map_or(crate::settle::Answer::Own, |p| p.committed(size, now));
-                let size = self.chrome.outer_size(id, size);
-                match answer {
-                    crate::settle::Answer::Stale => {
-                        tracing::debug!("window {}: committed {}×{}, a late answer", id.0, size.w, size.h);
-                        Input::WindowAnswered { id, size }
-                    }
-                    _ => Input::WindowResized { id, size },
-                }
+                    .get(&id)
+                    .map_or(crate::settle::Answer::Own, |p| p.restated(size));
+                self.answer_input(id, size, answer)
             }
             Input::WindowClicked { id } => {
                 self.chrome_window_clicked(id);
@@ -628,6 +628,29 @@ impl Wm {
             }
             input => input,
         })
+    }
+
+    /// A window committed `size` answering the proposal of `serial`: the
+    /// model's input for it. A late answer to a proposal replaced since is
+    /// not the window's choice (`crate::settle`; found in a soak run).
+    /// `None` for a window the model does not have (it came and went
+    /// between two updates).
+    pub(crate) fn committed(&mut self, id: WindowId, size: crate::geom::Size, serial: u32) -> Option<Input> {
+        self.model.window(id)?;
+        let answer = self.wire.proposals.entry(id).or_default().committed(size, serial);
+        Some(self.answer_input(id, size, answer))
+    }
+
+    /// The model works in outer boxes: a committed content size gets the
+    /// frame's insets.
+    fn answer_input(&self, id: WindowId, size: crate::geom::Size, answer: crate::settle::Answer) -> Input {
+        let size = self.chrome.outer_size(id, size);
+        if answer.followed() {
+            Input::WindowResized { id, size }
+        } else {
+            tracing::debug!("window {}: committed {}×{}, a late answer", id.0, size.w, size.h);
+            Input::WindowAnswered { id, size }
+        }
     }
 
     /// After focus: pointer bindings on new seats, opacity, the layers a

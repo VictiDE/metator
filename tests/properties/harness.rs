@@ -770,6 +770,10 @@ impl World {
                     area: s.area(),
                 });
                 self.apply(Input::OutputGeometry { id, rect: s.geometry });
+                self.apply(Input::OutputScale {
+                    id,
+                    scale: arb::scale120(s.scale),
+                });
                 self.slots[slot] = Some(s);
             }
             Out::Remove(slot) => {
@@ -801,6 +805,10 @@ impl World {
                     self.apply(Input::OutputPrimary { id, primary: true });
                 }
                 self.apply(Input::OutputGeometry { id, rect: old.geometry });
+                self.apply(Input::OutputScale {
+                    id,
+                    scale: arb::scale120(old.scale),
+                });
                 self.apply(Input::OutputRemoved { id: old.id });
                 self.slots[slot] = Some(Slot { id, ..old });
             }
@@ -889,8 +897,9 @@ impl World {
             return;
         };
         s.set(geom);
-        let (id, rect, area) = (s.id, s.geometry, s.area());
+        let (id, rect, area, scale) = (s.id, s.geometry, s.area(), arb::scale120(s.scale));
         self.apply(Input::OutputGeometry { id, rect });
+        self.apply(Input::OutputScale { id, scale });
         self.apply(Input::OutputChanged { id, area });
     }
 
@@ -990,6 +999,10 @@ impl World {
             model.apply(Input::OutputGeometry {
                 id: slot.id,
                 rect: output.geometry,
+            });
+            model.apply(Input::OutputScale {
+                id: slot.id,
+                scale: output.scale,
             });
         }
         for &id in &targets.stack {
