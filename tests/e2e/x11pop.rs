@@ -501,6 +501,14 @@ fn x11_toasts_stay_where_they_ask() {
     x.unmap(t5);
     x.unmap(main);
 
+    // limen stopped as the session does (SIGTERM): it takes its X display's
+    // lock file and sockets in /tmp with it, which the SIGKILL of the
+    // session's end would leave behind.
+    drop(x);
+    // SAFETY: kill(2) on a child of this process, which it has not reaped.
+    unsafe { libc::kill(s.limen.id() as i32, libc::SIGTERM) };
+    let _ = s.limen.wait();
+
     eprintln!("x11pop: seen:\n{}", r.seen);
     assert!(
         r.wrong.is_empty(),
