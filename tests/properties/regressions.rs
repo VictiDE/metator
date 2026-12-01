@@ -241,6 +241,9 @@ fn a_restored_window_leaves_the_view_on_the_focused_one() {
 
 /// Parents announced in a loop (a window naming its own dialog) make no
 /// loop: a restart used to hang focusing a modal dialog's modal parent.
+/// The claim made on a window not there yet is the one dropped (windows
+/// come to a restarted metator in stacking order, a parent before its
+/// dialogs): 2 is 1's dialog, and 1's later claim on 2 is dropped too.
 #[test]
 fn parents_never_form_a_loop() {
     let mut model = model(Mode::Tiling);
@@ -260,10 +263,84 @@ fn parents_never_form_a_loop() {
     model.apply(Input::WindowClicked { id: w(2) });
     let targets = model.targets();
     assert!(targets.focus.is_some());
-    assert_eq!(model.window(w(2)).unwrap().info.parent, None);
+    assert_eq!(model.window(w(1)).unwrap().info.parent, None);
+    assert_eq!(model.window(w(2)).unwrap().info.parent, Some(w(1)));
+}
+
+/// A loop of three parents, closed by the bottom window after the others
+/// opened (dropped then), comes back to a restarted metator, which is told
+/// of the windows in stacking order with the parents their clients name:
+/// the claim on a window announced later is dropped, the same one as
+/// before, and every dialog keeps its parent. The first claim used to be
+/// kept, and the top window lost its parent instead (the general case of
+/// `a_restart_keeps_a_fullscreen_window_with_a_dialog_in_its_place`).
+#[test]
+fn a_loop_of_parents_is_broken_after_a_restart_where_it_was() {
+    let child_of = |p: Option<u64>| WindowInfo {
+        parent: p.map(w),
+        ..WindowInfo::default()
+    };
+    let mut old = model(Mode::Tiling);
+    open_with(&mut old, 1, child_of(None));
+    open_with(&mut old, 2, child_of(Some(1)));
+    open_with(&mut old, 3, child_of(Some(2)));
+    old.apply(Input::WindowInfo {
+        id: w(1),
+        info: child_of(Some(3)),
+    });
+    let parents =
+        |model: &Model| -> Vec<Option<WindowId>> { (1..=3).map(|n| model.window(w(n)).unwrap().info.parent).collect() };
+    let kept = vec![None, Some(w(1)), Some(w(2))];
+    assert_eq!(parents(&old), kept);
+    let stack = old.targets().stack;
+    assert_eq!(stack, vec![w(1), w(2), w(3)]);
+    // The clients still name 1 → 3 → 2 → 1.
+    let mut restarted = model(Mode::Tiling);
+    let named = [Some(3), Some(1), Some(2)];
+    for id in stack {
+        open_with(&mut restarted, id.0, child_of(named[id.0 as usize - 1]));
+    }
+    assert_eq!(parents(&restarted), kept);
 }
 
 // Focus ----------------------------------------------------------------
+
+/// A sticky window whose output goes stays with the output that takes its
+/// workspaces, also when an output comes on the same connector in the same
+/// update: until the next targets carried it to the shown workspace, it
+/// stayed on a workspace that is not shown, which the new output took back
+/// with it. One update ends as two do (the general case of
+/// `a_sticky_dialog_stays_with_the_focused_output_when_its_output_is_replaced`).
+#[test]
+fn a_sticky_window_stays_where_its_output_went_when_the_connector_comes_back_at_once() {
+    let run = |at_once: bool| {
+        let mut model = model(Mode::Tiling);
+        output(&mut model, 2, "HDMI-A-1", IRect::new(640, 0, 640, 480));
+        open(&mut model, 1);
+        command(&mut model, Command::ToggleSticky);
+        open(&mut model, 2);
+        model.targets();
+        model.apply(Input::OutputRemoved { id: OutputId(1) });
+        if !at_once {
+            model.targets();
+        }
+        output(&mut model, 3, "DP-1", IRect::new(0, 0, 640, 480));
+        model.targets();
+        let output_of = |n: u64| model.output_of(model.window(w(n)).unwrap().workspace).map(|o| o.id);
+        let focus = model.focus();
+        if let Some(f) = focus {
+            assert_eq!(output_of(f.0), model.focused_output(), "I-F2, at once: {at_once}");
+        }
+        (output_of(1), output_of(2), focus, model.focused_output())
+    };
+    let two = run(false);
+    assert_eq!(
+        two.0,
+        Some(OutputId(2)),
+        "the sticky window stays on the output that took it"
+    );
+    assert_eq!(run(true), two);
+}
 
 /// A window on every workspace is focused on a workspace that has nothing
 /// else.
@@ -1235,10 +1312,14 @@ fn a_restart_does_not_apply_a_rules_column_width_again() {
 /// output at scale 1. A restarted metator put it 8 px in, at the gaps
 /// (I-R3). Found by
 /// `a_layout_switch_and_back_restores_layouts_without_state` at 60000
-/// cases. It fails on main (0b13da4) as on the sixth revision's branch:
-/// not the pixel grid's (scale 1).
+/// cases; it failed on main (0b13da4) as well. The old metator had dropped
+/// the window's late claim on its dialog; the restarted one was told of it
+/// first (stacking order) naming the dialog, not there yet, and the dialog
+/// then lost its claim instead: the fullscreen window became a dialog of
+/// a window that was not its own, and no longer covered its output with
+/// the focus on that one. A claim on a window not open yet is now the one
+/// dropped (`a_loop_of_parents_is_broken_after_a_restart_where_it_was`).
 #[test]
-#[ignore = "pending: a restart moves a fullscreen window in a loop of parents (also on main)"]
 fn a_restart_keeps_a_fullscreen_window_with_a_dialog_in_its_place() {
     use super::arb::{InfoSpec, OpenSpec, Step};
     let dialog = Step::Open(OpenSpec {
@@ -1268,11 +1349,16 @@ fn a_restart_keeps_a_fullscreen_window_with_a_dialog_in_its_place() {
 /// yet. The focus stayed on a window of the second output while the
 /// focused output became the first (I-F2). Found by
 /// `a_layout_switch_and_back_restores_layouts_without_state` at 60000
-/// cases. It fails on main (0b13da4) as on the sixth revision's branch:
-/// not the pixel grid's (stacking mode: no tiles).
+/// cases; it failed on main (0b13da4) as well. The removal handed the
+/// first output's workspaces to the second, the sticky dialog on one that
+/// is not shown until the next targets carry it; focus went through the
+/// parent to it. The output that came on the first's connector in the same
+/// update took that workspace back, and showed it: the dialog went along,
+/// still focused, to an output that was not the focused one. Sticky
+/// windows are now carried when their output goes
+/// (`a_sticky_window_stays_where_its_output_went_when_the_connector_comes_back_at_once`).
 #[test]
-#[ignore = "pending: focus left on another output when an output without a size replaces one (also on main)"]
-fn the_focused_output_follows_the_focus_when_an_empty_output_comes() {
+fn a_sticky_dialog_stays_with_the_focused_output_when_its_output_is_replaced() {
     use super::arb::{At, GeomSpec, OpenSpec, Out, Ptr, Req, Step};
     let opened = |parent: Option<usize>, modal: bool| {
         Step::Open(OpenSpec {
@@ -1332,15 +1418,20 @@ fn the_focused_output_follows_the_focus_when_an_empty_output_comes() {
     ]);
 }
 
-/// I-L5 (`arrangements_scale`): two columns, the second widened to its
-/// preset of 0.83 and then expanded, on an area of 3771 × 480 and of twice
-/// that: the small one was not half the large one (the first column at
-/// x −0.48, width 650.45; at twice the area at −1300.9, width 1300.9).
-/// metator's layouts are the same on main (0b13da4): not the sixth
-/// revision's.
+/// I-L5 (`arrangements_scale`) found this at 60000 cases: two columns, the
+/// second widened to its preset of 0.83 and then expanded, on an area of
+/// 3771 × 480 and of twice that: the small one was not half the large one.
+/// Not a defect but the property asking too much: the strip is 0.45 px
+/// wider than the view, so the first column stands 0.48 px off its left
+/// edge, which counts as shown whole (`view::SLACK`, half a pixel: once
+/// rounded to pixels it is), and nothing is left to expand into; at twice
+/// the area it stands 0.97 px off, is not shown whole, and the expanded
+/// column takes the whole width. A threshold of half a pixel does not
+/// scale, as those of swaps and drops do not: the property now leaves out
+/// what decides by whether a column is shown whole (expanding, centring
+/// the columns shown), and this test keeps both sides of the threshold.
 #[test]
-#[ignore = "pending: an expanded column does not scale with the area (also on main)"]
-fn an_expanded_column_scales_with_the_area() {
+fn an_expanded_column_counts_a_column_half_a_pixel_off_the_view_as_shown() {
     use super::layout::{Op, build};
     let params = LayoutParams {
         default_width: 0.17248757425257008,
@@ -1365,14 +1456,15 @@ fn an_expanded_column_scales_with_the_area() {
     let (small, ..) = build(Kind::Columns, &params, &ops, area);
     let (large, ..) = build(Kind::Columns, &params, &ops, big);
     let (a, b) = (small.arrange(area, 0.0), large.arrange(big, 0.0));
-    for (x, y) in a.tiles.iter().zip(&b.tiles) {
-        let close = |p: f64, q: f64| (2.0 * p - q).abs() <= 1e-6 * q.abs().max(1.0);
-        assert!(
-            close(x.rect.x, y.rect.x) && close(x.rect.w, y.rect.w),
-            "{:?}: {:?} ×2 is not {:?}",
-            x.window,
-            x.rect,
-            y.rect
-        );
-    }
+    let near = |p: f64, q: f64| (p - q).abs() < 1e-6;
+    // Within half a pixel: both columns shown whole, nothing to expand
+    // into, the second keeps its preset.
+    let (first, second) = (a.tiles[0].rect, a.tiles[1].rect);
+    assert!(first.x < 0.0 && first.x > -0.5, "{first:?}");
+    assert!(near(second.w, 0.8276408086156924 * 3771.0), "{second:?}");
+    assert!(near(second.x + second.w, 3771.0), "{second:?}");
+    // Beyond it: only the second shown whole, which takes the whole width.
+    let (first, second) = (b.tiles[0].rect, b.tiles[1].rect);
+    assert!(near(second.x, 0.0) && near(second.w, 7542.0), "{second:?}");
+    assert!(first.x + first.w <= 1e-6, "{first:?}");
 }

@@ -27,15 +27,35 @@ use super::{Model, Window, WindowId, WindowInfo, WorkspaceId};
 
 impl Model {
     pub(super) fn open_window(&mut self, id: WindowId, mut info: WindowInfo) {
-        // A window that names this one as its parent before it opened (as
-        // windows are announced to a restarted metator) cannot be its
-        // parent too: no loops.
-        if self.descends_from(info.parent, id) {
-            info.parent = None;
-        }
-        if let Some(window) = self.windows.get_mut(&id) {
-            window.info = info;
+        if self.windows.contains_key(&id) {
+            // Said again: a parent that would make a loop is dropped, as
+            // for `WindowInfo`.
+            if self.descends_from(info.parent, id) {
+                info.parent = None;
+            }
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.info = info;
+            }
             return;
+        }
+        // A parent that names this window as its own parent (down the
+        // chain) would make a loop. That claim was made before this window
+        // opened and pointed at nothing until now; this window's claim is
+        // on one that is open, and it wins. Windows are announced to a
+        // restarted metator in stacking order, every dialog above its
+        // parent, so a window that names one announced after it as its
+        // parent is one whose claim the old metator had dropped (a loop
+        // the clients made): dropping it again keeps the dialogs where
+        // they were (I-R3).
+        if self.descends_from(info.parent, id) {
+            match self.claim_on(info.parent, id) {
+                Some(claimant) => {
+                    if let Some(window) = self.windows.get_mut(&claimant) {
+                        window.info.parent = None;
+                    }
+                }
+                None => info.parent = None,
+            }
         }
         let mut rule = rules::resolve(&self.rules, &info);
         // Script rules after the configured ones: they override what they set.

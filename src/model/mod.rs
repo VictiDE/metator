@@ -1043,20 +1043,7 @@ impl Model {
 
     /// Lays everything out and says where every window should be.
     pub fn targets(&mut self) -> Targets {
-        if self.carry_sticky() {
-            self.normalize_all();
-            // A workspace shown with nothing to focus focuses the window
-            // that came along; a modal dialog that came along takes focus
-            // from its parent.
-            match self.focus {
-                Some(f) if self.is_visible(f) => {
-                    if self.modal_dialog(f).is_some() {
-                        self.set_focus(f);
-                    }
-                }
-                _ => self.focus_workspace_of_output(self.focused_output),
-            }
-        }
+        self.settle_sticky();
         self.note_shown();
         self.arrange();
         self.place_free_windows();
@@ -1334,6 +1321,39 @@ impl Model {
             }
         }
         true
+    }
+
+    /// Carries the sticky windows to their output's shown workspace
+    /// ([`Model::carry_sticky`]) and, if any moved, settles focus: a
+    /// workspace shown with nothing to focus focuses the window that came
+    /// along; a modal dialog that came along takes focus from its parent.
+    fn settle_sticky(&mut self) {
+        if !self.carry_sticky() {
+            return;
+        }
+        self.normalize_all();
+        match self.focus {
+            Some(f) if self.is_visible(f) => {
+                if self.modal_dialog(f).is_some() {
+                    self.set_focus(f);
+                }
+            }
+            _ => self.focus_workspace_of_output(self.focused_output),
+        }
+    }
+
+    /// The open window down the chain of parents from `window` that names
+    /// `id`, a window not open yet, as its parent.
+    pub(super) fn claim_on(&self, window: Option<WindowId>, id: WindowId) -> Option<WindowId> {
+        let mut at = window?;
+        for _ in 0..self.windows.len() + 1 {
+            let parent = self.windows.get(&at)?.info.parent?;
+            if parent == id {
+                return Some(at);
+            }
+            at = parent;
+        }
+        None
     }
 
     /// Moves every window with a parent to just above its parent, if it is
@@ -1618,6 +1638,13 @@ impl Model {
             self.focus = None;
             self.focus_workspace_of_output(self.focused_output);
         }
+        // The sticky windows that came along go to the shown workspace now,
+        // not with the next targets: until then they are on workspaces
+        // that are not shown, which an output coming in the same update
+        // (the same connector again) takes back, and they would go along,
+        // a focused one to an output that is not the focused one (I-F2),
+        // where two updates leave them here.
+        self.settle_sticky();
     }
 
     /// Moves the free geometry of windows from one usable area to another:
