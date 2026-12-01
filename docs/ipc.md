@@ -23,6 +23,8 @@ Text, one request per line. Words are separated by spaces; double quotes group w
 | `script list` | `{"ok":true,"scripts":[...]}`: every script, its status, what it defines, its errors (`docs/scripting.md`, "The socket") |
 | `script reload`, `script enable NAME`, `script disable NAME` | `{"ok":true}`; reload and enable answered after the update that loads |
 | `script eval CODE` | `{"ok":true,"value":...}`, only with `[scripts] eval = true` |
+| `corners` | `{"ok":true,"corners":CORNERS}` — the hot corners as the state has them (below) |
+| `corner trigger OUTPUT CORNER` | runs the hot corner `CORNER` (`top-left`, `top-right`, `bottom-left`, `bottom-right`) of the output named `OUTPUT` at once, as if the pointer had rested there (for tests and scripts), in the next update: `{"ok":true,"fired":true,"action":NAME}`, or `{"ok":true,"fired":false,"why":...}` when no such corner is configured or declared (an inner corner without `inner = true`), corners are off, or something keeps it (the lock, a window moved with the pointer, the switcher or the window menu, a fullscreen window over that output without `in_fullscreen`) |
 
 Limits, so no client holds up the window manager or its memory: a request line is at most 64 KiB (a longer one, or one that is not UTF-8, is answered with an error and the connection closed); a subscriber that does not read falls behind by at most 1024 event lines and is then dropped (its connection closes; it subscribes again and starts with the whole state); a client that does not read its replies for 5 s is dropped. Publishing never waits for a subscriber.
 
@@ -150,6 +152,14 @@ The layout, column, snapping, workspace and scratchpad actions are `[[bindings]]
     "switcher": {"open": false, "output": null},
     "overview": {"open": true, "output": "DP-1", "apps": ["org.gnome.Nautilus"], "name": "Files"},
     "menu": {"open": false, "output": null, "window": null}
+  },
+  "corners": {
+    "enabled": true, "available": true,
+    "regions": [{"output": "HDMI-A-1", "corner": "top-left", "rect": [0, 0, 3, 3], "inner": false,
+                 "action": "toggle-overview", "delay": 200, "in_fullscreen": false}],
+    "pointer": {"output": "HDMI-A-1", "corner": "top-left", "block": 0, "spent": true},
+    "fired": 3,
+    "last": {"output": "HDMI-A-1", "corner": "top-left", "action": "toggle-overview"}
   }
 }
 ```
@@ -167,6 +177,7 @@ The layout, column, snapping, workspace and scratchpad actions are `[[bindings]]
 - `keyboard`: the keyboard's layouts as xkb names them (`layouts`, for example `["English (US)", "Russian"]`), the active one's index from 0 (`layout`) and its name (`name`), and whether Caps Lock and Num Lock are on (`caps_lock`, `num_lock`, as the keyboard's lights show them: `limen_seat_v1.keyboard_locks`; false until limen says); `null` until limen has said the layouts (`limen_seat_v1.keyboard_layouts`).
 - `switches`: the seat's switches as limen last said them (`limen_seat_v1.switch_toggled`): `lid` (true while a laptop's lid is closed) and `tablet_mode` (true in tablet mode), each `null` when no device of the seat has that switch (a desktop has no lid).
 - `overlays`: which of metator's own overlays are open, for the shell to hide what would be in their way (the dock). `switcher` (Alt+Tab) and `menu` (a window frame's menu) have `open` and the `output` they are on (`outputs[].name`; `null` while closed); `menu` also the `window` (`id`) whose menu it is. `overview`: `open`, its `output`, `apps` (the app ids it was opened for with `action overview --app`; empty for the ordinary overview) and `name` (what it shows for them, `null` without `apps`). The switcher and the overview close the menu when they open, and the overview closes the switcher. The switcher is on the focused output, the overview where it was asked for, the menu on its window's output.
+- `corners`: the hot corners (`[hot_corners]` of `metator.toml`; docs/architecture.md, "Hot corners"). `enabled` (`[hot_corners] enabled`), `available` (limen can report the pointer in them: capability `pointer_regions`; without it no corner runs). `regions`: each corner declared, output by output (top-left, top-right, bottom-left, bottom-right), its `rect` in global logical pixels (an inner corner, between two monitors, is a pixel thick on the shared side), `inner`, the `action` by name, its `delay` in ms and `in_fullscreen`; a corner with no entry, or an inner one whose entry does not say `inner = true`, is not there. `pointer`: the corner the pointer is in as limen last said it, with `block` (what holds the pointer: 1 a button or a pointer operation, 2 a popup grab or an overlay surface, 4 a pointer constraint, 8 the lock) and `spent` (it ran, or something held the pointer, since it came in: nothing more until it leaves), or `null`. `fired`: how many corners ran since metator started; `last`: the last one, or `null`. Not sent as an event: it changes with the updates the corners start, and the state has it.
 - `attention`: the windows that ask for attention, until they get focus: urgent ones (limen's `urgent`, an activation the focus policy only marks) and ones that rang the bell while another had focus. Each as the `focus` names a window (no states). Their workspaces are also `urgent`.
 
 ## Events
@@ -190,7 +201,7 @@ A client that reads too slowly does not hold metator up: events queue for it; a 
 
 ## Versioning
 
-`version` (in the state and the `version` reply) is 1. Additions that old clients can ignore (a new field, a new event, a new request, a new action) keep the version. Added within version 1 so far: `layouts`, `overview` (the action), `overlays` and its event, `windows[].focused_at`, `focus-window ID`, `close-window ID`, `minimize-window ID`, `windows[].pid`, `settling`, `switch-layout` without an argument, each workspace's `layout`, `layout_state`, `name` and `window_ids`, `windows` and its event, metator's own actions, `focus-workspace NAME`, `script` requests and events, scripts' actions and layouts by name, the strip's, the outputs' and the floating windows' actions, `toggle-keyboard-shortcuts-inhibit`, `keyboard.caps_lock` and `keyboard.num_lock`, `switches` and its event. Anything that changes or removes what is described here raises it. Clients should ignore fields and events they do not know.
+`version` (in the state and the `version` reply) is 1. Additions that old clients can ignore (a new field, a new event, a new request, a new action) keep the version. Added within version 1 so far: `layouts`, `overview` (the action), `overlays` and its event, `windows[].focused_at`, `focus-window ID`, `close-window ID`, `minimize-window ID`, `windows[].pid`, `settling`, `switch-layout` without an argument, each workspace's `layout`, `layout_state`, `name` and `window_ids`, `windows` and its event, metator's own actions, `focus-workspace NAME`, `script` requests and events, scripts' actions and layouts by name, the strip's, the outputs' and the floating windows' actions, `toggle-keyboard-shortcuts-inhibit`, `keyboard.caps_lock` and `keyboard.num_lock`, `switches` and its event, `corners` (the state's and the request) and `corner trigger`. Anything that changes or removes what is described here raises it. Clients should ignore fields and events they do not know.
 
 ## Later: `ext-workspace-v1`
 
