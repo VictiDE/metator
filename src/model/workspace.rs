@@ -132,6 +132,9 @@ pub struct Output {
     /// The whole output, which fullscreen windows cover. The usable area
     /// until the compositor reports it.
     pub geometry: IRect,
+    /// Physical pixels per logical pixel, in 120ths (`crate::grid`): tiles
+    /// go on the grid of whole physical pixels it makes.
+    pub scale: u32,
     pub workspaces: Vec<Workspace>,
     /// Index of the shown workspace.
     pub active: usize,
@@ -148,6 +151,7 @@ impl Output {
             key,
             area,
             geometry: area,
+            scale: crate::grid::DEFAULT_SCALE,
             workspaces: Vec::new(),
             active: 0,
             previous: None,

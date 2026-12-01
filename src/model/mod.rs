@@ -141,6 +141,12 @@ pub enum Input {
         id: OutputId,
         rect: IRect,
     },
+    /// An output's scale, in 120ths (`limen_output_v1.scale`): the grid of
+    /// whole physical pixels tiles go on (`crate::grid`).
+    OutputScale {
+        id: OutputId,
+        scale: u32,
+    },
     /// What monitor an output is (make, model and serial number, joined),
     /// when the compositor says it with a serial number; `None` when it
     /// cannot tell monitors apart. May come before the output's
@@ -938,6 +944,11 @@ impl Model {
             Input::OutputGeometry { id, rect } => {
                 if let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) {
                     output.geometry = rect;
+                }
+            }
+            Input::OutputScale { id, scale } => {
+                if let Some(output) = self.outputs.iter_mut().find(|o| o.id == id) {
+                    output.scale = scale.max(1);
                 }
             }
             Input::OutputKey { id, key } => self.rekey_output(id, key),
@@ -3354,8 +3365,12 @@ impl Model {
         }
 
         let windows = &mut self.windows;
+        let gap = self.params.gap;
         for output in &mut self.outputs {
             let area = output.area.to_rect();
+            // Tiles go on the output's grid of whole physical pixels.
+            let grid = crate::grid::PixelGrid::new(output.geometry.origin(), output.scale);
+            let usable = output.area;
             // Size hints as they count on this output (I-G9).
             let within = Some(output.area);
             for ws in &mut output.workspaces {
@@ -3383,10 +3398,29 @@ impl Model {
                 ws.scroll = arrangement.scroll;
                 ws.hidden = arrangement.hidden;
                 ws.raised = arrangement.raised;
+                // A maximized or fullscreen column's neighbours touch it.
+                let strip_whole = columns && arrangement.tiles.iter().any(|t| maximized.contains(&t.window));
+                // Each axis goes on the grid for every tile or for none.
+                let fits = |axis: fn(&crate::geom::Rect) -> f64, min: fn(Size) -> i32| {
+                    arrangement.tiles.iter().all(|t| {
+                        let hint = windows.get(&t.window).map_or(0, |w| min(w.info.hints_within(within).0));
+                        grid.fits(axis(&t.rect), hint)
+                    })
+                };
+                let axes = (fits(|r| r.w, |s| s.w), fits(|r| r.h, |s| s.h));
                 for tile in arrangement.tiles {
                     if let Some(window) = windows.get_mut(&tile.window) {
                         let (min, _) = window.info.hints_within(within);
-                        window.slot = Some(at_least_a_pixel(keep_minimum(tile.rect, min)));
+                        // A maximized window fills the area exactly, as
+                        // limen gives it (its edges may be off the grid);
+                        // in scrolling columns its neighbours touch it, so
+                        // the whole strip is rounded as before then.
+                        let grid = if maximized.contains(&tile.window) || strip_whole {
+                            crate::grid::PixelGrid::WHOLE
+                        } else {
+                            grid
+                        };
+                        window.slot = Some(at_least_a_pixel(keep_minimum(tile.rect, min, grid, gap, usable, axes)));
                     }
                 }
             }
@@ -3524,13 +3558,30 @@ fn sized(rect: IRect, window: &Window, area: Option<IRect>) -> IRect {
     )
 }
 
-/// A tile rounded to whole pixels, edge by edge (neighbours keep sharing
-/// their edges), but never below a minimum it reached unrounded: a tile of
-/// exactly a window's minimum width at a position halfway between two
-/// pixels (a column scrolled off to the left) would lose a pixel to the
-/// rounding.
-fn keep_minimum(tile: crate::geom::Rect, min: Size) -> IRect {
-    let mut r = tile.round();
+/// A tile on its output's grid of whole physical pixels (edge by edge, so
+/// neighbours lie the same snapped gap apart, `crate::grid`; at integer
+/// scales simply rounded), but never below a minimum it reached unsnapped:
+/// on an axis that is not on the grid for its layout (`axes`, see
+/// `PixelGrid::fits`: a tile near its window's minimum, a tile of a few
+/// steps) it is rounded as at an integer scale; and a tile of exactly a
+/// window's minimum width at a position halfway between two pixels (a
+/// column scrolled off to the left) would lose a pixel to the rounding.
+fn keep_minimum(
+    tile: crate::geom::Rect,
+    min: Size,
+    grid: crate::grid::PixelGrid,
+    gap: f64,
+    area: IRect,
+    axes: (bool, bool),
+) -> IRect {
+    let mut r = grid.snap_tile(tile, gap, area);
+    let rounded = tile.round();
+    if !axes.0 {
+        (r.x, r.w) = (rounded.x, rounded.w);
+    }
+    if !axes.1 {
+        (r.y, r.h) = (rounded.y, rounded.h);
+    }
     if min.w > 0 && r.w < min.w && tile.w >= f64::from(min.w) - 1e-6 {
         r.w = min.w;
     }

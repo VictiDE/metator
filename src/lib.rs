@@ -22,6 +22,7 @@ pub mod chrome;
 pub mod config;
 pub mod conn;
 pub mod geom;
+pub mod grid;
 pub mod hint_pace;
 pub mod inbox;
 pub mod ipc;
