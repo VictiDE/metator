@@ -681,7 +681,7 @@ proptest! {
             }
             _ => {
                 // A tiled window brought back opens next to the active one,
-                // not where it was (a design question, docs/invariants.md):
+                // not where it was (decided to stay so, docs/invariants.md):
                 // only free windows come back exactly.
                 if !free {
                     return Ok(());
@@ -970,6 +970,8 @@ fn fact() -> impl Strategy<Value = Step> {
         (0..16usize).prop_map(|i| Step::Request(i, arb::Req::Maximize)),
         (0..16usize).prop_map(|i| Step::Request(i, arb::Req::Minimize)),
         (0..16usize).prop_map(|i| Step::Request(i, arb::Req::Fullscreen(None))),
+        // The same binding twice lands where it landed once.
+        (1..6usize).prop_map(|n| Step::Command(Command::FocusWorkspace(n))),
     ]
 }
 

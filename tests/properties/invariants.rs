@@ -597,12 +597,15 @@ fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<Str
             .filter_map(|w| Some((w, model.window(w)?.slot?)))
             .collect();
         // I-L10: no tile below the minimum each way (or the area within
-        // the outer gap, where that is less), to a grid step.
+        // the outer gap, where that is less), to the output's pixel grid:
+        // its edges and the gap snapped to it may take up to two steps off
+        // (20 logical pixels at 1.1, 8 at 1.25; 2 at an integer scale).
         let span = |len: i32| {
             let inner = f64::from(len) - 2.0 * params.outer_gap;
             if inner > 0.0 { inner } else { f64::from(len.max(0)) }
         };
-        let least = |len: i32| (metator::layout::MIN_TILE.min(span(len)) - 4.0).floor() as i32;
+        let step = f64::from(metator::grid::step_of(output.scale));
+        let least = |len: i32| (metator::layout::MIN_TILE.min(span(len)) - 2.0 * step - 1.0).floor() as i32;
         for &(w, slot) in &tiled {
             let window = model.window(w).expect("listed");
             if !(window.maximized || window.fullscreen) && (slot.w < least(area.w) || slot.h < least(area.h)) {
@@ -683,7 +686,7 @@ fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<Str
                 // Tiles held at the minimum (cells smaller than it: more
                 // windows than the area has room for, I-L10) may lie on
                 // each other, to the grid's rounding.
-                let held = metator::layout::MIN_TILE as i32 + 8;
+                let held = metator::layout::MIN_TILE as i32 + 2 * metator::grid::step_of(output.scale) + 1;
                 let collapsed = |r: IRect| r.w <= held || r.h <= held;
                 if collapsed(ra) || collapsed(rb) {
                     continue;
@@ -725,14 +728,29 @@ fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<Str
             out.push(format!("I-G6: resize asks {:?}, hints {min:?}..{max:?}", grab.size));
         }
     }
-    // The grabbed window is one that can be grabbed. (Its workspace may
-    // be hidden meanwhile: switching workspaces does not end a drag.)
+    // The grabbed window is one that can be grabbed. (Switching workspaces
+    // does not end a drag.)
     if let Some(grab) = model.grab() {
         if model.window(grab.window).is_none_or(|w| w.minimized) {
             out.push(format!("I-E3: a grab on {:?}, which is minimized", grab.window));
         }
         if model.window(grab.window).is_some_and(|w| w.fullscreen) {
             out.push(format!("I-E3: a grab on fullscreen {:?}", grab.window));
+        }
+        // I-E5: a window being moved is on the workspace its output shows:
+        // it goes along to one shown meanwhile, seen under the pointer.
+        if !grab.is_resize()
+            && let Some(window) = model.window(grab.window)
+            && let Some(output) = model.output_of(window.workspace)
+            && output.active_workspace().map(|w| w.id) != Some(window.workspace)
+        {
+            out.push(format!(
+                "I-E5: {:?} is moved on a workspace its output does not show",
+                grab.window
+            ));
+        }
+        if !grab.is_resize() && targets.windows.get(&grab.window).is_some_and(|t| !t.visible) {
+            out.push(format!("I-E5: {:?} is moved but not shown", grab.window));
         }
     }
 }
