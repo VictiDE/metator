@@ -595,10 +595,11 @@ fn metator_lays_out_windows_and_follows_bindings() {
     assert_eq!(h.fake.drawn("w2"), Some((8, 48)));
     assert_eq!(h.fake.drawn("w3"), Some((964, 48)));
 
-    // Super+Return spawns the terminal, and changes nothing else.
+    // Super+Return spawns the default terminal (the shell's command finds
+    // it in xdg-terminals.list), and changes nothing else.
     h.press(KEY_RETURN, SUPER);
     assert_eq!(h.update(), [Req::UpdateFinish]);
-    assert_eq!(*h.spawned.lock().unwrap(), [vec![s("foot")]]);
+    assert_eq!(*h.spawned.lock().unwrap(), [vec![s("victi-shell"), s("terminal")]]);
 
     // Super+[ (consume-into-column-left) puts w3 below w2 in the first
     // column: both are as wide as a column and share the height.
