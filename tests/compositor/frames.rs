@@ -65,6 +65,13 @@ pub struct Shared {
     /// done when the test says ([`Shared::let_go`]).
     defer_stops: Arc<Mutex<bool>>,
     deferred: Arc<Mutex<Vec<StopThen>>>,
+    /// Redraws in step paint this long, one at a time ([`Shared::make_slow`]).
+    slow: Arc<Mutex<Option<Duration>>>,
+    renderer: Arc<Mutex<()>>,
+    renders: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    /// The size and scale each scene was last asked to draw at, in the
+    /// slow mode.
+    asked: Arc<Mutex<HashMap<SceneId, ((u32, u32), u64)>>>,
 }
 
 type StopThen = Box<dyn FnOnce() + Send>;
@@ -139,6 +146,27 @@ impl Shared {
         *self.late.lock().unwrap() = true;
     }
 
+    /// From now on a redraw in step is painted as scaena paints it on a
+    /// software renderer under load: its scene's render takes it at once,
+    /// but the frames are finished one after another, `paint` each (the
+    /// card, here the CPU, is shared); then the closure metator gave it
+    /// runs and the surface is committed. Its ticket is scaena's: one the
+    /// render has taken is waited for until it is committed, 2 s at most
+    /// (the late commit, `Commit::wait`). A redraw at the size already
+    /// asked is done at once (nothing to commit).
+    pub fn make_slow(&self, paint: Duration) {
+        *self.slow.lock().unwrap() = Some(paint);
+    }
+
+    /// Every slow redraw has been painted and committed.
+    pub fn finish_slow(&self) {
+        *self.slow.lock().unwrap() = None;
+        let renders = std::mem::take(&mut *self.renders.lock().unwrap());
+        for r in renders {
+            r.join().unwrap();
+        }
+    }
+
     /// The late redraws are drawn now: committed, said to metator.
     pub fn finish_late(&self) {
         *self.late.lock().unwrap() = false;
@@ -172,6 +200,35 @@ impl Ticket for LateTicket {
 
     fn poll(&mut self) -> Option<Committed> {
         (*self.shared.finished.lock().unwrap() > self.at).then_some(Committed::Synced)
+    }
+}
+
+/// A slow redraw, as far as its ticket goes: committed yet.
+#[derive(Clone, Default)]
+struct SlowTicket(Arc<(Mutex<bool>, std::sync::Condvar)>);
+
+impl SlowTicket {
+    fn wait_committed(&self, timeout: Duration) -> bool {
+        let (committed, changed) = &*self.0;
+        let st = committed.lock().unwrap();
+        let (st, _) = changed.wait_timeout_while(st, timeout, |c| !*c).unwrap();
+        *st
+    }
+}
+
+impl Ticket for SlowTicket {
+    /// Taken by its render at once: waited for until it is committed, past
+    /// `timeout` too, 2 s at most (scaena's late path).
+    fn wait(&mut self, timeout: Duration) -> Committed {
+        if self.wait_committed(timeout) || self.wait_committed(Duration::from_secs(2)) {
+            Committed::Synced
+        } else {
+            Committed::Late
+        }
+    }
+
+    fn poll(&mut self) -> Option<Committed> {
+        (*self.0.0.lock().unwrap()).then_some(Committed::Synced)
     }
 }
 
@@ -222,7 +279,7 @@ impl Stage for TestStage {
         id: SceneId,
         sheet: usize,
         size: (u32, u32),
-        _: f64,
+        scale: f64,
         values: &[Value],
         before_commit: Option<BeforeCommit>,
     ) -> Box<dyn Ticket> {
@@ -231,6 +288,42 @@ impl Stage for TestStage {
             let mut log = self.shared.log.lock().unwrap();
             log.resized.push((id, size));
             log.in_step.push(before_commit.is_some());
+        }
+        let slow = *self.shared.slow.lock().unwrap();
+        if let Some(paint) = slow {
+            let asked = (size, (scale * 1000.0).round() as u64);
+            let again = self.shared.asked.lock().unwrap().insert(id, asked) == Some(asked);
+            if again {
+                return Box::new(Done);
+            }
+            let surface = self.surfaces.get(&id).and_then(|s| s.get(sheet)).cloned();
+            if before_commit.is_some()
+                && let Some(surface) = surface
+            {
+                let before_commit = before_commit.expect("checked");
+                let ticket = SlowTicket::default();
+                let (shared, theirs) = (self.shared.clone(), ticket.clone());
+                // Every render takes its redraw at once and paints it;
+                // the card (the CPU, on lavapipe) finishes them one after
+                // another.
+                let render = std::thread::spawn(move || {
+                    let _one_at_a_time = shared.renderer.lock().unwrap();
+                    // (Finished at once when the test says the renderer is
+                    // slow no more.)
+                    let painting = std::time::Instant::now();
+                    while painting.elapsed() < paint && shared.slow.lock().unwrap().is_some() {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    before_commit();
+                    surface.commit();
+                    shared.presented.lock().unwrap().insert(id, size);
+                    *theirs.0.0.lock().unwrap() = true;
+                    theirs.0.1.notify_all();
+                    shared.send(id, StageEvent::Committed);
+                });
+                self.shared.renders.lock().unwrap().push(render);
+                return Box::new(ticket);
+            }
         }
         if *self.shared.late.lock().unwrap() {
             if let Some(surface) = self.surfaces.get(&id).and_then(|s| s.get(sheet)) {
@@ -1496,4 +1589,151 @@ fn a_switcher_whose_scene_stops_gives_the_keyboard_back() {
         "the window gets the keyboard back: {log:?} {log2:?}"
     );
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+/// Every window commits the size it was last proposed, if it has not yet.
+fn answer_proposals(h: &mut Harness, log: &[Req], names: &[String], sizes: &mut HashMap<String, (i32, i32)>) -> bool {
+    let mut answered = false;
+    for n in names {
+        if let Some(size) = propose(log, n)
+            && sizes.get(n) != Some(&size)
+        {
+            h.resize(n, size.0, size.1);
+            sizes.insert(n.clone(), size);
+            answered = true;
+        }
+    }
+    answered
+}
+
+/// Runs updates until metator asks for none and no window has a new size to
+/// commit; the longest any of them took.
+fn updates_until_quiet(h: &mut Harness, names: &[String], sizes: &mut HashMap<String, (i32, i32)>) -> Duration {
+    let mut longest = Duration::ZERO;
+    for _ in 0..60 {
+        let dirty = h.fake.dirty_requests;
+        let started = std::time::Instant::now();
+        let log = h.update();
+        longest = longest.max(started.elapsed());
+        let answered = answer_proposals(h, &log, names, sizes);
+        // What the stage's threads sent meanwhile (a late frame's commit, a
+        // wake-up for the next update).
+        std::thread::sleep(Duration::from_millis(20));
+        h.pump();
+        if !answered && h.fake.dirty_requests == dirty {
+            return longest;
+        }
+    }
+    panic!("metator kept asking for updates");
+}
+
+/// Found in a soak run: limen ended metator for an update not finished in
+/// 10 s after a theme change, on a renderer seconds behind. A theme that
+/// makes every title bar taller redraws every frame at a new size; on a
+/// renderer that finishes one frame at a time, 150 ms each, waiting for 50
+/// frames one after another inside the update took 7.5 s. Now no update
+/// waits longer than the frame wait (250 ms) and what is owed for it (the
+/// commits of frames whose closure ran in time, waited for together); the
+/// frames are restyled a few per update, and the ones still painting when
+/// the update gives up commit later, out of step, with nothing owed (no
+/// `sync_next_commit` without its commit: the fake ends the connection for
+/// that). The same through a rescale of the output and a change of mode.
+#[test]
+fn no_update_waits_for_a_slow_renderer() {
+    use victi_config::{Color, ConfigEvent, SharedConfig};
+    const WINDOWS: usize = 50;
+    const PAINT: Duration = Duration::from_millis(150);
+    /// The frame wait and some room for a loaded machine.
+    const LONGEST: Duration = Duration::from_millis(1500);
+    let (themes, theme_events) = std::sync::mpsc::channel();
+    let (mut h, stage) = Harness::with_stage_bare(move |o| o.chrome.appearance_events = Some(theme_events));
+    let output = h.add_output(30, (0, 0, 1920, 1080), (0, 40, 1920, 1040));
+    h.add_seat();
+    h.update(); // bindings
+    h.press(super::KEY_SPACE, super::SUPER); // stacking: title bars, which follow the font size
+    h.update();
+    let names: Vec<String> = (0..WINDOWS).map(|i| format!("w{i}")).collect();
+    for n in &names {
+        h.add_window(n);
+    }
+    let mut sizes = HashMap::new();
+    let log = h.update();
+    for n in &names {
+        h.resize(n, 400, 300);
+        sizes.insert(n.clone(), (400, 300));
+    }
+    answer_proposals(&mut h, &log, &names, &mut sizes);
+    updates_until_quiet(&mut h, &names, &mut sizes);
+    let frames: Vec<SceneId> = {
+        let log = stage.log.lock().unwrap();
+        log.started
+            .iter()
+            .filter(|(k, _, _)| *k == Kind::Frame)
+            .map(|(_, id, _)| *id)
+            .collect()
+    };
+    assert_eq!(frames.len(), WINDOWS);
+
+    stage.make_slow(PAINT);
+    let mut theme = SharedConfig::default();
+    theme.appearance.font_size = 16.0;
+    theme.appearance.accent = Color::rgb(0x68, 0x1d, 0xe8);
+    themes.send(ConfigEvent::Updated(theme)).unwrap();
+    h.settle_stage();
+    let values_before = stage.log.lock().unwrap().values.len();
+    let started = std::time::Instant::now();
+    let log = h.update();
+    let first = started.elapsed();
+    let restyled: std::collections::BTreeSet<SceneId> = stage.log.lock().unwrap().values[values_before..]
+        .iter()
+        .filter(|(_, v)| *v == Value::fact("font_size", "16"))
+        .map(|(id, _)| *id)
+        .collect();
+    eprintln!("the theme's update took {} ms", first.as_millis());
+    assert!(
+        !restyled.is_empty() && restyled.len() <= 8,
+        "a few frames restyled in the theme's update (`chrome::RESTYLES_PER_UPDATE`), not all: {}",
+        restyled.len()
+    );
+    answer_proposals(&mut h, &log, &names, &mut sizes);
+    let theme_longest = updates_until_quiet(&mut h, &names, &mut sizes).max(first);
+
+    output.scale(180);
+    let scale_longest = updates_until_quiet(&mut h, &names, &mut sizes);
+
+    h.press(super::KEY_SPACE, super::SUPER); // tiling
+    let mode_longest = updates_until_quiet(&mut h, &names, &mut sizes);
+    h.press(super::KEY_SPACE, super::SUPER); // stacking
+    let back_longest = updates_until_quiet(&mut h, &names, &mut sizes);
+
+    // Every redraw painted: the ones given up committed out of step, and
+    // their frames catch up.
+    stage.finish_slow();
+    h.pump();
+    updates_until_quiet(&mut h, &names, &mut sizes);
+    eprintln!(
+        "{WINDOWS} frames, {} ms a paint: longest update {} ms (theme), {} ms (scale), {} ms (tiling), {} ms (stacking)",
+        PAINT.as_millis(),
+        theme_longest.as_millis(),
+        scale_longest.as_millis(),
+        mode_longest.as_millis(),
+        back_longest.as_millis()
+    );
+    for (what, took) in [
+        ("theme", theme_longest),
+        ("scale", scale_longest),
+        ("tiling", mode_longest),
+        ("stacking", back_longest),
+    ] {
+        assert!(took < LONGEST, "an update after the {what} change took {took:?}");
+    }
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+    // The theme reached every frame.
+    let log = stage.log.lock().unwrap();
+    for id in &frames {
+        assert!(
+            log.values.contains(&(*id, Value::fact("font_size", "16"))),
+            "frame {id:?} never restyled"
+        );
+    }
 }

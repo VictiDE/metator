@@ -103,6 +103,13 @@ Not generated with the model's alphabet: random sequences of right clicks on fra
 - **I-U2** At most one grabbing popup is open (not destroyed, not dismissed) at any time.
 - **I-U3** No popup outlives the decoration it is a popup of.
 
+## How long an update stays open (`tests/compositor/frames.rs`, `tests/e2e/update_bound.rs`)
+
+Not generated: 50 framed windows against the fake compositor with a stage that paints like scaena on a slow software renderer (every redraw taken at once, finished one after another, 150 ms each), and under the real limen with the real scenes slowed by `METATOR_TEST_SLOW_RENDER_MS` (found in a soak run: limen ended metator for an update not finished in 10 s after a theme change).
+
+- **I-T1** No update waits for the scenes longer than the frame wait (250 ms) and what is owed for it: the commits of the redraws whose `sync_next_commit` went out within the frame wait, waited for together (each within scaena's own bound, 2 s), never one after the other; however many frames a theme change, a rescale or a mode change redraws. Asserted at 1.5 s with the fake (the frame wait and room for a loaded machine) and at metator's watchdog budget (2 s) under limen, through a theme change that resizes every frame, a rescale and two mode changes.
+- **I-T2** A theme or `[frames]` change restyles at most `chrome::RESTYLES_PER_UPDATE` (8) frames an update, the windows shown first; the others keep their look and sizes (and their windows their insets) until their turn, and every frame has the new theme in the end. No `sync_next_commit` is ever left without its commit (the fake ends the connection for it, as limen does).
+
 ## Layouts on their own (`layout.rs`)
 
 - **I-L2** For any operations: one tile per window in layout order, finite and non-negative, none below the minimum (I-L10); hidden and raised windows are the layout's; the active one is not hidden; tiles inside the area minus the outer gap; list layouts without maximized windows or tiles held at the minimum tile the area exactly; shown tiles do not overlap (but tiles held at the minimum); arranging again from the returned scroll gives the same.
