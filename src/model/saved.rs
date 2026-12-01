@@ -4,8 +4,11 @@
 //! workspace and whether its output showed it, the mode, the workspace's
 //! layout, the window's place in it (column, row, widths, tabs), its free
 //! geometry, floating, maximized, fullscreen, on top, on all workspaces,
-//! the scratchpad, snapping, the strip's scroll and the focus history. A
-//! restart is then invisible: the same targets as before.
+//! the scratchpad, snapping, its opacity, the strip's scroll and the focus
+//! history. A restart is then invisible: the same targets as before. The
+//! window rules do not apply again to such a window
+//! ([`super::Input::WindowAdopted`]): what they gave it when it opened is
+//! in the tag, as the person may have changed it since.
 
 use crate::geom::IRect;
 use crate::layout::{Kind, Placed};
@@ -53,6 +56,9 @@ pub struct Saved {
     pub on_top: bool,
     pub sticky: bool,
     pub scratch: bool,
+    /// Its opacity, when it is not opaque (a rule gave it when it opened:
+    /// a restarted metator applies no rules to the windows it takes over).
+    pub opacity: Option<f64>,
     /// Snapped to a zone, and the free geometry it had before (from the
     /// usable area's corner).
     pub snapped: Option<(Zone, IRect)>,
@@ -106,6 +112,7 @@ impl Model {
                 on_top: window.on_top,
                 sticky: window.sticky,
                 scratch: window.scratch,
+                opacity: (window.opacity < 1.0).then_some(window.opacity),
                 snapped: window.snapped.map(|s| (s.zone, relative(s.restore))),
                 scroll: tile.map(|_| ws.scroll),
                 tile,
@@ -160,6 +167,7 @@ impl Model {
             window.on_top = saved.on_top;
             window.sticky = saved.sticky;
             window.scratch = saved.scratch;
+            window.opacity = saved.opacity.map_or(1.0, |o| o.clamp(0.0, 1.0));
             window.snapped = saved.snapped.map(|(zone, restore)| Snapped {
                 zone,
                 restore: absolute(restore),

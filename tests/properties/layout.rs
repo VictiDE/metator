@@ -38,6 +38,9 @@ fn area() -> impl Strategy<Value = Rect> {
         6 => (-4000.0..4000.0f64, -2000.0..2000.0f64, 640.0..4000.0f64, 480.0..2400.0f64)
             .prop_map(|(x, y, w, h)| Rect::new(x.round(), y.round(), w.round(), h.round())),
         1 => (0.0..40.0f64, 0.0..40.0f64).prop_map(|(w, h)| Rect::new(0.0, 0.0, w.round(), h.round())),
+        // Narrow and low: columns of a tenth, rows and cells thinner than
+        // a gap, held at the minimum (I-L10).
+        1 => (40.0..640.0f64, 40.0..480.0f64).prop_map(|(w, h)| Rect::new(0.0, 0.0, w.round(), h.round())),
     ]
 }
 
@@ -102,6 +105,12 @@ fn overlap(a: Rect, b: Rect) -> bool {
     a.x < b.x + b.w - EPS && b.x < a.x + a.w - EPS && a.y < b.y + b.h - EPS && b.y < a.y + a.h - EPS
 }
 
+/// A tile held at the minimum tile size (or near it): its cell was smaller,
+/// and it may lie over its neighbours.
+fn held(r: Rect) -> bool {
+    r.w <= layout::MIN_TILE + EPS || r.h <= layout::MIN_TILE + EPS
+}
+
 fn inside(r: Rect, area: Rect) -> bool {
     r.x >= area.x - EPS
         && r.y >= area.y - EPS
@@ -132,6 +141,26 @@ fn check_arrangement(
             return Err(format!("{:?} gets {r:?}", t.window));
         }
     }
+    // I-L10: no tile below the minimum each way, or all the area within
+    // the outer gap where that is less (all the area where the outer gap
+    // leaves nothing): never a tile of nothing.
+    let span = |len: f64| {
+        if len - 2.0 * params.outer_gap > 0.0 {
+            len - 2.0 * params.outer_gap
+        } else {
+            len.max(0.0)
+        }
+    };
+    let (min_w, min_h) = (layout::MIN_TILE.min(span(area.w)), layout::MIN_TILE.min(span(area.h)));
+    for t in &a.tiles {
+        let r = t.rect;
+        if r.w < min_w - EPS || r.h < min_h - EPS {
+            return Err(format!(
+                "I-L10: {:?} at {r:?} is below the minimum {min_w} × {min_h}",
+                t.window
+            ));
+        }
+    }
     for w in a.hidden.iter().chain(&a.raised) {
         if !windows.contains(w) {
             return Err(format!("{w:?} hidden or raised but not in the layout"));
@@ -147,15 +176,13 @@ fn check_arrangement(
     let inner = area.inset(params.outer_gap);
     let roomy = inner.w > params.gap + 1.0 && inner.h > params.gap + 1.0;
     let columns = kind == Kind::Columns;
-    // A tile thinner than the gap has no room at all: it collapses inside
-    // its cell, which may reach into the outer gap.
-    let cells = area.inset(params.outer_gap - params.gap / 2.0);
+    // A tile held at the minimum stays inside it too.
     for t in &a.tiles {
         let r = t.rect;
         if !roomy {
             break;
         }
-        let bounds = if r.w == 0.0 || r.h == 0.0 { cells } else { inner };
+        let bounds = inner;
         let ok = if columns {
             r.y >= bounds.y - EPS && r.y + r.h <= bounds.y + bounds.h + EPS
         } else {
@@ -180,7 +207,8 @@ fn check_arrangement(
         ));
     }
     // I-G4: shown tiles never overlap (list layouts lay a maximized window
-    // over the rest, raised).
+    // over the rest, raised; a tile held at the minimum may lie over its
+    // neighbours).
     let shown: Vec<_> = a
         .tiles
         .iter()
@@ -189,7 +217,7 @@ fn check_arrangement(
         .collect();
     for (i, x) in shown.iter().enumerate() {
         for y in &shown[i + 1..] {
-            if overlap(x.rect, y.rect) {
+            if overlap(x.rect, y.rect) && !held(x.rect) && !held(y.rect) {
                 return Err(format!(
                     "{:?} {:?} overlaps {:?} {:?}",
                     x.window, x.rect, y.window, y.rect
@@ -203,7 +231,7 @@ fn check_arrangement(
         && maximized.is_empty()
         && !windows.is_empty()
         && roomy
-        && a.tiles.iter().all(|t| t.rect.w > 0.0 && t.rect.h > 0.0)
+        && !a.tiles.iter().any(|t| held(t.rect))
     {
         let half = params.gap / 2.0;
         let sum: f64 = a
@@ -312,6 +340,10 @@ proptest! {
         let a = small.arrange(area, 0.0);
         let b = large.arrange(big, 0.0);
         prop_assert_eq!(a.tiles.len(), b.tiles.len());
+        // The minimum tile is a number of pixels, which does not scale.
+        if a.tiles.iter().chain(&b.tiles).any(|t| held(t.rect)) {
+            return Ok(());
+        }
         for (x, y) in a.tiles.iter().zip(&b.tiles) {
             let close = |p: f64, q: f64| (2.0 * p - q).abs() <= 1e-6 * q.abs().max(1.0);
             prop_assert!(

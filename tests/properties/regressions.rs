@@ -305,14 +305,15 @@ fn a_loop_of_parents_is_broken_after_a_restart_where_it_was() {
 
 // Focus ----------------------------------------------------------------
 
-/// A sticky window whose output goes stays with the output that takes its
-/// workspaces, also when an output comes on the same connector in the same
-/// update: until the next targets carried it to the shown workspace, it
-/// stayed on a workspace that is not shown, which the new output took back
-/// with it. One update ends as two do (the general case of
+/// A sticky window whose output goes is with the output that takes its
+/// workspaces meanwhile, and goes back to its own when it comes back (the
+/// same connector), also in the same update: until the next targets
+/// carried it to the shown workspace, it stayed on a workspace that is not
+/// shown, which the new output took back with it, and the focus with it
+/// (I-F2). One update ends as two do (the general case of
 /// `a_sticky_dialog_stays_with_the_focused_output_when_its_output_is_replaced`).
 #[test]
-fn a_sticky_window_stays_where_its_output_went_when_the_connector_comes_back_at_once() {
+fn a_sticky_window_goes_back_when_the_connector_comes_back_at_once() {
     let run = |at_once: bool| {
         let mut model = model(Mode::Tiling);
         output(&mut model, 2, "HDMI-A-1", IRect::new(640, 0, 640, 480));
@@ -322,7 +323,12 @@ fn a_sticky_window_stays_where_its_output_went_when_the_connector_comes_back_at_
         model.targets();
         model.apply(Input::OutputRemoved { id: OutputId(1) });
         if !at_once {
-            model.targets();
+            let t = model.targets();
+            assert!(t.windows[&w(1)].visible, "with the output left meanwhile");
+            assert_eq!(
+                model.output_of(model.window(w(1)).unwrap().workspace).map(|o| o.id),
+                Some(OutputId(2))
+            );
         }
         output(&mut model, 3, "DP-1", IRect::new(0, 0, 640, 480));
         model.targets();
@@ -334,11 +340,7 @@ fn a_sticky_window_stays_where_its_output_went_when_the_connector_comes_back_at_
         (output_of(1), output_of(2), focus, model.focused_output())
     };
     let two = run(false);
-    assert_eq!(
-        two.0,
-        Some(OutputId(2)),
-        "the sticky window stays on the output that took it"
-    );
+    assert_eq!(two.0, Some(OutputId(3)), "the sticky window is home again");
     assert_eq!(run(true), two);
 }
 
@@ -675,10 +677,12 @@ fn restarted(old: &mut Model, mode: Mode) -> Model {
     for &id in &targets.stack {
         let window = old.window(id).unwrap();
         let tag = old.tag_of(id).map(|t| read_tag(&write_tag(&t)).unwrap());
-        model.apply(Input::WindowOpened {
-            id,
-            info: window.info.clone(),
-        });
+        let info = window.info.clone();
+        if tag.as_ref().is_some_and(|t| t.saved.is_some()) {
+            model.apply(Input::WindowAdopted { id, info });
+        } else {
+            model.apply(Input::WindowOpened { id, info });
+        }
         let (place, name, minimized, saved) = match tag {
             Some(t) => (Some((t.output, t.index)), t.name, t.minimized, t.saved.map(Box::new)),
             None => (None, None, window.minimized, None),

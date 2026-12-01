@@ -33,9 +33,16 @@ impl Model {
     /// A new window that places itself: free, on top, on every workspace,
     /// without focus, on the focused output's shown workspace until
     /// [`Model::settle_placed`] finds the output it asked for. Of the
-    /// rules only the opacity applies.
-    pub(super) fn open_placed(&mut self, id: WindowId, info: WindowInfo) {
-        let opacity = crate::rules::resolve(&self.rules, &info).opacity;
+    /// rules only the opacity applies, and not to a window a restart adopts
+    /// (`rules` false: its tag keeps its opacity). Adopted, it is placed as
+    /// it asks too: what its tag says of its place, tiling or focus is put
+    /// right at the next targets.
+    pub(super) fn open_placed(&mut self, id: WindowId, info: WindowInfo, rules: bool) {
+        let opacity = if rules {
+            crate::rules::resolve(&self.rules, &info).opacity
+        } else {
+            None
+        };
         let ws_id = self.workspace_for_new_window();
         let mut window = Window::new(id, ws_id);
         window.opacity = opacity.unwrap_or(1.0).clamp(0.0, 1.0);

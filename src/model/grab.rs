@@ -15,7 +15,10 @@
 //!   edge, the middle takes the nearest corner), within the window's size
 //!   hints; the edges that are not dragged stay put, also when the client
 //!   rounds the size it commits. Dragging a maximized or snapped window
-//!   out of its state restores its size under the pointer. Dragged against
+//!   out of its state restores its size under the pointer, once the
+//!   pointer has moved [`UNSTICK`] px: a press, a plain click or a double
+//!   click on its title bar leaves it as it is, and so does a drag that
+//!   is cancelled (the state it came out of is given back). Dragged against
 //!   an output's edge, a free window snaps to a half, a quarter or the
 //!   whole usable area ([`crate::stack::snap`]; [`Grab::snap`] says where,
 //!   and the drop hint shows it); away from the edges its edges stick to
@@ -28,13 +31,17 @@
 //!   window moves there and flies into its new slot with the pointer's
 //!   velocity. A resize changes the column's width (horizontal motion) and
 //!   the window's share of the column's height (vertical motion).
+//!
+//! A workspace switched to while a window is moved (a key, a swipe, the
+//! bar) takes the window along ([`Model::carry_grabbed`]): it stays under
+//! the pointer, seen, and the drop lands it there.
 
 use crate::geom::{IRect, PointF, Rect, Size};
 use crate::layout::{Hint, Message};
 use crate::stack::interact::{self, Edges};
 use crate::stack::snap::{self, Zone};
 
-use super::{Effect, Model, OutputId, SeatId, WindowId, WorkspaceId};
+use super::{Effect, Model, OutputId, Place, SeatId, WindowId, WorkspaceId};
 
 /// What a pointer binding does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -117,6 +124,17 @@ pub struct Grab {
     /// size under the pointer. A click or a double click on its title bar
     /// never takes it out by accident.
     unstick: Option<Size>,
+    /// What a window that came out of its maximized or snapped state had
+    /// before: given back when the grab is cancelled (I-M4).
+    held: Option<Held>,
+}
+
+/// A free window's state before a drag took it out of maximized or snapped.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Held {
+    maximized: bool,
+    snapped: Option<super::window::Snapped>,
+    free: Option<IRect>,
 }
 
 /// How far the pointer moves, holding a maximized or snapped window, before
@@ -256,6 +274,7 @@ impl Model {
             direct,
             dirty: !adopt_direct_start,
             unstick,
+            held: None,
         });
     }
 
@@ -317,6 +336,11 @@ impl Model {
                     // Far enough: out of the maximized or snapped state,
                     // its own size under the pointer where it was pressed.
                     let start = interact::unmaximized(grab.start, size, grab.pointer);
+                    let held = self.windows.get(&id).map(|w| Held {
+                        maximized: w.maximized,
+                        snapped: w.snapped,
+                        free: w.free,
+                    });
                     if let Some(window) = self.windows.get_mut(&id) {
                         window.maximized = false;
                         window.snapped = None;
@@ -324,6 +348,7 @@ impl Model {
                     }
                     let g = self.grab.as_mut().expect("grab exists");
                     g.unstick = None;
+                    g.held = held;
                     g.start = start;
                     g.origin = PointF::new(start.x.into(), start.y.into());
                     g.adopt_direct_start = false;
@@ -475,8 +500,13 @@ impl Model {
                     let to_ws = to.workspaces[to.active].id;
                     if self.windows.get(&id).is_some_and(|w| w.workspace != to_ws) {
                         self.move_window(id, to_ws, None, false);
-                        self.set_focus(id);
                     }
+                }
+                // Focused where it lands (it was when it was taken; a
+                // workspace shown meanwhile may have put the focus
+                // elsewhere).
+                if self.is_visible(id) {
+                    self.set_focus(id);
                 }
                 self.effects.push(Effect::EndDirect(id, still));
             }
@@ -516,13 +546,61 @@ impl Model {
     }
 
     /// Ends a grab early (the window changed mode or place), leaving the
-    /// window where its target is.
+    /// window where its target is. A move that took a maximized or snapped
+    /// window out of that state gives it back (a cancelled drag leaves it
+    /// as it was, I-M4).
     pub(super) fn cancel_grab(&mut self) {
         if let Some(grab) = self.grab.take() {
+            if let Some(held) = grab.held
+                && let Some(window) = self.windows.get_mut(&grab.window)
+            {
+                window.maximized = held.maximized;
+                window.snapped = held.snapped;
+                window.free = held.free;
+            }
             if grab.direct {
                 self.effects.push(Effect::EndDirect(grab.window, PointF::default()));
             }
             self.effects.push(Effect::EndPointerOp(grab.seat));
+        }
+    }
+
+    /// A window being moved goes along to the workspace its output shows
+    /// now, when another was shown during the drag (a key, a swipe, the
+    /// bar, a window chosen there): it stays under the pointer, seen there,
+    /// and the drop lands it on that workspace (and focuses it). The focus
+    /// stays where showing the workspace put it meanwhile; on a workspace
+    /// with nothing to focus, it is the window's.
+    pub(super) fn carry_grabbed(&mut self) {
+        let Some(id) = self.grab.as_ref().filter(|g| !g.is_resize()).map(|g| g.window) else {
+            return;
+        };
+        let Some(window) = self.windows.get(&id).filter(|w| !w.minimized) else {
+            return;
+        };
+        let Some(Place::Output(o, w)) = self.locate(window.workspace) else {
+            return;
+        };
+        let output = &self.outputs[o];
+        if output.active == w {
+            return;
+        }
+        let to = output.workspaces[output.active].id;
+        self.move_window(id, to, None, false);
+        match self.focus.filter(|&f| self.is_visible(f)) {
+            // A modal dialog that came along takes the focus from its
+            // parent (I-F4).
+            Some(f) if self.modal_dialog(f).is_some() => self.set_focus(f),
+            // It joined the layout as its active window: the focused one
+            // stays that (the view follows it).
+            Some(f) => {
+                if self.windows.get(&f).is_some_and(|w| w.workspace == to)
+                    && let Some(ws) = self.workspace_mut(to)
+                {
+                    ws.layout.set_active(f);
+                }
+            }
+            None => self.set_focus(id),
         }
     }
 

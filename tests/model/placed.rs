@@ -219,3 +219,41 @@ fn placing_itself_found_late_leaves_the_layout_and_focus() {
     assert_eq!(m.focus(), Some(w(1)), "focus back to the window that had it");
     assert!(!listed(&m, 2));
 }
+
+#[test]
+fn a_restart_adopts_it_as_placing_itself() {
+    let mut old = two(Mode::Tiling);
+    open(&mut old, 2, named(2, Some((3474, 974))));
+    commit(&mut old, 2, Size::new(350, 90));
+    old.targets();
+    let mut m = super::decisions::restarted(&mut old, Vec::new());
+    let t = m.targets();
+    assert!(m.is_placed(w(2)));
+    assert_eq!(rect(&t, 2), IRect::new(3474, 974, 350, 90));
+    assert!(!t.windows[&w(2)].tiled);
+    assert_eq!(m.focus(), Some(w(1)));
+    assert!(!listed(&m, 2));
+    let window = m.window(w(2)).unwrap();
+    assert!(window.floating && window.sticky && window.on_top);
+}
+
+#[test]
+fn not_brought_home_with_the_windows_on_all_workspaces() {
+    // Its output goes and comes back: it stays where it asks, on the
+    // output under that place, whatever the windows on all workspaces do.
+    let mut m = two(Mode::Tiling);
+    open(&mut m, 2, named(2, Some((1554, 974))));
+    commit(&mut m, 2, Size::new(350, 90));
+    m.targets();
+    m.apply(Input::OutputRemoved { id: OutputId(1) });
+    m.targets();
+    m.apply(Input::OutputAdded {
+        id: OutputId(3),
+        key: "DP-1".into(),
+        area: IRect::new(0, 0, 1920, 1080),
+    });
+    let t = m.targets();
+    assert_eq!(rect(&t, 2), IRect::new(1554, 974, 350, 90));
+    let window = m.window(w(2)).unwrap();
+    assert_eq!(m.output_of(window.workspace).unwrap().id, OutputId(3));
+}

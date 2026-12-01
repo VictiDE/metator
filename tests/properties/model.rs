@@ -72,11 +72,9 @@ pub fn play(world: &mut World, step: &Step) -> Result<(), String> {
                 after.focus = before.focus;
             }
         }
-        // Rules apply again to every window a restarted metator takes
-        // over; one on all workspaces gathers its windows on the shown one
-        // (a design question, docs/invariants.md).
-        let sticky_rule = world.config.rules.iter().any(|r| r.all_workspaces == Some(true));
-        if after != before && !sticky_rule {
+        // No rule applies again to a window a restarted metator takes over
+        // (a rule on all workspaces once gathered them on the shown one).
+        if after != before {
             errors.push(format!(
                 "I-R1: a restart changed where windows are:\nbefore {before:?}\nafter  {after:?}"
             ));
@@ -683,7 +681,7 @@ proptest! {
             }
             _ => {
                 // A tiled window brought back opens next to the active one,
-                // not where it was (a design question, docs/invariants.md):
+                // not where it was (decided to stay so, docs/invariants.md):
                 // only free windows come back exactly.
                 if !free {
                     return Ok(());
@@ -735,8 +733,10 @@ proptest! {
             return Ok(());
         }
         let window = world.model.window(id).expect("live").clone();
-        if window.maximized || window.snapped.is_some() || window.fullscreen {
-            // Grabbing those takes them out of their state at once.
+        if window.fullscreen {
+            // A fullscreen window is not grabbed. A maximized or snapped
+            // one is: it comes out of its state only once dragged, and a
+            // cancelled drag gives the state back.
             return Ok(());
         }
         let before = arrangement(&world.targets());
@@ -770,10 +770,18 @@ proptest! {
         let Some(mut world) = settled(mode, &steps)? else { return Ok(()) };
         let Some(s) = world.slots[slot].clone() else { return Ok(()) };
         let output = world.model.outputs().iter().find(|o| o.id == s.id).expect("present");
-        // Its own workspaces (not those that came from another output);
-        // windows on all workspaces stay with whichever output shows them
-        // (a design question, docs/invariants.md).
+        // Its own workspaces (not those that came from another output); a
+        // workspace of windows on all workspaces only is not one (they go
+        // to the shown workspace wherever they are), but they come back to
+        // the output too, with their free geometry.
         let sticky = |w: &WindowId| world.model.window(*w).is_some_and(|w| w.sticky);
+        let sticky_here: BTreeMap<WindowId, Option<IRect>> = output
+            .workspaces
+            .iter()
+            .flat_map(|w| w.windows.iter())
+            .filter(|w| sticky(w))
+            .map(|&w| (w, world.model.window(w).expect("live").free))
+            .collect();
         let gone: Vec<_> = output
             .workspaces
             .iter()
@@ -824,6 +832,14 @@ proptest! {
             prop_assert_eq!(&now.iter().filter(|w| gone.contains(w)).copied().collect::<Vec<_>>(), &gone);
             for (w, free) in &free {
                 prop_assert_eq!(world.model.window(*w).expect("live").free, *free, "{:?}", w);
+            }
+            // (Another output on the same connector whose monitor is not
+            // known is taken for this one as it goes, as for workspaces.)
+            let twin = world.slots.iter().flatten().any(|o| o.id != id && o.key == s.key);
+            for (w, free) in sticky_here.iter().filter(|_| !twin) {
+                let window = world.model.window(*w).expect("live");
+                prop_assert_eq!(world.model.output_of(window.workspace).map(|o| o.id), Some(id), "{:?} on all workspaces is home", w);
+                prop_assert_eq!(window.free, *free, "{:?}", w);
             }
         } else {
             prop_assert!(now.iter().all(|w| !gone.contains(w)), "{:?} came back to another monitor", now);
@@ -954,6 +970,8 @@ fn fact() -> impl Strategy<Value = Step> {
         (0..16usize).prop_map(|i| Step::Request(i, arb::Req::Maximize)),
         (0..16usize).prop_map(|i| Step::Request(i, arb::Req::Minimize)),
         (0..16usize).prop_map(|i| Step::Request(i, arb::Req::Fullscreen(None))),
+        // The same binding twice lands where it landed once.
+        (1..6usize).prop_map(|n| Step::Command(Command::FocusWorkspace(n))),
     ]
 }
 

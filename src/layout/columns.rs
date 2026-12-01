@@ -204,6 +204,9 @@ pub struct Columns {
     /// The width and height of the area last arranged: what a pointer
     /// resize of a column its limits hold starts from.
     last_area: Cell<(f64, f64)>,
+    /// The gap between columns (the [`Gaps`](super::Gaps) wrapper's): a
+    /// column is at least [`super::MIN_TILE`] and a gap wide.
+    gap: f64,
 }
 
 /// A height share read back from a tag: positive and finite.
@@ -237,6 +240,7 @@ impl Columns {
             returns: Vec::new(),
             limits: BTreeMap::new(),
             last_area: Cell::new((0.0, 0.0)),
+            gap: LayoutParams::default().gap,
         }
     }
 
@@ -328,14 +332,17 @@ impl Columns {
 
     /// The width a column has on screen in an area `area_w` wide: its own
     /// (or the full width), within its windows' limits, never wider than
-    /// the area.
+    /// the area; and never narrower than the minimum tile and a gap (or
+    /// the area): columns that would be go past the area's edge, where the
+    /// strip scrolls to them.
     fn width_px(&self, column: &Column, area_w: f64) -> f64 {
         let want = self.fraction(column) * area_w;
+        let least = (super::MIN_TILE + self.gap).min(area_w.max(0.0));
         let (lo, hi) = self.width_limits(column);
         if area_w <= 0.0 || (lo <= 0.0 && hi == f64::INFINITY) {
-            return want;
+            return want.max(least);
         }
-        want.max(lo).min(hi).min(area_w)
+        want.max(lo).min(hi).min(area_w).max(least)
     }
 
     /// Top edge and height of each window of `column` for a column of
@@ -803,6 +810,7 @@ impl Layout for Columns {
 
     fn set_params(&mut self, params: &LayoutParams) {
         self.default_width = params.default_width.clamp(MIN_WIDTH, MAX_WIDTH);
+        self.gap = params.gap.max(0.0);
         self.centre = params.centre;
         self.centre_single = params.centre_single;
         self.presets = params.presets;
