@@ -663,7 +663,7 @@ fn configuration_changes_apply_live() {
             },
         ),
     ];
-    tx.send(ConfigEvent::Updated(config)).unwrap();
+    tx.send(ConfigEvent::Updated(config.clone())).unwrap();
     h.pump_until("update_dirty", |f| f.dirty_requests > 0);
     assert_eq!(h.fake.dirty_requests, 1);
 
@@ -686,6 +686,19 @@ fn configuration_changes_apply_live() {
     h.press(KEY_T, SUPER);
     h.update();
     assert_eq!(*h.spawned.lock().unwrap(), [vec![s("foot"), s("-e"), s("top")]]);
+
+    // Another mode written in the file (the Settings app) switches now:
+    // stacking, the windows free; the same mode again changes nothing.
+    let mut stacking = config.clone();
+    stacking.mode = victi_config::Mode::Stacking;
+    tx.send(ConfigEvent::Updated(stacking.clone())).unwrap();
+    h.pump_until("update_dirty", |f| f.dirty_requests > 1);
+    let log = h.update();
+    assert!(log.contains(&Req::States(s("w1"), 0)), "w1 is free: {log:#?}");
+    tx.send(ConfigEvent::Updated(stacking)).unwrap();
+    h.pump();
+    let log = h.update();
+    assert!(!log.iter().any(|r| matches!(r, Req::States(..))), "{log:#?}");
 
     // Closing the channel (the watcher went away) does not stop metator.
     drop(tx);
