@@ -124,7 +124,7 @@ fn a_binding_without_repeat_runs_once_however_long_it_is_held() {
     h.hold(KEY_RETURN, SUPER);
     h.update();
     h.quiet_for(Duration::from_millis(250));
-    assert_eq!(*h.spawned.lock().unwrap(), [vec![s("foot")]]);
+    assert_eq!(*h.spawned.lock().unwrap(), [vec![s("victi-shell"), s("terminal")]]);
     h.let_go(KEY_RETURN, SUPER);
     assert_eq!(h.finish(), Exit::Finished);
 }
