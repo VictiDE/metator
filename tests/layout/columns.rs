@@ -351,3 +351,48 @@ fn a_column_moves_to_either_end_or_a_place() {
     assert_eq!(layout.windows(), [w(1), w(3), w(2), w(4)]);
     assert_eq!(layout.active(), Some(w(2)));
 }
+
+/// Expanding takes the width the columns shown whole leave free, as a
+/// fraction of the area: twice the area and twice the gaps give twice
+/// every rectangle (I-L5), away from the half pixel that decides whether
+/// a column is shown whole (the property leaves expanding out for that:
+/// regressions.rs, `an_expanded_column_counts_a_column_half_a_pixel_off_the_view_as_shown`).
+#[test]
+fn an_expanded_column_scales_with_the_area() {
+    let expanded = |scale: f64| {
+        let params = LayoutParams {
+            default_width: 0.3,
+            gap: 8.0 * scale,
+            outer_gap: 8.0 * scale,
+            ..LayoutParams::default()
+        };
+        let area = Rect::new(0.0, 0.0, 1000.0 * scale, 700.0 * scale);
+        let mut layout = metator::layout::make(metator::layout::Kind::Columns, &params);
+        let mut scroll = 0.0;
+        for i in 1..=3 {
+            layout.insert(w(i));
+            scroll = layout.arrange(area, scroll).scroll;
+        }
+        layout.set_active(w(2));
+        scroll = layout.arrange(area, scroll).scroll;
+        assert!(layout.message(Message::ExpandColumn));
+        layout.arrange(area, scroll)
+    };
+    let (a, b) = (expanded(1.0), expanded(2.0));
+    for (x, y) in a.tiles.iter().zip(&b.tiles) {
+        let twice = |p: f64, q: f64| (2.0 * p - q).abs() < 1e-6;
+        assert!(
+            twice(x.rect.x, y.rect.x)
+                && twice(x.rect.y, y.rect.y)
+                && twice(x.rect.w, y.rect.w)
+                && twice(x.rect.h, y.rect.h),
+            "{:?}: {:?} ×2 is not {:?}",
+            x.window,
+            x.rect,
+            y.rect
+        );
+    }
+    // The middle column took the tenth the others left free.
+    let middle = a.tiles[1].rect;
+    assert!((middle.w + 8.0 - 0.4 * 992.0).abs() < 1e-6, "{middle:?}");
+}

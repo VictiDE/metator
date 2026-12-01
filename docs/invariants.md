@@ -105,7 +105,7 @@ Not generated with the model's alphabet: random sequences of right clicks on fra
 
 - **I-L2** For any operations: one tile per window in layout order, finite and non-negative; hidden and raised windows are the layout's; the active one is not hidden; tiles inside the area minus the outer gap (a tile thinner than the gap collapses inside its cell); list layouts without maximized windows tile the area exactly; shown tiles do not overlap; arranging again from the returned scroll gives the same.
 - **I-L4** Removing the window just inserted gives the arrangement back, also from the scroll offset the view took to follow it (the view goes back after a quick window).
-- **I-L5** Twice the area and twice the gaps give twice every rectangle (without swaps or drops, whose half-pixel thresholds do not scale).
+- **I-L5** Twice the area and twice the gaps give twice every rectangle (without swaps or drops, whose half-pixel thresholds do not scale, nor expanding a column or centring the columns shown, which take a column within half a pixel of the view for shown whole, `view::SLACK`: found at 60000 cases, a column 0.48 px off the view, 0.97 px at twice the area, `an_expanded_column_counts_a_column_half_a_pixel_off_the_view_as_shown`; `on-overflow` centring decides by the same half pixel whether two columns fit together, which the property keeps, as it needs widths that fill the view to within a pixel).
 - **I-L6** A list layout's rectangles depend on the number of windows only, not on which is where or active.
 - **I-L7** The grid equals a plain reference.
 - **I-L8** Converting a layout keeps its windows in order and the active one.

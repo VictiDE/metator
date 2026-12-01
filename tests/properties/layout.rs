@@ -291,9 +291,21 @@ proptest! {
         double.outer_gap *= 2.0;
         let big = Rect::new(area.x * 2.0, area.y * 2.0, area.w * 2.0, area.h * 2.0);
         // Directions have thresholds of half a pixel: no swaps or drops.
+        // Neither what decides by whether a column is shown whole, within
+        // half a pixel (`view::SLACK`): expanding a column, centring the
+        // columns shown (regressions.rs,
+        // `an_expanded_column_counts_a_column_half_a_pixel_off_the_view_as_shown`).
         let ops: Vec<Op> = ops
             .into_iter()
-            .filter(|o| !matches!(o, Op::Drop(..) | Op::Message(Message::Swap(_) | Message::MoveColumn(_))))
+            .filter(|o| {
+                !matches!(
+                    o,
+                    Op::Drop(..)
+                        | Op::Message(
+                            Message::Swap(_) | Message::MoveColumn(_) | Message::ExpandColumn | Message::CentreVisible
+                        )
+                )
+            })
             .collect();
         let (small, ..) = build(kind, &params, &ops, area);
         let (large, ..) = build(kind, &double, &ops, big);
