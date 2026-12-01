@@ -38,7 +38,7 @@ action = "toggle-mode"
 in_fullscreen = true
 "#;
 
-fn s(text: &str) -> String {
+fn owned(text: &str) -> String {
     text.to_owned()
 }
 
@@ -124,9 +124,17 @@ fn hot_corners_run_once_per_entry_and_not_across_monitors() {
     assert_eq!(
         rects,
         [
-            (s("HEADLESS-1"), s("top-left"), serde_json::json!([0, 0, 3, 3])),
-            (s("HEADLESS-1"), s("top-right"), serde_json::json!([1919, 0, 1, 3])),
-            (s("HEADLESS-1"), s("bottom-left"), serde_json::json!([0, 1077, 3, 3])),
+            (owned("HEADLESS-1"), owned("top-left"), serde_json::json!([0, 0, 3, 3])),
+            (
+                owned("HEADLESS-1"),
+                owned("top-right"),
+                serde_json::json!([1919, 0, 1, 3])
+            ),
+            (
+                owned("HEADLESS-1"),
+                owned("bottom-left"),
+                serde_json::json!([0, 1077, 3, 3])
+            ),
         ],
         "{c}"
     );
