@@ -45,6 +45,9 @@ impl Model {
             }
             return;
         }
+        if info.placed.is_some() {
+            return self.open_placed(id, info, rules);
+        }
         // A parent that names this window as its own parent (down the
         // chain) would make a loop. That claim was made before this window
         // opened and pointed at nothing until now; this window's claim is

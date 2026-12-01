@@ -240,7 +240,7 @@ fn opened(model: &mut Model, n: u64, app: &str) {
 /// The windows of `old` taken over by a new metator with `rules`, as the
 /// connection does it: each opens as there before metator (its tag says
 /// where and how), then the focus.
-fn restarted(old: &mut Model, rules: Vec<Rule>) -> Model {
+pub(crate) fn restarted(old: &mut Model, rules: Vec<Rule>) -> Model {
     use metator::wire::{read_tag, write_tag};
     let targets = old.targets();
     let mut model = Model::new(Mode::Tiling, LayoutParams::default());

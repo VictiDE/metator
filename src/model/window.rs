@@ -1,6 +1,6 @@
 //! A window's record: where it lives and its two geometries.
 
-use crate::geom::{IRect, Size};
+use crate::geom::{IRect, Point, Size};
 use crate::stack::snap::Zone;
 
 use super::{WindowId, WorkspaceId};
@@ -30,6 +30,23 @@ pub struct WindowInfo {
     /// sent for sandboxed clients, and for X11 windows it is
     /// xwayland-satellite's.
     pub pid: Option<u32>,
+    /// The window places itself and is not managed: an X11 notification,
+    /// tooltip, menu or override-redirect window that xwayland-satellite
+    /// shows as a toplevel, or one of Steam's toasts (`crate::x11`). Never
+    /// tiled, framed, focused or listed; shown where it asked
+    /// (`model::placed`).
+    pub placed: Option<Placed>,
+}
+
+/// Where a window that places itself asked to be ([`WindowInfo::placed`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Placed {
+    /// Its top-left corner in global logical pixels; `None` when it is not
+    /// known (no X connection to ask): then the bottom-right corner of the
+    /// focused output's usable area.
+    pub at: Option<Point>,
+    /// Its size as it asked for it, until it commits one.
+    pub size: Option<Size>,
 }
 
 /// A committed size or a size hint of this many pixels or fewer in a

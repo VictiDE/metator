@@ -96,6 +96,8 @@ pub struct Wire {
     epoch: std::time::Instant,
     inbox: Inbox,
     ipc: Option<ipc::Server>,
+    /// X's windows: which windows place themselves (`crate::x11`).
+    x11: crate::x11::X11,
 }
 
 /// What [`Wire::new`] needs from [`crate::Options`].
@@ -111,6 +113,7 @@ impl Wire {
         model.apply(Input::Rules(policy.rules.clone()));
         model.apply(Input::Focus(policy.focus));
         let inbox = Inbox::new()?;
+        let x11 = crate::x11::X11::new(std::env::var("DISPLAY").ok(), inbox.sender().ok());
         let ipc = match options.ipc_socket {
             Some(path) => match ipc::Server::start(&path, inbox.sender()?, state_out::snapshot(model)) {
                 Ok(server) => Some(server),
@@ -144,6 +147,7 @@ impl Wire {
             epoch: std::time::Instant::now(),
             inbox,
             ipc,
+            x11,
         })
     }
 
@@ -183,6 +187,8 @@ fn info_of(window: &MirrorWindow) -> WindowInfo {
         min_size: window.size_hints.min,
         max_size: window.size_hints.max,
         pid: window.pid,
+        // What X says (`crate::x11`), added by the connection.
+        placed: None,
     }
 }
 
@@ -554,11 +560,15 @@ impl Wm {
 
         let now = self.wire.now();
         self.wire.hint_pace.quiet(now);
+        self.wire
+            .x11
+            .set_outputs(self.model.outputs().iter().map(|o| o.geometry));
         for (&id, window) in &self.mirror.windows {
             if self.model.window(id).is_none() {
                 continue;
             }
             let mut info = framed_info(&self.chrome, id, window);
+            info.placed = self.wire.x11.placed(id, &info, window.dimensions, false);
             // New hints at most so often (`crate::hint_pace`): held, the
             // model keeps the ones it took.
             if let Some(fed) = self.wire.fed_info.get(&id)
@@ -582,7 +592,13 @@ impl Wm {
         Some(match input {
             Input::WindowAdded { id } => match self.mirror.windows.get(&id) {
                 Some(window) => {
-                    let info = framed_info(&self.chrome, id, window);
+                    let mut info = framed_info(&self.chrome, id, window);
+                    // An X11 window of the satellite's: what X says of it
+                    // (it may wait a moment for X, `crate::x11`).
+                    self.wire
+                        .x11
+                        .set_outputs(self.model.outputs().iter().map(|o| o.geometry));
+                    info.placed = self.wire.x11.placed(id, &info, window.dimensions, true);
                     self.wire.fed_info.insert(id, info.clone());
                     // There before metator: back where the previous one had it.
                     let tag = window.tag.as_deref().and_then(read_tag);
@@ -617,6 +633,7 @@ impl Wm {
             },
             Input::WindowClosed { id } => {
                 self.wire.fed_info.remove(&id);
+                self.wire.x11.forget(id);
                 self.wire.hint_pace.forget(id);
                 self.wire.proposals.remove(&id);
                 self.wire.sent_opacity.remove(&id);
@@ -1002,6 +1019,10 @@ impl Wm {
                     let _ = reply.send(answer);
                 }
                 Inbound::Chrome(message) => self.chrome_message(message),
+                Inbound::X11 => {
+                    self.wire.x11.woken();
+                    dirty = true;
+                }
                 message @ (Inbound::ScriptsChanged | Inbound::ScriptTimer | Inbound::Script(..)) => {
                     dirty |= self.scripts_inbound(message);
                 }

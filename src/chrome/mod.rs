@@ -667,8 +667,9 @@ fn overview_windows_of(model: &crate::model::Model, output: crate::model::Output
             let Some(w) = model.window(id) else {
                 continue;
             };
-            // The scratchpad's hidden windows are its own.
-            if w.scratch && w.minimized {
+            // The scratchpad's hidden windows are its own; windows that
+            // place themselves are nobody's (`model::placed`).
+            if w.scratch && w.minimized || w.info.placed.is_some() {
                 continue;
             }
             if overview::of_apps(apps, w.info.app_id.as_deref()) {
@@ -1210,8 +1211,9 @@ impl Wm {
             .into_iter()
             .filter_map(|id| {
                 let w = self.model.window(id)?;
-                // The scratchpad's hidden windows are its own.
-                if w.scratch && w.minimized {
+                // The scratchpad's hidden windows are its own; windows that
+                // place themselves are nobody's (`model::placed`).
+                if w.scratch && w.minimized || w.info.placed.is_some() {
                     return None;
                 }
                 Some(switcher::Entry {
@@ -1384,6 +1386,18 @@ impl Wm {
                 w.proxy.close();
             }
         }
+        // A window that places itself has no decorations at all: it is told
+        // the server draws them, so that xwayland-satellite draws no title
+        // bar of its own on an override-redirect window (and takes none off
+        // its height at every configure), and none is drawn. Told in its
+        // first update, with frames or without (`--no-scenes`), so that its
+        // first configure says so.
+        for (&id, w) in &self.mirror.windows {
+            if self.model.is_placed(id) && self.chrome.sent_mode.get(&id) != Some(&true) {
+                w.proxy.set_decoration_mode(DecorationMode::Server);
+                self.chrome.sent_mode.insert(id, true);
+            }
+        }
         if self.chrome.active() {
             self.watchdog.step("the frames");
             self.sync_frames(targets, qh);
@@ -1550,20 +1564,23 @@ impl Wm {
             };
             let decision = self.chrome.decided.get(&id).copied().unwrap_or_default();
             let window = &self.mirror.windows[&id];
+            let proxy = window.proxy.clone();
+            // Who draws the decorations; a window that places itself is
+            // told the server does, and gets nothing (`chrome_sync`).
+            let bare = self.model.is_placed(id);
+            let server = decision.framed || bare;
+            let sent = self.chrome.sent_mode.get(&id).copied();
             let Some(node) = window.node.clone() else {
                 continue;
             };
-            let proxy = window.proxy.clone();
             let dims = window.dimensions.filter(|d| d.w > 0 && d.h > 0);
-            // Who draws the decorations.
-            let sent = self.chrome.sent_mode.get(&id).copied();
-            if sent != Some(decision.framed) && (decision.framed || sent.is_some()) {
-                proxy.set_decoration_mode(if decision.framed {
+            if sent != Some(server) && (server || sent.is_some()) {
+                proxy.set_decoration_mode(if server {
                     DecorationMode::Server
                 } else {
                     DecorationMode::Client
                 });
-                self.chrome.sent_mode.insert(id, decision.framed);
+                self.chrome.sent_mode.insert(id, server);
             }
             let Some(look) = decision.look else {
                 if self.chrome.frames.contains_key(&id) {

@@ -1,5 +1,5 @@
 //! Messages from other threads to the main loop: actions from the IPC,
-//! changes of the chrome's settings and theme.
+//! changes of the chrome's settings and theme, X's windows.
 //! Each send also writes a byte to a
 //! socket the main loop polls, so it wakes up.
 
@@ -25,6 +25,8 @@ pub enum Inbound {
     /// `action overview ...` from the IPC, with where its one-line reply
     /// goes (it says whether the overview opened, and for how many windows).
     Overview(OverviewRequest, std::sync::mpsc::Sender<serde_json::Value>),
+    /// X's windows changed (`crate::x11`): an update takes what they say.
+    X11,
     /// A `script ...` request from the IPC (or an action only a script
     /// knows), with where its one-line reply goes.
     Script(ScriptRequest, std::sync::mpsc::Sender<serde_json::Value>),
@@ -135,6 +137,14 @@ impl Inbox {
 }
 
 impl InboxSender {
+    /// Another sending end, for another thread.
+    pub fn try_clone(&self) -> Option<InboxSender> {
+        Some(InboxSender {
+            tx: self.tx.clone(),
+            waker: self.waker.try_clone().ok()?,
+        })
+    }
+
     /// Sends a message; false if the main loop is gone.
     pub fn send(&self, message: Inbound) -> bool {
         if self.tx.send(message).is_err() {

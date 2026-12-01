@@ -117,7 +117,7 @@ impl ChromeSettings {
     /// supports and prefers. A window that can only draw its own decorations
     /// never gets one.
     pub fn wants_frame(&self, info: &WindowInfo, hint: Option<Hint>) -> bool {
-        if !self.enabled {
+        if !self.enabled || info.placed.is_some() {
             return false;
         }
         let hint = hint.unwrap_or(Hint::OnlyClient);
@@ -152,7 +152,7 @@ impl ChromeSettings {
     /// `tiled = "border"` or `"title"` (it has a title bar of its own), not
     /// with `"none"`, nor when a rule says `frame = false`.
     pub fn wants_ring(&self, info: &WindowInfo) -> bool {
-        self.enabled && self.tiled != TiledLook::None && self.forced(info) != Some(false)
+        self.enabled && info.placed.is_none() && self.tiled != TiledLook::None && self.forced(info) != Some(false)
     }
 }
 

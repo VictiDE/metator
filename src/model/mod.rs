@@ -13,6 +13,7 @@ pub mod focus;
 pub mod grab;
 pub mod mode;
 mod open;
+mod placed;
 pub mod resume;
 pub mod saved;
 mod script;
@@ -1067,6 +1068,7 @@ impl Model {
     pub fn targets(&mut self) -> Targets {
         self.named_fresh.clear();
         self.carry_grabbed();
+        self.settle_placed();
         self.settle_sticky();
         self.note_shown();
         self.arrange();
@@ -1284,7 +1286,7 @@ impl Model {
         self.stacking()
             .into_iter()
             .rev()
-            .filter(|&id| self.is_shown(id))
+            .filter(|&id| self.is_shown(id) && !self.is_placed(id))
             .find(|&id| self.drawn_rect(id).is_some_and(|r| r.contains(at)))
     }
 
@@ -1660,7 +1662,8 @@ impl Model {
         // came from another one that went before).
         for ws in &output.workspaces {
             for w in &ws.windows {
-                if let Some(window) = self.windows.get(w).filter(|x| x.sticky) {
+                // Not one that places itself: it goes where it asks (`placed`).
+                if let Some(window) = self.windows.get(w).filter(|x| x.sticky && x.info.placed.is_none()) {
                     let free = window.free.map(|f| (f, output.area));
                     let home = StickyHome {
                         key: output.key.clone(),
@@ -1780,6 +1783,14 @@ impl Model {
     /// external change: past that metator draws what the window commits
     /// and proposes nothing new, so no client keeps it proposing.
     fn window_resized(&mut self, id: WindowId, size: Size, answered: bool) {
+        // One that places itself keeps its place at any size (`placed`).
+        if let Some(window) = self.windows.get_mut(&id)
+            && window.info.placed.is_some()
+        {
+            window.size = Some(size);
+            window.chosen = Some(size);
+            return;
+        }
         let free = self.windows.get(&id).is_some_and(|w| self.uses_free(w));
         let area = self.windows.get(&id).and_then(|w| self.area_of(w.workspace));
         let resizing = self.grab.as_ref().is_some_and(|g| g.window == id && g.is_resize());
@@ -1973,7 +1984,8 @@ impl Model {
     }
 
     fn request(&mut self, id: WindowId, request: Request) {
-        if !self.windows.contains_key(&id) {
+        // A window that places itself asks for nothing (`placed`).
+        if !self.windows.contains_key(&id) || self.is_placed(id) {
             return;
         }
         match request {
@@ -2048,7 +2060,7 @@ impl Model {
         let Some(window) = self.windows.get(&id) else {
             return;
         };
-        if self.focus == Some(id) {
+        if self.focus == Some(id) || window.info.placed.is_some() {
             return;
         }
         let on_focused_output = self.output_of(window.workspace).map(|o| o.id) == self.focused_output;
@@ -2676,7 +2688,7 @@ impl Model {
     /// Focuses a window wherever it is on its output: brings it back if it
     /// is minimized and shows its workspace.
     fn bring(&mut self, id: WindowId) {
-        let Some(window) = self.windows.get(&id) else {
+        let Some(window) = self.windows.get(&id).filter(|w| w.info.placed.is_none()) else {
             return;
         };
         let ws_id = window.workspace;
@@ -3383,6 +3395,10 @@ impl Model {
         let Some(window) = self.windows.get_mut(&id) else {
             return;
         };
+        // A window that places itself never takes focus (`placed`).
+        if window.info.placed.is_some() {
+            return;
+        }
         window.urgent = false;
         // Focused again while it is the last one focused: no change of
         // order.
@@ -3426,7 +3442,7 @@ impl Model {
                     .iter()
                     .rev()
                     .copied()
-                    .find(|w| ws.windows.contains(w) && !self.windows[w].minimized)
+                    .find(|w| ws.windows.contains(w) && !self.windows[w].minimized && !self.is_placed(*w))
             });
         self.focus = None;
         if let Some(choice) = choice {
