@@ -271,12 +271,11 @@ fn slow_render() {
     }
 }
 
-/// `METATOR_TEST_SLOW_UPDATE_MS=N` (tests): every update takes N ms longer,
-/// before anything of it is done: metator kept from running on a loaded
-/// machine while limen holds a new window's first buffer for the update
-/// (300 ms from its start), so that limen shows that buffer before the
-/// update finishes (I-T4).
-pub(crate) fn slow_update() {
+/// `METATOR_TEST_SLOW_UPDATE_MS=N` (tests): every update that waits for
+/// frames takes N ms longer after its wait: metator kept from running on a
+/// loaded machine while limen holds a new window's first buffer for the
+/// update, past the 300 ms limen gives an update from its start (I-T4).
+fn slow_update() {
     static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
     let ms = *MS.get_or_init(|| {
         std::env::var("METATOR_TEST_SLOW_UPDATE_MS")
@@ -286,6 +285,16 @@ pub(crate) fn slow_update() {
     });
     if ms > 0 {
         std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
+/// Makes the update that waits for frames late when it goes
+/// (`METATOR_TEST_SLOW_UPDATE_MS`).
+struct SlowUpdate;
+
+impl Drop for SlowUpdate {
+    fn drop(&mut self) {
+        slow_update();
     }
 }
 
@@ -1738,6 +1747,7 @@ impl Wm {
         if tickets.is_empty() {
             return Vec::new();
         }
+        let _late = SlowUpdate;
         let started = Instant::now();
         let deadline = started + frame_wait();
         self.watchdog

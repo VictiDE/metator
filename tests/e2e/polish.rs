@@ -72,9 +72,10 @@ fn a_new_window_never_shows_without_its_frame() {
     no_window_shows_without_its_frame("first-frame", &[]);
 }
 
-/// I-T4 on a loaded machine, made certain: every update is 400 ms late
-/// (`METATOR_TEST_SLOW_UPDATE_MS`, past limen's 300 ms hold of a new
-/// window's first buffer) and every frame takes 350 ms to paint
+/// I-T4 on a loaded machine, made certain: every update that waits for
+/// frames is 400 ms late after its wait (`METATOR_TEST_SLOW_UPDATE_MS`, past
+/// the 300 ms limen gave an update to answer for a new window's first
+/// buffer) and every frame takes 350 ms to paint
 /// (`METATOR_TEST_SLOW_RENDER_MS`, past the frame wait). Before the fix every
 /// new window was shown bare: its node was shown in the update it opened in,
 /// before it had a picture, so limen showed its first buffer when the hold

@@ -383,7 +383,6 @@ impl Wm {
     /// One update: everything between `update_start` and `update_finish`.
     fn update(&mut self, qh: &QueueHandle<Wm>) {
         self.in_update = true;
-        crate::chrome::slow_update();
         // A held binding's run waiting for this update is in `pending`.
         self.bindings.repeat_applied();
         self.watchdog.begin("update", "the configuration");
