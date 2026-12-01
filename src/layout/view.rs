@@ -35,6 +35,11 @@ pub type Span = (f64, f64);
 /// Half a pixel: what counts as shown whole.
 const SLACK: f64 = 0.5;
 
+/// What [`View::minimal`] takes for no difference: an offset worked out as
+/// `start + width - view` and added back to the view's width can miss the
+/// column's end by a rounding error, which must not move the strip.
+const NOISE: f64 = 1e-9;
+
 /// The view of one strip, as the configuration and the area make it.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct View {
@@ -88,13 +93,16 @@ impl View {
 
     /// The least scrolling from `scroll` that shows column `active` whole
     /// (a column wider than the view from its left edge), within the range.
+    /// What it returns it keeps: `minimal(minimal(s)) == minimal(s)`, so
+    /// every way the view is put somewhere ends in an offset the next
+    /// arrangement, following the active column, leaves where it is (I-D1).
     pub fn minimal(&self, spans: &[Span], active: usize, scroll: f64) -> f64 {
         let (start, width) = spans[active];
         let mut minimal = scroll;
-        if start + width > minimal + self.width {
+        if start + width > minimal + self.width + NOISE {
             minimal = start + width - self.width;
         }
-        if start < minimal || width > self.width {
+        if start < minimal - NOISE || width > self.width {
             minimal = start;
         }
         self.clamp(spans, minimal)
@@ -141,6 +149,17 @@ impl View {
     /// middle of the view together, if the active one is among them; within
     /// the range. `None` while centring (the active column is in the middle
     /// anyway) or when the active column is not shown whole.
+    ///
+    /// "Shown whole" takes half a pixel of slack ([`SLACK`]), so columns that
+    /// together overflow the view by less than that are centred as if they
+    /// fitted, and the active one may then stand up to half a pixel past an
+    /// edge. The offset is then the least move from there that shows the
+    /// active column whole ([`View::minimal`]), the rule the next
+    /// arrangement follows: before, that next arrangement moved the strip
+    /// the rest of the way, a second update with no input changed the
+    /// strip's offset from 0 to -1 (I-D1; 1023 pixels wide, a column of
+    /// 507.5 and one of 508, `centre_visible_columns_settles_in_one_update`
+    /// in the property regressions).
     pub fn centre_visible(&self, spans: &[Span], active: usize, scroll: f64) -> Option<f64> {
         if self.centring(spans.len()) {
             return None;
@@ -151,7 +170,7 @@ impl View {
         }
         let (first, last) = (spans[*shown.first()?], spans[*shown.last()?]);
         let middle = (first.0 + last.0 + last.1) / 2.0;
-        Some(self.clamp(spans, middle - self.width / 2.0))
+        Some(self.minimal(spans, active, self.clamp(spans, middle - self.width / 2.0)))
     }
 
     /// The snap points of the strip: an offset and the column it belongs to,
@@ -399,6 +418,66 @@ mod tests {
         assert_eq!(v.flick(&[], 0.0, 0.0, 0.0), None);
         assert_eq!(v.flick(&halves(), 0.0, f64::NAN, 0.0), None);
         assert_eq!(v.flick(&halves(), 0.0, 0.0, f64::INFINITY), None);
+    }
+
+    /// Whatever puts the view somewhere (following the active column in
+    /// every mode, centring it once, centring the columns shown), the next
+    /// arrangement, which follows the active column from there with focus
+    /// come from nowhere, leaves it there (I-D1), with widths that fill the
+    /// view to within a pixel either way, odd widths and halves.
+    #[test]
+    fn every_way_to_put_the_view_is_kept_by_the_next_arrangement() {
+        let widths = [
+            507.5,
+            508.0,
+            1015.0,
+            1015.5,
+            1014.5,
+            338.25,
+            677.0,
+            253.75,
+            0.1 * 1015.0,
+        ];
+        for width in [1015.0, 1023.0, 1000.0, 999.5] {
+            for centre in [Centre::Never, Centre::OnOverflow, Centre::Always] {
+                for single in [false, true] {
+                    let v = View { width, centre, single };
+                    for a in widths {
+                        for b in widths {
+                            for n in 1..=4 {
+                                let mut spans = Vec::new();
+                                let mut x = 0.0;
+                                for i in 0..n {
+                                    let w = if i % 2 == 0 { a } else { b };
+                                    spans.push((x, w));
+                                    x += w;
+                                }
+                                for active in 0..n {
+                                    for from in [-300.0, 0.0, 0.25, 0.5, 333.3, 2000.0] {
+                                        let mut puts = Vec::new();
+                                        for came in [None, Some(Horizontal::Left), Some(Horizontal::Right)] {
+                                            puts.push(v.follow(&spans, active, from, came));
+                                        }
+                                        let followed = v.follow(&spans, active, from, None);
+                                        puts.extend(v.centre_visible(&spans, active, followed));
+                                        if spans[active].1 <= width && !v.centring(n) {
+                                            puts.push(v.minimal(&spans, active, v.centred(spans[active])));
+                                        }
+                                        for put in puts {
+                                            assert_eq!(
+                                                v.follow(&spans, active, put, None),
+                                                put,
+                                                "{centre:?} single {single} view {width}: {spans:?}, active {active}, from {from}"
+                                            );
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

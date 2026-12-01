@@ -1210,6 +1210,57 @@ fn a_crowded_strip_settles_in_one_update() {
     holds(&steps);
 }
 
+/// One output 1023 × 767, two windows, the second held at 500 wide by its
+/// hints (minimum 500 × 100, maximum 500 × 101), then
+/// `centre-visible-columns`: the columns (507.5 and 508 within the outer
+/// gap's 1015) overflow the view by half a pixel, which counts as shown
+/// whole, so both were centred and the active one stood a quarter pixel
+/// past the view's right edge; the next update, following it, moved the
+/// strip's offset from 0 to -1 (I-D1). Found by
+/// `model::every_invariant_holds_after_every_update`. The centring now ends
+/// where following the active column keeps it (`View::centre_visible`).
+#[test]
+fn centre_visible_columns_settles_in_one_update() {
+    use super::arb::{GeomSpec, OpenSpec, Out, Step};
+    let mut steps = vec![
+        Step::Output(Out::Add {
+            slot: 0,
+            geom: GeomSpec::plain(0, 0, 1023, 767, 0),
+            key: 0,
+            identity: Some(0),
+        }),
+        plain_open(),
+        Step::Open(OpenSpec {
+            parent: None,
+            modal: false,
+            app: None,
+            title: None,
+            min: Size { w: 500, h: 100 },
+            max: Size { w: 500, h: 101 },
+            commit: None,
+            bare: false,
+        }),
+    ];
+    steps.push(Step::Command(Command::Layout(Message::CentreVisible)));
+    holds(&steps);
+    // The other ways to put the view, on the same strip.
+    for centre in [Centre::OnOverflow, Centre::Always] {
+        let mut steps = steps.clone();
+        steps.insert(
+            0,
+            Step::Config(super::arb::Cfg::Params(LayoutParams {
+                centre,
+                ..LayoutParams::default()
+            })),
+        );
+        steps.push(Step::Command(Command::Focus(Direction::Left)));
+        steps.push(Step::Command(Command::Focus(Direction::Right)));
+        steps.push(Step::Command(Command::Layout(Message::CentreColumn)));
+        steps.push(Step::Command(Command::Layout(Message::CentreVisible)));
+        holds(&steps);
+    }
+}
+
 // A free fullscreen window that never had focus, across a restart -----------
 
 /// Rules made every window floating and fullscreen and kept focus from it;
