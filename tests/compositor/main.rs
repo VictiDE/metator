@@ -427,7 +427,13 @@ impl Harness {
         self.fake.updates_started += 1;
         self.manager().update_start();
         self.pump_until("update_finish", |f| f.updates_finished > finished);
-        let log = self.fake.log[start..].to_vec();
+        let mut log = self.fake.log[start..].to_vec();
+        // An `update_dirty` sent at once after the update (a wake-up that
+        // came during it: a window held for its frame) may have been read
+        // with it; it is no part of the update.
+        while log.last() == Some(&Req::UpdateDirty) {
+            log.pop();
+        }
         assert_eq!(log.last(), Some(&Req::UpdateFinish));
         assert!(
             self.fake.violations.is_empty(),
