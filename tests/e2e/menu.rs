@@ -61,6 +61,14 @@ impl Session {
         }
     }
 
+    /// The scene settled and nothing moving: where a title bar is, to click
+    /// on. A state taken while the windows still move (back from the
+    /// overview, a new window's place) has them somewhere they are about to
+    /// leave, and a click there finds no title bar and opens no menu.
+    fn still(&mut self) -> Value {
+        self.wait_for("nothing to move", |st| st["motion"]["moving"] == false)
+    }
+
     fn wait_menu_on(&mut self, what: &str, app: &str) -> Value {
         let app = app.to_owned();
         let st = self.wait_for(what, move |st| menus(st) == [app.clone()]);
@@ -98,7 +106,8 @@ fn the_window_menu_opens_again_and_moves_without_a_protocol_error() {
             .iter()
             .all(|w| super::frames::frame_of(st, w).is_some_and(|(o, _)| o[1] < -20))
     };
-    let st = s.wait_for("three titled frames", titled);
+    s.wait_for("three titled frames", titled);
+    let st = s.still();
     // a and b overlap (a cascade): the menu goes on the one on top, b.
     assert!(rect(&st, "c")[0] >= 1280, "c is on the right output: {st}");
 
@@ -141,7 +150,7 @@ fn the_window_menu_opens_again_and_moves_without_a_protocol_error() {
     s.key(KEY_LEFTALT, false);
     s.wait_for("the switcher gone", |st| shells(st) == 0);
     s.no_popup_error("the switcher");
-    let st = s.settle();
+    let st = s.still();
     let top = if super::frames::focused(&st, "a") { "a" } else { "b" };
     s.right_click(title_at(&st, top, 0.6));
     s.wait_menu_on("the menu after the switcher", top);
@@ -152,7 +161,7 @@ fn the_window_menu_opens_again_and_moves_without_a_protocol_error() {
     ipc.request("action toggle-overview");
     s.wait_for("the overview gone", |st| shells(st) == 0);
     s.no_popup_error("the overview");
-    let st = s.settle();
+    let st = s.still();
     s.right_click(title_at(&st, top, 0.6));
     s.wait_menu_on("the menu after the overview", top);
 
@@ -193,7 +202,7 @@ fn the_window_menu_opens_again_and_moves_without_a_protocol_error() {
     s.wait_for("still no menu", |st| menus(st).is_empty());
     s.no_popup_error("refused again");
     s.close_stub("lock");
-    let st = s.settle();
+    let st = s.still();
     s.right_click(title_at(&st, top, 0.6));
     s.wait_menu_on("the menu once the layer is gone", top);
 
@@ -203,7 +212,7 @@ fn the_window_menu_opens_again_and_moves_without_a_protocol_error() {
     s.wait_for("the menu gone with its window", |st| menus(st).is_empty());
     s.no_popup_error("the window unmapped");
     let other = if top == "a" { "b" } else { "a" };
-    let st = s.settle();
+    let st = s.still();
     s.right_click(title_at(&st, other, 0.6));
     s.wait_menu_on("the menu on the other window", other);
     // A left click on the bare desktop dismisses it.
