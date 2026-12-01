@@ -768,10 +768,18 @@ proptest! {
         let Some(mut world) = settled(mode, &steps)? else { return Ok(()) };
         let Some(s) = world.slots[slot].clone() else { return Ok(()) };
         let output = world.model.outputs().iter().find(|o| o.id == s.id).expect("present");
-        // Its own workspaces (not those that came from another output);
-        // windows on all workspaces stay with whichever output shows them
-        // (a design question, docs/invariants.md).
+        // Its own workspaces (not those that came from another output); a
+        // workspace of windows on all workspaces only is not one (they go
+        // to the shown workspace wherever they are), but they come back to
+        // the output too, with their free geometry.
         let sticky = |w: &WindowId| world.model.window(*w).is_some_and(|w| w.sticky);
+        let sticky_here: BTreeMap<WindowId, Option<IRect>> = output
+            .workspaces
+            .iter()
+            .flat_map(|w| w.windows.iter())
+            .filter(|w| sticky(w))
+            .map(|&w| (w, world.model.window(w).expect("live").free))
+            .collect();
         let gone: Vec<_> = output
             .workspaces
             .iter()
@@ -822,6 +830,14 @@ proptest! {
             prop_assert_eq!(&now.iter().filter(|w| gone.contains(w)).copied().collect::<Vec<_>>(), &gone);
             for (w, free) in &free {
                 prop_assert_eq!(world.model.window(*w).expect("live").free, *free, "{:?}", w);
+            }
+            // (Another output on the same connector whose monitor is not
+            // known is taken for this one as it goes, as for workspaces.)
+            let twin = world.slots.iter().flatten().any(|o| o.id != id && o.key == s.key);
+            for (w, free) in sticky_here.iter().filter(|_| !twin) {
+                let window = world.model.window(*w).expect("live");
+                prop_assert_eq!(world.model.output_of(window.workspace).map(|o| o.id), Some(id), "{:?} on all workspaces is home", w);
+                prop_assert_eq!(window.free, *free, "{:?}", w);
             }
         } else {
             prop_assert!(now.iter().all(|w| !gone.contains(w)), "{:?} came back to another monitor", now);

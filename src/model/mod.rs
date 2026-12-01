@@ -627,6 +627,13 @@ pub struct Model {
     /// as it was there, with that output's usable area: given back when
     /// the workspace returns (moved along if the area is not the same).
     saved_free: BTreeMap<WindowId, (IRect, IRect)>,
+    /// Windows on all workspaces whose output went, by the key and identity
+    /// of that output, with their free geometry and its usable area there:
+    /// they go back to it when it comes back ([`Model::reclaim`]).
+    sticky_home: BTreeMap<WindowId, StickyHome>,
+    /// Named workspaces without an output of their own made since the
+    /// last targets ([`Model::place_fresh_named`]).
+    named_fresh: BTreeSet<WorkspaceId>,
     /// Workspaces made again for windows a previous window manager left
     /// ([`Input::Restore`]): by output key and the index they had there.
     restored: BTreeMap<(String, usize), WorkspaceId>,
@@ -682,6 +689,15 @@ pub struct Model {
     /// Windows a rule kept from taking focus when they opened, until they
     /// have it ([`Model::focus_lost`] leaves them alone).
     kept_from_focus: BTreeSet<WindowId>,
+}
+
+/// Where a window on all workspaces was when its output went.
+#[derive(Debug, Clone, PartialEq)]
+struct StickyHome {
+    key: String,
+    identity: Option<String>,
+    /// Its free geometry there, and that output's usable area.
+    free: Option<(IRect, IRect)>,
 }
 
 /// One window's proposals since the last external change.
@@ -1412,6 +1428,7 @@ impl Model {
         }));
         output.active = 0;
 
+        self.place_fresh_named();
         self.ensure_named();
         self.normalize_all();
         if self.focused_output.is_none() || (self.primary == Some(id) && self.windows.is_empty()) {
@@ -1460,6 +1477,7 @@ impl Model {
             (w, from)
         }));
         if restored.is_empty() {
+            self.bring_sticky_home(index);
             return;
         }
         let mut list = Vec::new();
@@ -1503,6 +1521,64 @@ impl Model {
         output.active = active
             .and_then(|id| output.workspaces.iter().position(|w| w.id == id))
             .unwrap_or(0);
+        self.bring_sticky_home(index);
+    }
+
+    /// The windows on all workspaces that were on the output at `index`
+    /// when it went (by its identity, else its key, as [`Model::comes_back`])
+    /// go back to its shown workspace, with the free geometry they had
+    /// there. One that had focus gives it up: focus stays on the output
+    /// the person is on.
+    fn bring_sticky_home(&mut self, index: usize) {
+        let output = &self.outputs[index];
+        let is = self.identities.get(&output.id);
+        let home: Vec<WindowId> = self
+            .sticky_home
+            .iter()
+            .filter(|(_, h)| match (&h.identity, is) {
+                (Some(was), Some(is)) => was == is,
+                _ => h.key == output.key,
+            })
+            .map(|(w, _)| *w)
+            .collect();
+        let Some(to) = output.active_workspace().map(|w| w.id) else {
+            return;
+        };
+        let area = output.area;
+        for id in home {
+            let Some(h) = self.sticky_home.remove(&id) else {
+                continue;
+            };
+            let Some(from) = self.windows.get(&id).filter(|w| w.sticky).map(|w| w.workspace) else {
+                continue;
+            };
+            if from == to {
+                continue;
+            }
+            if self.grab.as_ref().is_some_and(|g| g.window == id) {
+                self.cancel_grab();
+            }
+            if let Some(ws) = self.workspace_mut(from) {
+                ws.forget(id);
+                ws.layout.remove(id);
+            }
+            if let Some(ws) = self.workspace_mut(to) {
+                ws.windows.push(id);
+            }
+            self.saved_free.remove(&id);
+            if let Some(window) = self.windows.get_mut(&id) {
+                window.workspace = to;
+                if let Some((free, _)) = h.free {
+                    window.free = Some(free);
+                }
+            }
+            if let Some((_, was)) = h.free {
+                self.carry_free(&[id], was, area);
+            }
+            if self.focus == Some(id) {
+                self.focus = None;
+            }
+        }
     }
 
     fn set_output_identity(&mut self, id: OutputId, identity: Option<String>) {
@@ -1546,6 +1622,7 @@ impl Model {
         }
         self.outputs[index].key = key;
         self.reclaim(index);
+        self.place_fresh_named();
         self.ensure_named();
         self.normalize_all();
         if self.focus.is_none_or(|f| !self.is_visible(f)) {
@@ -1569,6 +1646,22 @@ impl Model {
         }
         let output = self.outputs.remove(index);
         let identity = self.identities.remove(&id);
+        // Windows on all workspaces go with the others, and back to this
+        // output when it comes back (the last output they were on, if they
+        // came from another one that went before).
+        for ws in &output.workspaces {
+            for w in &ws.windows {
+                if let Some(window) = self.windows.get(w).filter(|x| x.sticky) {
+                    let free = window.free.map(|f| (f, output.area));
+                    let home = StickyHome {
+                        key: output.key.clone(),
+                        identity: identity.clone(),
+                        free,
+                    };
+                    self.sticky_home.insert(*w, home);
+                }
+            }
+        }
         let moved: Vec<Workspace> = output
             .workspaces
             .into_iter()
@@ -1813,6 +1906,7 @@ impl Model {
         };
         self.stack.retain(|&w| w != id);
         self.saved_free.remove(&id);
+        self.sticky_home.remove(&id);
         for other in self.windows.values_mut() {
             if other.info.parent == Some(id) {
                 other.info.parent = None;
@@ -2247,9 +2341,15 @@ impl Model {
     }
 
     /// Makes the named workspaces that do not exist yet, at the top of
-    /// their output in the order they are named.
+    /// their output in the order they are named: first those whose output
+    /// the settings name, then those without one, each on the first output
+    /// that has no named workspace yet (in the order the outputs came),
+    /// else on the first output ([`Model::output_for_named`]).
     fn ensure_named(&mut self) {
-        for i in 0..self.named.len() {
+        let order = (0..self.named.len())
+            .filter(|&i| self.named[i].output.is_some())
+            .chain((0..self.named.len()).filter(|&i| self.named[i].output.is_none()));
+        for i in order.collect::<Vec<_>>() {
             let entry = self.named[i].clone();
             let exists = self
                 .outputs
@@ -2262,7 +2362,7 @@ impl Model {
             }
             let o = match &entry.output {
                 Some(key) => self.outputs.iter().position(|o| &o.key == key),
-                None => (!self.outputs.is_empty()).then_some(0),
+                None => self.output_for_named(None),
             };
             let Some(o) = o else {
                 continue;
@@ -2272,19 +2372,76 @@ impl Model {
             if let Some(kind) = entry.layout {
                 ws.layout = layout::make(kind, &self.params);
             }
-            // After the named ones that come before it.
-            let earlier: Vec<&str> = self.named[..i].iter().map(|n| n.name.as_str()).collect();
+            if entry.output.is_none() {
+                self.named_fresh.insert(ws.id);
+            }
+            self.insert_named(o, i, ws);
+        }
+    }
+
+    /// Where a named workspace without an output of its own goes: the
+    /// first output that has no named workspace yet (`but` aside), else
+    /// the first output.
+    fn output_for_named(&self, but: Option<WorkspaceId>) -> Option<usize> {
+        self.outputs
+            .iter()
+            .position(|o| !o.workspaces.iter().any(|w| w.name.is_some() && Some(w.id) != but))
+            .or((!self.outputs.is_empty()).then_some(0))
+    }
+
+    /// Puts the named workspace `ws` (settings entry `i`) on the output at
+    /// `o`, after the named ones that come before it; what the output
+    /// shows stays shown (an output that shows nothing yet shows it).
+    fn insert_named(&mut self, o: usize, i: usize, ws: Workspace) {
+        let earlier: Vec<&str> = self.named[..i].iter().map(|n| n.name.as_str()).collect();
+        let output = &mut self.outputs[o];
+        let at = output
+            .workspaces
+            .iter()
+            .take_while(|w| w.name.as_deref().is_some_and(|n| earlier.contains(&n)))
+            .count();
+        let shown = output.workspaces.get(output.active).map(|w| w.id);
+        output.workspaces.insert(at, ws);
+        output.active = shown
+            .and_then(|id| output.workspaces.iter().position(|w| w.id == id))
+            .unwrap_or(0);
+    }
+
+    /// Outputs announced together (in one update, as limen announces them
+    /// when metator starts) count together: a named workspace without an
+    /// output of its own that was made since the last targets and is still
+    /// empty goes where it would be made now that another output came.
+    fn place_fresh_named(&mut self) {
+        for i in 0..self.named.len() {
+            if self.named[i].output.is_some() {
+                continue;
+            }
+            let name = self.named[i].name.clone();
+            let Some((o, w)) = self.outputs.iter().enumerate().find_map(|(o, x)| {
+                x.workspaces
+                    .iter()
+                    .position(|ws| ws.name.as_deref() == Some(name.as_str()))
+                    .map(|w| (o, w))
+            }) else {
+                continue;
+            };
+            let ws = &self.outputs[o].workspaces[w];
+            if !self.named_fresh.contains(&ws.id) || !ws.windows.is_empty() {
+                continue;
+            }
+            let Some(to) = self.output_for_named(Some(ws.id)).filter(|&to| to != o) else {
+                continue;
+            };
             let output = &mut self.outputs[o];
-            let at = output
-                .workspaces
-                .iter()
-                .take_while(|w| w.name.as_deref().is_some_and(|n| earlier.contains(&n)))
-                .count();
-            let shown = output.workspaces.get(output.active).map(|w| w.id);
-            output.workspaces.insert(at, ws);
+            let shown = output.workspaces.get(output.active).map(|x| x.id);
+            let ws = output.workspaces.remove(w);
             output.active = shown
-                .and_then(|id| output.workspaces.iter().position(|w| w.id == id))
-                .unwrap_or(0);
+                .and_then(|s| output.workspaces.iter().position(|x| x.id == s))
+                .unwrap_or_else(|| w.min(output.workspaces.len().saturating_sub(1)));
+            if output.previous == Some(ws.id) {
+                output.previous = None;
+            }
+            self.insert_named(to, i, ws);
         }
     }
 
@@ -2875,6 +3032,7 @@ impl Model {
         let (from_area, to_area) = (self.area_of(from), self.area_of(to));
         // Saved for its old workspace's return, which it no longer takes part in.
         self.saved_free.remove(&id);
+        self.sticky_home.remove(&id);
         let mut tiled = false;
         if let Some(ws) = self.workspace_mut(from) {
             ws.forget(id);

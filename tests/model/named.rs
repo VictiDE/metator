@@ -32,6 +32,9 @@ fn named_workspaces_are_made_on_top_and_stay_when_empty() {
     assert_eq!(model.outputs()[0].workspaces[1].layout().name(), "monocle");
     assert_eq!(model.named_workspace("chat"), Some((OutputId(1), 1)));
     assert_eq!(model.named_workspace("side"), None, "its output is not there");
+    // An update ends: an output that comes later finds them made (only
+    // outputs announced in one update share them out).
+    model.targets();
 
     // Shown and left empty, it stays.
     command(&mut model, Command::FocusWorkspace(1));
