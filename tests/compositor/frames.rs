@@ -71,8 +71,11 @@ pub struct Shared {
     renders: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
     /// The size and scale each scene was last asked to draw at, in the
     /// slow mode.
-    asked: Arc<Mutex<HashMap<SceneId, ((u32, u32), u64)>>>,
+    asked: Arc<Mutex<HashMap<SceneId, Asked>>>,
 }
+
+/// A size and a scale (in thousandths) a scene was asked to draw at.
+type Asked = ((u32, u32), u64);
 
 type StopThen = Box<dyn FnOnce() + Send>;
 
