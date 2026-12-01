@@ -704,6 +704,10 @@ impl Stage for ScaenaStage {
         self.host.repeat_info(rate, delay);
     }
 
+    fn keyboard_left(&mut self) {
+        self.host.keyboard_left();
+    }
+
     /// scaena makes the key with the host's keymap (`Host::keys`): through
     /// the sheet with the keyboard (`Sheet::key_event`, which gives it to
     /// the scene), or, for a scene still starting, here, handed over in turn

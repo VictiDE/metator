@@ -447,6 +447,11 @@ impl Dispatch<WlKeyboard, ()> for Wm {
                 {
                     stage.keyboard_focus(scene, sheet, false);
                 }
+                // A Shift held as the keyboard left is not held in scaena's
+                // keys when it comes back.
+                if let Some(stage) = wm.stage_mut() {
+                    stage.keyboard_left();
+                }
                 // Without the keyboard the switcher would never see its
                 // modifiers released: it closes, choosing nothing; the
                 // overview leaves. Only for the surface open now: the leave

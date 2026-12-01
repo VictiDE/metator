@@ -208,6 +208,11 @@ pub trait Stage {
         let _ = (rate, delay);
     }
 
+    /// `wl_keyboard.leave`, as it came: the modifiers held are let go until
+    /// the compositor says them again after the next enter (scaena's
+    /// `Host::keyboard_left`).
+    fn keyboard_left(&mut self) {}
+
     /// A key of the seat (its Linux code), pressed or released: given to
     /// the scene and sheet that have the keyboard, if any, and what it typed
     /// with the keymap and modifiers said (composing dead keys and Compose)
