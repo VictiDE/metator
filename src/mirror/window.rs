@@ -198,10 +198,10 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
                     max: Size::new(max_width, max_height),
                 };
             }
-            Event::Dimensions { width, height } => {
+            Event::Dimensions { width, height, serial } => {
                 let size = Size::new(width, height);
                 window.dimensions = Some(size);
-                wm.pending.push(Pending::Input(Input::WindowResized { id, size }));
+                wm.pending.push(Pending::Committed { id, size, serial });
             }
             Event::DecorationHint { hint } => {
                 window.decoration_hint = match hint {

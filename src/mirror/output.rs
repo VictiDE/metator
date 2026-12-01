@@ -22,6 +22,10 @@ pub struct MirrorOutput {
     pub model: Option<String>,
     pub serial_number: Option<String>,
     pub geometry: Option<IRect>,
+    /// Physical pixels per logical pixel, as limen says it: in 120ths
+    /// (`limen_output_v1.scale`), exact.
+    pub scale120: u32,
+    /// The same as a number, for drawing (frames at the output's scale).
     pub scale: f64,
     pub usable_area: Option<IRect>,
     /// The compositor's primary output (`primary`), and whether the model
@@ -80,6 +84,7 @@ impl Mirror {
                 model: None,
                 serial_number: None,
                 geometry: None,
+                scale120: crate::grid::DEFAULT_SCALE,
                 scale: 1.0,
                 usable_area: None,
                 primary: false,
@@ -172,7 +177,10 @@ impl Dispatch<LimenOutputV1, ()> for Wm {
                 output.geometry = Some(IRect::new(x, y, width, height));
                 output.changed = true;
             }
-            Event::Scale { scale } => output.scale = scale,
+            Event::Scale { scale } => {
+                output.scale120 = scale.max(1);
+                output.scale = f64::from(output.scale120) / 120.0;
+            }
             Event::Primary { primary } => {
                 output.primary = primary != 0;
                 output.primary_changed = true;

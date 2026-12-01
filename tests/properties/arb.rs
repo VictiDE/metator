@@ -192,8 +192,14 @@ pub fn logical_size(mode: (i32, i32), scale: f64, transform: u8) -> (i32, i32) {
 }
 
 /// The scales limen offers (`limen.toml` `[[output]] scale`), the
-/// fractional ones included.
-pub const SCALES: [f64; 5] = [1.0, 1.25, 1.5, 1.75, 2.0];
+/// fractional ones included: limen keeps them multiples of 1/120 (4/3 is
+/// 160/120, 1.1 is 132/120, a grid of 10 logical pixels).
+pub const SCALES: [f64; 7] = [1.0, 1.1, 1.25, 4.0 / 3.0, 1.5, 1.75, 2.0];
+
+/// A scale as limen says it to the window manager: in 120ths.
+pub fn scale120(scale: f64) -> u32 {
+    (scale * 120.0).round() as u32
+}
 
 #[derive(Debug, Clone, Copy)]
 pub enum Out {

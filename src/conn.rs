@@ -49,7 +49,7 @@ use limen_protocols::window_management::client::limen_window_v1::LimenWindowV1;
 use rustix::event::{PollFd, PollFlags, poll};
 use victi_config::{ConfigEvent, MetatorConfig};
 use wayland_client::backend::WaylandError;
-use wayland_client::globals::{BindError, GlobalError, GlobalListContents, registry_queue_init};
+use wayland_client::globals::{BindError, GlobalError, GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_registry;
 use wayland_client::{Connection, DispatchError, Proxy, QueueHandle};
 
@@ -122,6 +122,10 @@ pub enum Exit {
 pub enum Error {
     /// The compositor does not offer the window-management global.
     NoWindowManagement(BindError),
+    /// The compositor offers the window-management global at a version
+    /// below this metator's revision: it speaks an earlier revision of the
+    /// protocol (the revisions before the sixth all had version 1).
+    EarlierRevision(u32),
     Registry(GlobalError),
     /// A protocol error or a failure of the connection other than closing.
     Wayland(WaylandError),
@@ -134,6 +138,13 @@ impl fmt::Display for Error {
             Error::NoWindowManagement(e) => {
                 write!(f, "the compositor does not offer limen_window_manager_v1: {e}")
             }
+            Error::EarlierRevision(version) => write!(
+                f,
+                "limen speaks an earlier revision of limen_window_management_v1 (global version {version}) \
+                 than this metator (revision {}): limen and metator must come from the same release; \
+                 restart the session after upgrading",
+                limen_protocols::window_management::REVISION
+            ),
             Error::Registry(e) => write!(f, "reading the registry: {e}"),
             Error::Wayland(e) => write!(f, "wayland: {e}"),
             Error::Io(e) => write!(f, "{e}"),
@@ -147,6 +158,14 @@ impl std::error::Error for Error {}
 #[derive(Debug, Clone)]
 pub enum Pending {
     Input(Input),
+    /// A window committed a size (`limen_window_v1.dimensions`), answering
+    /// the proposal of `serial` (0: a size of its own). Which model input
+    /// it becomes is the connection's to say (`crate::settle`).
+    Committed {
+        id: crate::model::WindowId,
+        size: crate::geom::Size,
+        serial: u32,
+    },
     Action(victi_config::Action),
     /// A script's binding or action (`crate::script`).
     Script(crate::script::Call),
@@ -346,8 +365,13 @@ impl Wm {
         self.feed();
         for pending in std::mem::take(&mut self.pending) {
             match pending {
-                Pending::Input(input) => {
-                    let Some(input) = self.enrich(input) else {
+                Pending::Input(_) | Pending::Committed { .. } => {
+                    let input = match pending {
+                        Pending::Input(input) => self.enrich(input),
+                        Pending::Committed { id, size, serial } => self.committed(id, size, serial),
+                        _ => unreachable!(),
+                    };
+                    let Some(input) = input else {
                         continue;
                     };
                     if self.recent.len() == RECENT {
@@ -738,14 +762,10 @@ impl Wm {
                     window.sent.position = Some(at);
                 }
                 if window.sent.proposed != Some(rect.size()) {
-                    window.proxy.propose_size(rect.w.max(0), rect.h.max(0));
+                    let serial = self.wire.serials.next_serial();
+                    window.proxy.propose_size(rect.w.max(0), rect.h.max(0), serial);
                     window.sent.proposed = Some(rect.size());
-                    let now = self.wire.now();
-                    self.wire
-                        .proposals
-                        .entry(*id)
-                        .or_default()
-                        .proposed(rect.size(), window.dimensions, now);
+                    self.wire.proposals.entry(*id).or_default().proposed(serial);
                 }
             }
             let states = wire::states(target);
@@ -871,6 +891,14 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
         use limen_window_manager_v1::Event;
 
         match event {
+            Event::Capabilities { capabilities } => {
+                let bits = match capabilities {
+                    wayland_client::WEnum::Value(c) => c.bits(),
+                    wayland_client::WEnum::Unknown(bits) => bits,
+                };
+                tracing::debug!("the compositor's capabilities: {bits:#x}");
+                wm.mirror.capabilities = bits;
+            }
             Event::Window { id } => {
                 let id = wm.mirror.add_window(id);
                 wm.pending.push(Pending::Input(Input::WindowAdded { id }));
@@ -1006,13 +1034,40 @@ fn dispatch_error(e: DispatchError) -> Result<Exit, Error> {
     }
 }
 
+/// Binds the window-management global at this metator's revision, and only
+/// if the compositor advertises it at that version or a later one (a later
+/// limen refuses the bind with its `revision` error, whose message says so).
+/// A global of an earlier revision is not bound: binding at a version above
+/// the advertised one would end the connection with a registry error that
+/// says nothing about revisions.
+fn bind_window_manager(globals: &GlobalList, qh: &QueueHandle<Wm>) -> Result<LimenWindowManagerV1, Error> {
+    use limen_protocols::window_management::REVISION;
+    let advertised = globals.contents().with_list(|list| {
+        list.iter()
+            .filter(|g| g.interface == "limen_window_manager_v1")
+            .map(|g| g.version)
+            .max()
+    });
+    if let Some(version) = advertised
+        && version < REVISION
+    {
+        return Err(Error::EarlierRevision(version));
+    }
+    globals
+        .bind(qh, REVISION..=REVISION, ())
+        .map_err(Error::NoWindowManagement)
+}
+
 /// Runs the window manager on a connection until the compositor is done
 /// with it.
 pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
     let (globals, mut queue) = registry_queue_init::<Wm>(&conn).map_err(Error::Registry)?;
     let qh = queue.handle();
-    let manager: LimenWindowManagerV1 = globals.bind(&qh, 1..=1, ()).map_err(Error::NoWindowManagement)?;
-    tracing::info!("bound limen_window_manager_v1");
+    let manager = bind_window_manager(&globals, &qh)?;
+    tracing::info!(
+        "bound limen_window_manager_v1, revision {}",
+        limen_protocols::window_management::REVISION
+    );
 
     let policy = Policy::from_config(&options.config).unwrap_or_else(|e| {
         tracing::warn!("{e}; using no rules and the default focus and pointer settings");

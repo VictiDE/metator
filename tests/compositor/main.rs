@@ -14,6 +14,7 @@ mod menu;
 mod popups;
 mod repeat;
 mod rev5;
+mod rev6;
 mod script;
 mod sizing;
 mod takeover;
@@ -49,6 +50,23 @@ const KEY_BRACKETLEFT: u32 = 0x5b;
 /// tiled_left | tiled_right | tiled_top | tiled_bottom
 const TILED: u32 = 8 | 16 | 32 | 64;
 
+/// The revision of `limen_window_management_v1` the fake speaks: the
+/// version of every object it makes.
+const REVISION: u32 = limen_protocols::window_management::REVISION;
+
+/// Which proposal a commit answers (`Harness::resize_as`).
+#[derive(Debug, Clone, Copy)]
+enum Ack {
+    /// None: a size of the window's own (serial 0).
+    None,
+    /// The oldest proposal outstanding.
+    Oldest,
+    /// The newest proposal outstanding.
+    Newest,
+    /// The `k`-th outstanding, from the oldest.
+    Nth(usize),
+}
+
 /// The fake compositor and a metator running against it in a thread.
 struct Harness {
     display: Display<Fake>,
@@ -66,9 +84,15 @@ struct Harness {
 
 impl Harness {
     fn new() -> Harness {
+        Harness::with_global_version(REVISION)
+    }
+
+    /// A fake whose window-management global is advertised at `version`
+    /// (1: a compositor of a revision before the sixth).
+    fn with_global_version(version: u32) -> Harness {
         let display = Display::<Fake>::new().expect("cannot create a display");
         let handle = display.handle();
-        handle.create_global::<Fake, LimenWindowManagerV1, ()>(1, ());
+        handle.create_global::<Fake, LimenWindowManagerV1, ()>(version, ());
         Harness {
             display,
             handle,
@@ -158,11 +182,24 @@ impl Harness {
         assert!(!self.fake.in_update, "the script sent state during an update");
     }
 
+    /// [`Harness::add_output`] at a scale (in 120ths).
+    fn add_output_scaled(
+        &mut self,
+        name: u32,
+        geometry: (i32, i32, i32, i32),
+        usable: (i32, i32, i32, i32),
+        scale: u32,
+    ) -> LimenOutputV1 {
+        let output = self.add_output(name, geometry, usable);
+        output.scale(scale);
+        output
+    }
+
     fn add_output(&mut self, name: u32, geometry: (i32, i32, i32, i32), usable: (i32, i32, i32, i32)) -> LimenOutputV1 {
         self.between_updates();
         let output = self
             .client()
-            .create_resource::<LimenOutputV1, (), Fake>(&self.handle, 1, ())
+            .create_resource::<LimenOutputV1, (), Fake>(&self.handle, REVISION, ())
             .unwrap();
         self.manager().output(&output);
         output.wl_output(name);
@@ -173,7 +210,7 @@ impl Harness {
         }
         output.identity(Some("Dell Inc.".into()), Some("DELL U2723QE".into()), None);
         output.geometry(geometry.0, geometry.1, geometry.2, geometry.3);
-        output.scale(1.0);
+        output.scale(120);
         output.usable_area(usable.0, usable.1, usable.2, usable.3);
         output
     }
@@ -182,7 +219,7 @@ impl Harness {
         self.between_updates();
         let seat = self
             .client()
-            .create_resource::<LimenSeatV1, (), Fake>(&self.handle, 1, ())
+            .create_resource::<LimenSeatV1, (), Fake>(&self.handle, REVISION, ())
             .unwrap();
         self.manager().seat(&seat);
         seat.wl_seat(7);
@@ -301,7 +338,11 @@ impl Harness {
         self.between_updates();
         let window = self
             .client()
-            .create_resource::<LimenWindowV1, WindowData, Fake>(&self.handle, 1, WindowData { name: name.into() })
+            .create_resource::<LimenWindowV1, WindowData, Fake>(
+                &self.handle,
+                REVISION,
+                WindowData { name: name.into() },
+            )
             .unwrap();
         self.manager().window(&window);
         window.identifier(name.into());
@@ -316,14 +357,46 @@ impl Harness {
                 resource: window.clone(),
                 closed: false,
                 has_node: false,
+                proposals: Vec::new(),
             },
         );
         window
     }
 
+    /// The window commits a size, as a client that acks configures in
+    /// order: the oldest proposal outstanding of that size if there is one
+    /// (a late answer when newer ones are out), else the newest outstanding
+    /// (rounded or clamped), else none (a size of its own, serial 0).
     fn resize(&mut self, name: &str, width: i32, height: i32) {
+        let proposals = &self.fake.windows[name].proposals;
+        let ack = match proposals.iter().position(|&(_, w, h)| (w, h) == (width, height)) {
+            Some(k) => Ack::Nth(k),
+            None if proposals.is_empty() => Ack::None,
+            None => Ack::Newest,
+        };
+        self.resize_as(name, width, height, ack);
+    }
+
+    /// The window commits a size having acked `ack`: `dimensions` with that
+    /// proposal's serial, the proposals up to it answered.
+    fn resize_as(&mut self, name: &str, width: i32, height: i32, ack: Ack) {
         self.between_updates();
-        self.fake.windows[name].resource.dimensions(width, height);
+        let window = self.fake.windows.get_mut(name).unwrap();
+        let k = match ack {
+            Ack::None => None,
+            Ack::Oldest => (!window.proposals.is_empty()).then_some(0),
+            Ack::Newest => window.proposals.len().checked_sub(1),
+            Ack::Nth(k) => Some(k),
+        };
+        let serial = match k {
+            Some(k) => {
+                let serial = window.proposals[k].0;
+                window.proposals.drain(..=k);
+                serial
+            }
+            None => 0,
+        };
+        window.resource.dimensions(width, height, serial);
     }
 
     fn close(&mut self, name: &str) {
@@ -899,7 +972,7 @@ mod strictness {
             let conn = Connection::from_socket(client_socket).unwrap();
             let (globals, mut queue) = wayland_client::globals::registry_queue_init::<Raw>(&conn).unwrap();
             let qh = queue.handle();
-            let manager: CManager = globals.bind(&qh, 1..=1, ()).unwrap();
+            let manager: CManager = globals.bind(&qh, REVISION..=REVISION, ()).unwrap();
             let mut raw = Raw::default();
             queue.roundtrip(&mut raw).unwrap();
             bound_tx.send(()).unwrap();

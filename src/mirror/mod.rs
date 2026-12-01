@@ -45,6 +45,12 @@ pub struct Mirror {
     pub layers: BTreeMap<LayerId, MirrorLayer>,
     /// Window nodes in the stacking order the compositor has, bottom to top.
     pub stack: Vec<WindowId>,
+    /// The compositor's optional features
+    /// (`limen_window_manager_v1.capabilities`, the first event after the
+    /// bind; a bitfield of `limen_window_manager_v1::Capabilities`). Kept,
+    /// not used: nothing metator makes nests popups (its scenes' popups go
+    /// nowhere, its window menu is one popup of the frame).
+    pub capabilities: u32,
     window_ids: HashMap<ObjectId, WindowId>,
     output_ids: HashMap<ObjectId, OutputId>,
     seat_ids: HashMap<ObjectId, SeatId>,

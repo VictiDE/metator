@@ -616,6 +616,46 @@ fn geometry(model: &Model, targets: &Targets, config: &Config, out: &mut Vec<Str
                     "I-G3: focused {w:?} at {slot:?} is not shown whole in {area:?}"
                 ));
             }
+            // I-G14: every edge of the tile (and so every gap between two)
+            // is a whole physical pixel of its output: `(x - output.x) ×
+            // scale / 120` an integer. A maximized window fills the area
+            // as limen gives it, edges off the grid included.
+            // In scrolling columns a maximized or fullscreen column's
+            // neighbours touch it: that strip is not on the grid.
+            let strip_off_grid = columns
+                && ws
+                    .layout()
+                    .windows()
+                    .iter()
+                    .any(|w| model.window(*w).is_some_and(|w| w.maximized || w.fullscreen));
+            // An axis is on the grid for every tile of the layout or for
+            // none: not when a tile is within two steps of its window's
+            // minimum, or a few steps long (`PixelGrid::fits`).
+            if !(window.maximized || columns && window.fullscreen || strip_off_grid) {
+                let whole =
+                    |v: i32, origin: i32| (i64::from(v) - i64::from(origin)) * i64::from(output.scale) % 120 == 0;
+                let (ox, oy) = (output.geometry.x, output.geometry.y);
+                let step = metator::grid::step_of(output.scale);
+                let near = |len: i32, min: i32| {
+                    step > 1 && (min > 0 && len <= min + 2 * step || len <= metator::grid::TINY_STEPS * step)
+                };
+                let off = |axis: fn(IRect) -> i32, min: fn(metator::geom::Size) -> i32| {
+                    ws.layout().windows().iter().any(|w| {
+                        model.window(*w).is_some_and(|w| {
+                            w.slot
+                                .is_some_and(|s| near(axis(s), min(w.info.hints_within(Some(area)).0)))
+                        })
+                    })
+                };
+                let x_ok = off(|r| r.w, |s| s.w) || whole(slot.x, ox) && whole(slot.right(), ox);
+                let y_ok = off(|r| r.h, |s| s.h) || whole(slot.y, oy) && whole(slot.bottom(), oy);
+                if !(x_ok && y_ok) {
+                    out.push(format!(
+                        "I-G14: {w:?}'s slot {slot:?} is off the physical pixel grid of {:?} at scale {}/120",
+                        output.geometry, output.scale
+                    ));
+                }
+            }
         }
         // I-G4: tiles do not overlap (list layouts draw maximized windows
         // over the others on purpose). Not on outputs of a few pixels,
@@ -952,8 +992,12 @@ fn strips(model: &Model, targets: &Targets, out: &mut Vec<String>) {
     if area.w < 64 || slot.w + 2 * params.outer_gap as i32 > area.w {
         return;
     }
+    // Within a pixel, and within the step of its output's grid of whole
+    // physical pixels (I-G14) at a fractional scale: each edge goes to the
+    // nearest line, the area's own edges may be off it.
+    let step = metator::grid::step_of(output.scale);
     let centre = |x: i32, w: i32| 2 * x + w;
-    if (centre(slot.x, slot.w) - centre(area.x, area.w)).abs() > 2 {
+    if (centre(slot.x, slot.w) - centre(area.x, area.w)).abs() > 2 * step.max(1) {
         out.push(format!("I-G10: focused {f:?} at {slot:?} is not centred in {area:?}"));
     }
 }
