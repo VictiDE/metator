@@ -696,10 +696,12 @@ fn intern(name: &str) -> &'static str {
     n
 }
 
-/// The layouts metator has, by the names `set-layout` takes.
+/// The layouts metator has, by the names `set-layout` takes: scrolling
+/// columns (scrolling mode's) and the tiling layouts (tiling mode's).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum Kind {
-    /// Scrolling columns on an endless strip.
+    /// Scrolling columns on an endless strip: the layout of every workspace
+    /// in scrolling mode, and of none in tiling mode.
     #[default]
     Columns,
     /// A master area beside a stack.
@@ -717,8 +719,7 @@ pub enum Kind {
 }
 
 impl Kind {
-    /// Every layout, in the order `next-layout` goes through them by
-    /// default.
+    /// Every built-in layout: scrolling columns, then the tiling ones.
     pub const ALL: [Kind; 6] = [
         Kind::Columns,
         Kind::MasterStack,
@@ -727,6 +728,22 @@ impl Kind {
         Kind::Spiral,
         Kind::Dwindle,
     ];
+
+    /// The built-in layouts of tiling mode, in the order `next-layout` goes
+    /// through them by default.
+    pub const TILING: [Kind; 5] = [
+        Kind::MasterStack,
+        Kind::Monocle,
+        Kind::Grid,
+        Kind::Spiral,
+        Kind::Dwindle,
+    ];
+
+    /// A layout of tiling mode: every one but scrolling columns (scripted
+    /// ones too).
+    pub fn is_tiling(self) -> bool {
+        self != Kind::Columns
+    }
 
     pub fn name(self) -> &'static str {
         match self {

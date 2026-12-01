@@ -45,7 +45,7 @@ impl Drop for Place {
 
 fn server(place: &Place) -> (Server, Inbox, Model) {
     let inbox = Inbox::new().expect("an inbox");
-    let model = Model::new(Mode::Tiling, LayoutParams::default());
+    let model = Model::new(Mode::Scrolling, LayoutParams::default());
     let server =
         Server::start(&place.socket(), inbox.sender().expect("a sender"), snapshot(&model)).expect("listening");
     (server, inbox, model)

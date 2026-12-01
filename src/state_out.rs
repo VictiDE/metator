@@ -371,7 +371,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
                     content: rect.map(|r| self::rect(content(id, r).unwrap_or(r))),
                     visible: model.is_shown(id),
                     focused: model.focus() == Some(id),
-                    tiled: model.mode() == Mode::Tiling && !window.floating && !window.minimized,
+                    tiled: model.mode().tiled() && !window.floating && !window.minimized,
                     floating: window.floating,
                     maximized: window.maximized,
                     fullscreen: window.fullscreen,
@@ -390,17 +390,20 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
     }
     State {
         version: VERSION,
-        mode: match model.mode() {
-            Mode::Tiling => "tiling",
-            Mode::Stacking => "stacking",
-        },
+        mode: model.mode().name(),
         layout: model
             .outputs()
             .iter()
             .find(|o| Some(o.id) == model.focused_output())
             .or(model.outputs().first())
             .and_then(|o| o.active_workspace())
-            .map_or(model.default_layout().name(), |w| w.layout().name()),
+            .map_or(
+                match model.arrangement() {
+                    Mode::Tiling => model.default_layout().name(),
+                    _ => crate::layout::Kind::Columns.name(),
+                },
+                |w| w.layout().name(),
+            ),
         layouts: model.layout_names(),
         outputs,
         focus,

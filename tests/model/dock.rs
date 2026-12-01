@@ -28,7 +28,7 @@ fn shown(model: &Model, o: usize) -> usize {
 
 #[test]
 fn minimize_window_works_in_tiling_mode_and_focus_window_brings_it_back() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }
@@ -95,7 +95,7 @@ fn minimize_window_in_stacking_mode_keeps_the_place_focus_window_gives_back() {
 
 #[test]
 fn close_window_id_is_the_same_in_both_modes() {
-    for mode in [Mode::Tiling, Mode::Stacking] {
+    for mode in [Mode::Scrolling, Mode::Stacking] {
         let mut model = model(mode);
         add(&mut model, 1);
         add(&mut model, 2);
@@ -111,7 +111,7 @@ fn close_window_id_is_the_same_in_both_modes() {
 
 #[test]
 fn focus_window_shows_the_workspace_it_is_on() {
-    for mode in [Mode::Tiling, Mode::Stacking] {
+    for mode in [Mode::Scrolling, Mode::Stacking] {
         let mut model = model(mode);
         add(&mut model, 1);
         command(&mut model, Command::FocusWorkspace(2));
@@ -133,7 +133,7 @@ fn focus_window_shows_the_workspace_it_is_on() {
 
 #[test]
 fn focus_window_on_another_output_moves_focus_there() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     model.apply(Input::OutputAdded {
         id: OutputId(2),
         key: "HDMI-A-1".into(),
@@ -158,7 +158,7 @@ fn focus_window_on_another_output_moves_focus_there() {
 
 #[test]
 fn focus_window_on_a_fullscreen_window_shows_it_fullscreen() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     command(&mut model, Command::ToggleFullscreen);
     command(&mut model, Command::FocusWorkspace(2));
@@ -186,7 +186,7 @@ fn focus_window_under_a_fullscreen_window_takes_that_one_out_of_fullscreen() {
     // window asked for, so it leaves fullscreen; that one is focused and
     // seen.
     for floating in [false, true] {
-        let mode = if floating { Mode::Tiling } else { Mode::Stacking };
+        let mode = if floating { Mode::Scrolling } else { Mode::Stacking };
         let mut model = model(mode);
         add(&mut model, 1);
         add(&mut model, 2);
@@ -219,7 +219,7 @@ fn focus_window_under_a_fullscreen_window_takes_that_one_out_of_fullscreen() {
 #[test]
 fn focus_window_elsewhere_leaves_a_tiled_fullscreen_window_fullscreen_in_its_place() {
     for layout in [Kind::Columns, Kind::MasterStack] {
-        let mut model = model(Mode::Tiling);
+        let mut model = model(Mode::Scrolling);
         command(&mut model, Command::SetLayout(layout));
         add(&mut model, 1);
         add(&mut model, 2);
@@ -251,7 +251,7 @@ fn focus_window_elsewhere_leaves_a_tiled_fullscreen_window_fullscreen_in_its_pla
 #[test]
 fn focus_window_on_another_workspace_lifts_a_fullscreen_window_on_all_workspaces() {
     use metator::model::Vertical;
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     command(&mut model, Command::MoveWindowToWorkspace(Vertical::Down));
@@ -275,7 +275,7 @@ fn focus_window_on_another_workspace_lifts_a_fullscreen_window_on_all_workspaces
 fn focus_window_leaves_fullscreen_windows_of_other_places_alone() {
     // A fullscreen window on another workspace of the output, or on another
     // output, is not in the way: it stays fullscreen.
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     command(&mut model, Command::ToggleFullscreen);
     command(&mut model, Command::FocusWorkspace(2));
@@ -300,7 +300,7 @@ fn focus_window_leaves_fullscreen_windows_of_other_places_alone() {
 
 #[test]
 fn focused_at_orders_windows_by_their_last_focus() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }

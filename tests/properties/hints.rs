@@ -22,7 +22,7 @@ use super::model::run;
 
 /// I-G13 on one update.
 pub fn check(model: &Model, targets: &Targets, out: &mut Vec<String>) {
-    if model.mode() != Mode::Tiling {
+    if !model.mode().tiled() {
         return;
     }
     let params = model.params();
@@ -156,6 +156,6 @@ proptest! {
         steps in vec(hinted_step(), 1..40),
     ) {
         let all: Vec<Step> = first.into_iter().chain(steps).collect();
-        run(Mode::Tiling, &all).map_err(TestCaseError::fail)?;
+        run(Mode::Scrolling, &all).map_err(TestCaseError::fail)?;
     }
 }

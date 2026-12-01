@@ -14,12 +14,13 @@ fn layout_of(model: &metator::model::Model) -> &'static str {
 
 #[test]
 fn a_workspace_takes_another_layout_and_keeps_its_windows_in_order() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }
     command(&mut model, Command::SetLayout(Kind::MasterStack));
     assert_eq!(layout_of(&model), "master-stack");
+    assert_eq!(model.mode(), Mode::Tiling, "set-layout switches to tiling mode");
     let t = model.targets();
     assert_eq!(rect(&t, 1), IRect::new(8, 8, 1044, 1064));
     assert_eq!(rect(&t, 2), IRect::new(1060, 8, 852, 528));
@@ -30,35 +31,42 @@ fn a_workspace_takes_another_layout_and_keeps_its_windows_in_order() {
     command(&mut model, Command::Layout(Message::ResizeColumn(0.1)));
     assert_eq!(rect(&model.targets(), 1).w, 1235);
 
-    // The other workspaces keep theirs.
+    // The other workspaces have theirs: the default tiling layout until
+    // they are given another.
     command(&mut model, Command::FocusWorkspace(2));
     add(&mut model, 4);
-    assert_eq!(model.outputs()[0].workspaces[1].layout().name(), "columns");
+    assert_eq!(model.outputs()[0].workspaces[1].layout().name(), "master-stack");
+    command(&mut model, Command::SetLayout(Kind::Grid));
+    assert_eq!(model.outputs()[0].workspaces[1].layout().name(), "grid");
+    assert_eq!(layout_of(&model), "master-stack");
 }
 
 #[test]
 fn next_and_previous_layout_go_round_the_cycle() {
     let mut model = model(Mode::Tiling);
     add(&mut model, 1);
-    command(&mut model, Command::CycleLayout(true));
     assert_eq!(layout_of(&model), "master-stack");
+    command(&mut model, Command::CycleLayout(true));
+    assert_eq!(layout_of(&model), "monocle");
     command(&mut model, Command::CycleLayout(false));
     command(&mut model, Command::CycleLayout(false));
     assert_eq!(layout_of(&model), "dwindle", "round from the first to the last");
 
     // A shorter cycle; a layout outside it goes to the cycle's first.
-    model.set_layouts(Kind::Columns, &[Kind::Columns, Kind::Monocle]);
-    command(&mut model, Command::CycleLayout(true));
-    assert_eq!(layout_of(&model), "columns");
+    // Scrolling columns are not a layout of the cycle.
+    model.set_layouts(Kind::MasterStack, &[Kind::Columns, Kind::Monocle, Kind::Grid]);
     command(&mut model, Command::CycleLayout(true));
     assert_eq!(layout_of(&model), "monocle");
     command(&mut model, Command::CycleLayout(true));
-    assert_eq!(layout_of(&model), "columns");
+    assert_eq!(layout_of(&model), "grid");
+    command(&mut model, Command::CycleLayout(true));
+    assert_eq!(layout_of(&model), "monocle");
+    assert_eq!(model.mode(), Mode::Tiling);
 }
 
 #[test]
 fn an_empty_workspace_takes_a_layout_too() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     command(&mut model, Command::SetLayout(Kind::Grid));
     for n in 1..=3 {
         add(&mut model, n);
@@ -68,7 +76,7 @@ fn an_empty_workspace_takes_a_layout_too() {
 
 #[test]
 fn monocle_shows_the_focused_window_only() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }
@@ -90,14 +98,14 @@ fn monocle_shows_the_focused_window_only() {
     assert!(visible(&t, 3) && !visible(&t, 1));
 
     // In stacking mode every window is free and shown.
-    command(&mut model, Command::ToggleMode);
+    super::toggle_stacking(&mut model);
     let t = model.targets();
     assert!(visible(&t, 1) && visible(&t, 3));
 }
 
 #[test]
 fn maximized_and_floating_windows_stay_above_a_list_layout() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }
@@ -124,7 +132,7 @@ fn maximized_and_floating_windows_stay_above_a_list_layout() {
 #[test]
 fn a_window_dragged_in_a_grid_takes_the_cell_it_is_dropped_on() {
     let seat = SeatId(1);
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=4 {
         add(&mut model, n);
     }
@@ -169,7 +177,7 @@ fn new_workspaces_get_the_default_layout() {
 
 #[test]
 fn a_column_moves_to_another_workspace_whole_and_tabbed() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }
@@ -205,7 +213,7 @@ fn a_column_moves_to_another_workspace_whole_and_tabbed() {
 
 #[test]
 fn a_column_moves_to_the_output_beside() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     model.apply(Input::OutputAdded {
         id: metator::model::OutputId(2),
         key: "DP-2".into(),
@@ -232,7 +240,7 @@ fn a_column_moves_to_the_output_beside() {
 
 #[test]
 fn a_workspace_that_goes_back_to_a_layout_finds_its_arrangement_again() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }

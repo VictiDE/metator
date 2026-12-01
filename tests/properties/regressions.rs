@@ -63,7 +63,7 @@ fn shown_workspace(model: &Model, output: usize) -> Vec<WindowId> {
 /// follows mouse), even when the large one is kept on top.
 #[test]
 fn the_window_under_the_pointer_is_the_one_drawn_there() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1);
     commit(&mut model, 1, 3000, 2000);
     command(&mut model, Command::ToggleOnTop);
@@ -76,7 +76,7 @@ fn the_window_under_the_pointer_is_the_one_drawn_there() {
 /// A tab behind the shown one is not under the pointer.
 #[test]
 fn a_hidden_tab_is_not_under_the_pointer() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1);
     open(&mut model, 2);
     command(
@@ -97,7 +97,7 @@ fn a_hidden_tab_is_not_under_the_pointer() {
 /// its free windows their place back on it, not where it used to be.
 #[test]
 fn free_windows_come_back_onto_their_output() {
-    let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+    let mut model = Model::new(Mode::Scrolling, LayoutParams::default());
     output(&mut model, 1, "DP-1", IRect::new(0, -1080, 640, 480));
     open(&mut model, 1);
     command(&mut model, Command::ToggleFloating);
@@ -113,7 +113,7 @@ fn free_windows_come_back_onto_their_output() {
 /// removal, in one update: its workspaces still go home.
 #[test]
 fn a_monitor_replugged_within_one_update_keeps_its_workspaces() {
-    let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+    let mut model = Model::new(Mode::Scrolling, LayoutParams::default());
     output(&mut model, 1, "DP-1", IRect::new(0, 0, 640, 480));
     output(&mut model, 2, "HDMI-A-1", IRect::new(640, 0, 640, 480));
     command(&mut model, Command::FocusOutputId(OutputId(1)));
@@ -135,7 +135,7 @@ fn a_monitor_replugged_within_one_update_keeps_its_workspaces() {
 /// back empty.
 #[test]
 fn a_restart_shows_the_workspace_that_was_shown() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     restore(&mut model, 1, 0, false, true, None);
     restore(&mut model, 2, 0, true, false, None);
     model.targets();
@@ -161,7 +161,7 @@ fn restore(model: &mut Model, n: u64, index: usize, shown: bool, minimized: bool
 /// windows limen announces first.
 #[test]
 fn a_restart_keeps_the_order_of_workspaces() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     restore(&mut model, 1, 0, false, false, None);
     restore(&mut model, 2, 1, true, false, None);
     model.targets();
@@ -178,7 +178,7 @@ fn a_restart_keeps_the_order_of_workspaces() {
 /// workspace does not keep it.
 #[test]
 fn a_restart_leaves_no_focus_on_a_hidden_window() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     restore(&mut model, 1, 0, false, false, None);
     model.targets();
     assert_eq!(model.focus(), None);
@@ -190,7 +190,7 @@ fn a_restart_leaves_no_focus_on_a_hidden_window() {
 /// also when it was not shown.
 #[test]
 fn a_restart_puts_windows_back_on_named_workspaces() {
-    let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+    let mut model = Model::new(Mode::Scrolling, LayoutParams::default());
     model.set_named_workspaces(vec![NamedWorkspace {
         name: "web".into(),
         output: None,
@@ -210,7 +210,7 @@ fn a_restart_puts_windows_back_on_named_workspaces() {
 /// the focused one.
 #[test]
 fn a_restored_window_leaves_the_view_on_the_focused_one() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     // One column at a time on the screen.
     model.apply(Input::Params(LayoutParams {
         default_width: 0.9,
@@ -246,7 +246,7 @@ fn a_restored_window_leaves_the_view_on_the_focused_one() {
 /// dialogs): 2 is 1's dialog, and 1's later claim on 2 is dropped too.
 #[test]
 fn parents_never_form_a_loop() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     let modal_of = |p: u64| WindowInfo {
         parent: Some(w(p)),
         modal: true,
@@ -280,7 +280,7 @@ fn a_loop_of_parents_is_broken_after_a_restart_where_it_was() {
         parent: p.map(w),
         ..WindowInfo::default()
     };
-    let mut old = model(Mode::Tiling);
+    let mut old = model(Mode::Scrolling);
     open_with(&mut old, 1, child_of(None));
     open_with(&mut old, 2, child_of(Some(1)));
     open_with(&mut old, 3, child_of(Some(2)));
@@ -295,7 +295,7 @@ fn a_loop_of_parents_is_broken_after_a_restart_where_it_was() {
     let stack = old.targets().stack;
     assert_eq!(stack, vec![w(1), w(2), w(3)]);
     // The clients still name 1 → 3 → 2 → 1.
-    let mut restarted = model(Mode::Tiling);
+    let mut restarted = model(Mode::Scrolling);
     let named = [Some(3), Some(1), Some(2)];
     for id in stack {
         open_with(&mut restarted, id.0, child_of(named[id.0 as usize - 1]));
@@ -315,7 +315,7 @@ fn a_loop_of_parents_is_broken_after_a_restart_where_it_was() {
 #[test]
 fn a_sticky_window_goes_back_when_the_connector_comes_back_at_once() {
     let run = |at_once: bool| {
-        let mut model = model(Mode::Tiling);
+        let mut model = model(Mode::Scrolling);
         output(&mut model, 2, "HDMI-A-1", IRect::new(640, 0, 640, 480));
         open(&mut model, 1);
         command(&mut model, Command::ToggleSticky);
@@ -348,7 +348,7 @@ fn a_sticky_window_goes_back_when_the_connector_comes_back_at_once() {
 /// else.
 #[test]
 fn a_window_on_every_workspace_gets_focus_where_it_is_alone() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1);
     command(&mut model, Command::ToggleSticky);
     open(&mut model, 2);
@@ -362,7 +362,7 @@ fn a_window_on_every_workspace_gets_focus_where_it_is_alone() {
 /// focusing it hidden.
 #[test]
 fn an_activated_minimized_window_comes_back() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     model.apply(Input::Focus(FocusPolicy {
         follows_mouse: false,
         on_activation: Activation::Focus,
@@ -385,7 +385,7 @@ fn an_activated_minimized_window_comes_back() {
 fn bringing_back_an_unshown_window_keeps_the_view() {
     // One column at a time on the screen.
     let mut model = Model::new(
-        Mode::Tiling,
+        Mode::Scrolling,
         LayoutParams {
             default_width: 0.9,
             ..LayoutParams::default()
@@ -473,7 +473,7 @@ fn magnetic_edges_keep_a_window_on_the_area() {
 /// window took it) leaves the view on the focused one.
 #[test]
 fn a_tiled_resize_keeps_the_view_on_the_focused_window() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1);
     model.targets();
     model.apply(Input::Request {
@@ -498,7 +498,7 @@ fn a_tiled_resize_keeps_the_view_on_the_focused_window() {
 /// A window being resized in monocle is not shown over the one shown.
 #[test]
 fn a_window_resized_behind_another_stays_hidden() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     command(&mut model, Command::SetLayout(Kind::Monocle));
     open(&mut model, 1);
     model.targets();
@@ -521,7 +521,7 @@ fn a_window_resized_behind_another_stays_hidden() {
 /// the workspace shown under the pointer, and focus with it.
 #[test]
 fn a_tiled_drop_lands_where_the_pointer_is_now() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1);
     open(&mut model, 2);
     model.targets();
@@ -576,7 +576,7 @@ fn centring_once_in_always_mode_is_stable() {
 /// Maximizing a tiled window and back gives the strip its view back.
 #[test]
 fn unmaximizing_a_column_restores_the_view() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1);
     open(&mut model, 2);
     open(&mut model, 3);
@@ -594,7 +594,7 @@ fn unmaximizing_a_column_restores_the_view() {
 /// than its slot shows only the slot).
 #[test]
 fn a_dialog_is_centred_over_its_parent_as_drawn() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1);
     commit(&mut model, 1, 3000, 2000);
     model.targets();
@@ -620,7 +620,7 @@ fn a_dialog_is_centred_over_its_parent_as_drawn() {
 /// every later commit: at most its output's usable area (480 high here).
 #[test]
 fn a_dialog_keeps_the_size_it_commits() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1);
     open_with(
         &mut model,
@@ -644,15 +644,16 @@ fn a_dialog_keeps_the_size_it_commits() {
 /// first and came back instead of the one just left.
 #[test]
 fn switching_back_finds_the_layout_just_left() {
+    // Tiling mode (in scrolling mode every workspace has columns).
     let mut model = model(Mode::Tiling);
     model.set_layouts(Kind::Spiral, &[]);
-    command(&mut model, Command::SetLayout(Kind::Columns));
+    command(&mut model, Command::SetLayout(Kind::Grid));
     model.set_layouts(Kind::Spiral, &[]);
     open(&mut model, 1);
     command(&mut model, Command::Layout(Message::ResizeColumn(0.1)));
     open(&mut model, 2);
     let before = model.targets();
-    command(&mut model, Command::SetLayout(Kind::Columns));
+    command(&mut model, Command::SetLayout(Kind::Grid));
     model.targets();
     command(&mut model, Command::SetLayout(Kind::Spiral));
     assert_eq!(model.targets().windows, before.windows);
@@ -707,7 +708,7 @@ fn restarted(old: &mut Model, mode: Mode) -> Model {
 
 #[test]
 fn a_restart_keeps_a_dialog_that_has_not_drawn_over_its_parent() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1);
     commit(&mut model, 1, 308, 464);
     model.targets();
@@ -720,7 +721,7 @@ fn a_restart_keeps_a_dialog_that_has_not_drawn_over_its_parent() {
         },
     );
     let before = model.targets();
-    let mut after = restarted(&mut model, Mode::Tiling);
+    let mut after = restarted(&mut model, Mode::Scrolling);
     let after = after.targets();
     assert_eq!(after.windows[&w(2)].rect, before.windows[&w(2)].rect);
 }
@@ -765,7 +766,7 @@ fn a_restart_gives_the_layout_its_active_window_once_the_focus_is_known() {
         Step::Command(Command::ToggleFloating),
         Step::Restart,
     ];
-    if let Err(e) = super::model::run(Mode::Tiling, &steps) {
+    if let Err(e) = super::model::run(Mode::Scrolling, &steps) {
         panic!("{e}");
     }
 }
@@ -810,7 +811,7 @@ fn add_output(slot: usize, w: i32, h: i32) -> super::arb::Step {
 /// Runs the steps with every check after each (the restart's I-R1 and
 /// I-R3 included), and returns the model.
 fn holds(steps: &[super::arb::Step]) -> Model {
-    match super::model::run(Mode::Tiling, steps) {
+    match super::model::run(Mode::Scrolling, steps) {
         Ok(world) => world.model,
         Err(e) => panic!("{e}"),
     }
@@ -979,7 +980,7 @@ fn a_new_free_window_is_proposed_its_minimum_size() {
 /// hints) kept its tile's size when stacking mode made it free.
 #[test]
 fn a_tile_made_free_is_proposed_within_its_hints() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open_with(
         &mut model,
         1,
@@ -1003,7 +1004,7 @@ fn a_tile_made_free_is_proposed_within_its_hints() {
 /// too), and gave it back whenever it was maximized and unmaximized again.
 #[test]
 fn nothing_is_kept_for_a_window_that_is_not_maximized_any_more() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open_with(
         &mut model,
         1,

@@ -601,9 +601,12 @@ fn windows_that_draw_their_own_get_no_frame_but_the_tiled_border() {
             .contains(&(scene, Value::fact("frame.look", "border")))
     );
 
-    // Free (stacking): their own title bar, nothing of metator's.
+    // Free (stacking, Super+Space twice through tiling): their own title
+    // bar, nothing of metator's.
     h.press(super::KEY_SPACE, super::SUPER);
-    let log = h.update();
+    let mut log = h.update();
+    h.press(super::KEY_SPACE, super::SUPER);
+    log.extend(h.update());
     assert!(log.contains(&Req::DecorationDestroyed(s("w1"))), "{log:?}");
     assert!(!log.iter().any(|r| matches!(r, Req::DecorationMode(..))));
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
@@ -613,7 +616,9 @@ fn windows_that_draw_their_own_get_no_frame_but_the_tiled_border() {
 fn a_stacked_window_gets_a_title_bar_and_keeps_it_maximized() {
     let (mut h, stage) = Harness::with_stage();
     h.update(); // bindings
-    h.press(super::KEY_SPACE, super::SUPER); // toggle-mode: stacking
+    h.press(super::KEY_SPACE, super::SUPER); // toggle-mode: tiling
+    h.update();
+    h.press(super::KEY_SPACE, super::SUPER); // and stacking
     h.update();
     h.add_window("w1");
     let log = h.update();
@@ -1683,6 +1688,8 @@ fn no_update_waits_for_a_slow_renderer() {
     let output = h.add_output(30, (0, 0, 1920, 1080), (0, 40, 1920, 1040));
     h.add_seat();
     h.update(); // bindings
+    h.press(super::KEY_SPACE, super::SUPER); // tiling
+    h.update();
     h.press(super::KEY_SPACE, super::SUPER); // stacking: title bars, which follow the font size
     h.update();
     let names: Vec<String> = (0..WINDOWS).map(|i| format!("w{i}")).collect();
@@ -1734,8 +1741,10 @@ fn no_update_waits_for_a_slow_renderer() {
     output.scale(180);
     let scale_longest = updates_until_quiet(&mut h, &names, &mut sizes);
 
-    h.press(super::KEY_SPACE, super::SUPER); // tiling
+    h.press(super::KEY_SPACE, super::SUPER); // scrolling
     let mode_longest = updates_until_quiet(&mut h, &names, &mut sizes);
+    h.press(super::KEY_SPACE, super::SUPER); // tiling
+    let tiling_longest = updates_until_quiet(&mut h, &names, &mut sizes);
     h.press(super::KEY_SPACE, super::SUPER); // stacking
     let back_longest = updates_until_quiet(&mut h, &names, &mut sizes);
 
@@ -1745,17 +1754,19 @@ fn no_update_waits_for_a_slow_renderer() {
     h.pump();
     updates_until_quiet(&mut h, &names, &mut sizes);
     eprintln!(
-        "{WINDOWS} frames, {} ms a paint: longest update {} ms (theme), {} ms (scale), {} ms (tiling), {} ms (stacking)",
+        "{WINDOWS} frames, {} ms a paint: longest update {} ms (theme), {} ms (scale), {} ms (scrolling), {} ms (tiling), {} ms (stacking)",
         PAINT.as_millis(),
         theme_longest.as_millis(),
         scale_longest.as_millis(),
         mode_longest.as_millis(),
+        tiling_longest.as_millis(),
         back_longest.as_millis()
     );
     for (what, took) in [
         ("theme", theme_longest),
         ("scale", scale_longest),
-        ("tiling", mode_longest),
+        ("scrolling", mode_longest),
+        ("tiling", tiling_longest),
         ("stacking", back_longest),
     ] {
         assert!(took < LONGEST, "an update after the {what} change took {took:?}");

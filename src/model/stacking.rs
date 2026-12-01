@@ -25,7 +25,7 @@ use crate::layout::Direction;
 use crate::stack::snap::{self, Zone};
 
 use super::window::Snapped;
-use super::{Mode, Model, WindowId};
+use super::{Model, WindowId};
 
 /// A size and place kept for an app.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -207,7 +207,7 @@ impl Model {
         };
         window.sticky = !window.sticky;
         if window.sticky && !window.floating {
-            if self.mode == Mode::Tiling {
+            if self.mode.tiled() {
                 self.toggle_floating();
             } else {
                 // Already free: out of the layout, so it has no slot to

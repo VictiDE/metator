@@ -37,7 +37,7 @@ fn in_layout(model: &Model, n: u64) -> bool {
 
 /// Windows 1 to `n` in their own columns, each arranged as it opens.
 fn strip(params: LayoutParams, n: u64) -> Model {
-    let mut m = Model::new(Mode::Tiling, params);
+    let mut m = Model::new(Mode::Scrolling, params);
     m.apply(Input::OutputAdded {
         id: OutputId(1),
         key: "DP-1".into(),

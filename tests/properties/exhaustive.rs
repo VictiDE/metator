@@ -33,6 +33,7 @@ fn covered(command: &Command) {
         | Command::Focus(_)
         | Command::MoveColumn(_)
         | Command::ToggleMode
+        | Command::SetMode(_)
         | Command::ToggleFloating
         | Command::SwitchWorkspace(_)
         | Command::MoveWindowToWorkspace(_)
@@ -250,6 +251,7 @@ pub fn commands() -> Vec<Command> {
         all.push(Command::MoveColumnToWorkspace(v));
     }
     all.extend(Kind::ALL.map(Command::SetLayout));
+    all.extend(Mode::ALL.map(Command::SetMode));
     all.extend(messages().into_iter().map(Command::Layout));
     all.iter().for_each(covered);
     all
@@ -301,12 +303,12 @@ pub fn starts() -> Vec<(&'static str, Mode, Vec<Step>)> {
         a
     };
     vec![
-        ("empty", Mode::Tiling, vec![screen()]),
-        ("one window", Mode::Tiling, with(vec![screen()], open(1))),
-        ("three tiled", Mode::Tiling, with(vec![screen()], open(3))),
+        ("empty", Mode::Scrolling, vec![screen()]),
+        ("one window", Mode::Scrolling, with(vec![screen()], open(1))),
+        ("three tiled", Mode::Scrolling, with(vec![screen()], open(3))),
         (
             "floating over tiled",
-            Mode::Tiling,
+            Mode::Scrolling,
             with(
                 with(vec![screen()], open(3)),
                 vec![Step::Command(Command::ToggleFloating)],
@@ -314,7 +316,7 @@ pub fn starts() -> Vec<(&'static str, Mode, Vec<Step>)> {
         ),
         (
             "fullscreen",
-            Mode::Tiling,
+            Mode::Scrolling,
             with(
                 with(vec![screen()], open(2)),
                 vec![Step::Request(1, Req::Fullscreen(None))],
@@ -322,7 +324,7 @@ pub fn starts() -> Vec<(&'static str, Mode, Vec<Step>)> {
         ),
         (
             "fullscreen column",
-            Mode::Tiling,
+            Mode::Scrolling,
             with(
                 with(vec![screen()], open(3)),
                 vec![Step::Request(1, Req::Fullscreen(None))],
@@ -330,7 +332,7 @@ pub fn starts() -> Vec<(&'static str, Mode, Vec<Step>)> {
         ),
         (
             "fullscreen floating",
-            Mode::Tiling,
+            Mode::Scrolling,
             with(
                 with(vec![screen()], open(3)),
                 vec![
@@ -340,9 +342,10 @@ pub fn starts() -> Vec<(&'static str, Mode, Vec<Step>)> {
             ),
         ),
         ("stacking", Mode::Stacking, with(vec![screen()], open(3))),
+        ("tiling", Mode::Tiling, with(vec![screen()], open(3))),
         (
             "tabbed column",
-            Mode::Tiling,
+            Mode::Scrolling,
             with(
                 with(vec![screen()], open(3)),
                 vec![
@@ -353,7 +356,7 @@ pub fn starts() -> Vec<(&'static str, Mode, Vec<Step>)> {
         ),
         (
             "two outputs",
-            Mode::Tiling,
+            Mode::Scrolling,
             with(
                 vec![
                     screen(),

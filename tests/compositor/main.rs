@@ -477,6 +477,25 @@ fn index(log: &[Req], req: &Req) -> usize {
 }
 
 /// One output of 1920 × 1080 with a 40 pixel bar at the top, one seat.
+const CTRL: u32 = 4;
+
+/// The default configuration with Super+Space going to stacking and
+/// Super+Ctrl+Space back to scrolling (`set-mode`): the switch between a
+/// strip and free windows these tests look at, which `toggle-mode` makes in
+/// two presses (through tiling) since there are three modes.
+fn to_stacking_and_back() -> MetatorConfig {
+    use victi_config::{Action, Mode};
+    let mut config = MetatorConfig::default();
+    for b in &mut config.bindings {
+        if b.chord == "Super+Space".parse().unwrap() {
+            b.action = Action::SetMode { mode: Mode::Stacking };
+        } else if b.chord == "Super+Ctrl+Space".parse().unwrap() {
+            b.action = Action::SetMode { mode: Mode::Scrolling };
+        }
+    }
+    config
+}
+
 /// With the default layout (columns of half the width, gaps 8), a column's
 /// window is 948 × 1024 at y = 48; the first column at x = 8, the second at
 /// x = 964.
@@ -488,7 +507,7 @@ fn desktop(h: &mut Harness) {
 #[test]
 fn metator_lays_out_windows_and_follows_bindings() {
     let mut h = Harness::new();
-    h.connect(MetatorConfig::default(), None);
+    h.connect(to_stacking_and_back(), None);
     desktop(&mut h);
     h.add_window("w1");
     h.add_window("w2");
@@ -556,8 +575,9 @@ fn metator_lays_out_windows_and_follows_bindings() {
     assert_eq!(position(&log, "w4"), Some((964, 48)));
     assert!(log.contains(&Req::Focus(s("w4"))));
 
-    // Super+Space: stacking. Visible windows stay where they are; w2 comes
-    // back on screen, centred, at the size it had in its column.
+    // Super+Space (here set-mode stacking): stacking. Visible windows stay
+    // where they are; w2 comes back on screen, centred, at the size it had
+    // in its column.
     h.press(KEY_SPACE, SUPER);
     let log = h.update();
     assert_eq!(position(&log, "w2"), Some((486, 48)));
@@ -577,8 +597,8 @@ fn metator_lays_out_windows_and_follows_bindings() {
         "{log:#?}"
     );
 
-    // Super+Space again: back to the slots.
-    h.press(KEY_SPACE, SUPER);
+    // Super+Ctrl+Space (set-mode scrolling): back to the slots.
+    h.press(KEY_SPACE, SUPER | CTRL);
     let log = h.update();
     assert_eq!(position(&log, "w2"), Some((-948, 48)));
     for name in ["w2", "w3", "w4"] {
@@ -798,7 +818,7 @@ fn windows_carry_where_they_are_to_the_next_metator() {
 /// the update), private, and taken back by the next metator of the same
 /// compositor session. Here the mode with no window at all: stacking, set
 /// by the first metator, is the second one's (its configuration says
-/// tiling), so its first window is free, not tiled. A file of another
+/// scrolling), so its first window is free, not tiled. A file of another
 /// session is not taken.
 #[test]
 fn the_state_no_tag_holds_reaches_the_next_metator() {
@@ -815,7 +835,10 @@ fn the_state_no_tag_holds_reaches_the_next_metator() {
     h.connect_with(MetatorConfig::default(), None, move |o| o.resume_file = Some(f));
     desktop(&mut h);
     h.update();
-    // Stacking, with no window to carry it in a tag.
+    // Stacking (Super+Space twice: scrolling, tiling, stacking), with no
+    // window to carry it in a tag.
+    h.press(KEY_SPACE, SUPER);
+    h.update();
     h.press(KEY_SPACE, SUPER);
     h.update();
     let deadline = Instant::now() + Duration::from_secs(5);

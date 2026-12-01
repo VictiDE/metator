@@ -1,6 +1,6 @@
 # Writing a layout module
 
-A layout decides where the tiled windows of one workspace go. metator has six (`src/layout/`): scrolling columns (`columns.rs`), master and stack (`master.rs`), monocle (`monocle.rs`), a grid (`grid.rs`), spiral and dwindle (`spiral.rs`). Each workspace has its own layout and its own instance of it; `set-layout NAME`, `next-layout` and `previous-layout` change the focused workspace's, and new workspaces get the default one (see `docs/architecture.md`, "Layouts").
+A layout decides where the tiled windows of one workspace go. metator has six (`src/layout/`): scrolling columns (`columns.rs`), master and stack (`master.rs`), monocle (`monocle.rs`), a grid (`grid.rs`), spiral and dwindle (`spiral.rs`). Each workspace has its own layout and its own instance of it. Scrolling columns are scrolling mode's (every workspace has them in that mode); the others are tiling mode's, where `set-layout NAME`, `next-layout` and `previous-layout` change the focused workspace's and new workspaces get the default one (see `docs/architecture.md`, "Layouts" and "Three modes").
 
 There are two ways to write one. Both are plain Rust with no Wayland, no animation and no knowledge of floating windows, focus history, frames or the compositor: a layout returns rectangles, the model does the rest.
 
@@ -62,7 +62,7 @@ A layout that keeps more structure than a list (columns with windows in them, a 
 
 ## Registering it
 
-Add a variant to `layout::Kind` with its name, put it in `Kind::ALL` (the order `next-layout` goes through by default) and in `layout::make`. Nothing else in metator names layouts: `set-layout`, the cycle, the shell's state and the rules take it from there. (victi-config names the built-in layouts too, `LayoutKind`, with `From` both ways in `config.rs`: a new built-in layout needs a variant there as well. Scripted layouts are `Kind::Script` and need none.)
+Add a variant to `layout::Kind` with its name, put it in `Kind::ALL` and `Kind::TILING` (the order `next-layout` goes through by default in tiling mode) and in `layout::make`. Nothing else in metator names layouts: `set-layout`, the cycle, the shell's state and the rules take it from there. (victi-config names the built-in layouts too, `LayoutKind`, with `From` both ways in `config.rs`: a new built-in layout needs a variant there as well. Scripted layouts are `Kind::Script` and need none.)
 
 ## Tests
 

@@ -20,7 +20,7 @@ fn with_right(model: &mut Model, id: u64, key: &str) {
 
 #[test]
 fn a_returning_output_is_recognised_by_its_connector_name() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     // The connection knows only the wl_output global's name at first.
     with_right(&mut model, 2, "wl_output-31");
     model.apply(Input::OutputKey {
@@ -76,7 +76,7 @@ fn free_windows_move_with_their_workspace_and_come_back_where_they_were() {
 
 #[test]
 fn a_window_moves_to_the_output_beside_and_focus_follows() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     with_right(&mut model, 2, "HDMI-A-1");
     add(&mut model, 1);
     add(&mut model, 2);
@@ -134,7 +134,7 @@ fn a_free_window_dropped_on_another_output_moves_there() {
 
 #[test]
 fn the_shell_sees_outputs_workspaces_focus_and_mode() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     with_right(&mut model, 2, "HDMI-A-1");
     model.apply(Input::OutputGeometry {
         id: OutputId(1),
@@ -153,7 +153,7 @@ fn the_shell_sees_outputs_workspaces_focus_and_mode() {
     command(&mut model, Command::ToggleFloating);
     let state = state_out::snapshot(&model);
     assert_eq!(state.version, 1);
-    assert_eq!(state.mode, "tiling");
+    assert_eq!(state.mode, "scrolling");
     assert_eq!(state.outputs.len(), 2);
     let dp = &state.outputs[0];
     assert_eq!(dp.name, "DP-1");
@@ -170,7 +170,7 @@ fn the_shell_sees_outputs_workspaces_focus_and_mode() {
     assert_eq!(focus.workspace, Some(1));
     assert!(focus.floating && !focus.maximized);
 
-    command(&mut model, Command::ToggleMode);
+    super::toggle_stacking(&mut model);
     command(&mut model, Command::FocusWorkspace(2));
     let state = state_out::snapshot(&model);
     assert_eq!(state.mode, "stacking");
@@ -180,7 +180,7 @@ fn the_shell_sees_outputs_workspaces_focus_and_mode() {
 
 #[test]
 fn a_monitor_is_recognised_by_its_identity_on_another_connector() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     model.apply(Input::OutputIdentity {
         id: OutputId(2),
         identity: Some("Acme|Wide|A1".into()),
@@ -213,7 +213,7 @@ fn a_monitor_is_recognised_by_its_identity_on_another_connector() {
 
 #[test]
 fn without_identities_the_connector_name_decides() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     with_right(&mut model, 2, "DP-2");
     command(&mut model, Command::FocusOutput(Horizontal::Right));
     add(&mut model, 1);

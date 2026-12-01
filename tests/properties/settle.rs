@@ -506,7 +506,7 @@ proptest! {
     /// holds meanwhile.
     #[test]
     fn proposals_settle_after_every_external_change(
-        mode in prop_oneof![Just(Mode::Tiling), Just(Mode::Stacking)],
+        mode in prop_oneof![Just(Mode::Scrolling), Just(Mode::Stacking)],
         shapes in vec(shape(), 1..6),
         moves in moves(80),
     ) {

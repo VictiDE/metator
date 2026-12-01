@@ -86,7 +86,7 @@ fn the_shell_reads_state_follows_events_and_runs_actions() {
     assert_eq!(reply["ok"], true, "{reply}");
     let state = &reply["state"];
     assert_eq!(state["version"], 1);
-    assert_eq!(state["mode"], "tiling");
+    assert_eq!(state["mode"], "scrolling");
     assert_eq!(state["layout"], "columns");
     let output = &state["outputs"][0];
     assert_eq!(output["name"], "wl_output-30");
@@ -143,7 +143,7 @@ fn the_shell_reads_state_follows_events_and_runs_actions() {
 
     // An action asks for an update and is applied in it.
     let dirty = h.fake.dirty_requests;
-    assert_eq!(ipc.request("action toggle-mode")["ok"], true);
+    assert_eq!(ipc.request("action set-mode stacking")["ok"], true);
     h.pump_until("update_dirty", |f| f.dirty_requests > dirty);
     let log = h.update();
     assert!(log.contains(&Req::States(s("w1"), 0)), "{log:#?}");

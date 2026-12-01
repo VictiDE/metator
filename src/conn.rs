@@ -360,6 +360,9 @@ impl Wm {
                     match Policy::from_config(&config).and_then(|p| chrome.map(|c| (p, c))) {
                         Ok((policy, chrome)) => {
                             tracing::info!("configuration changed");
+                            for note in &config.notices {
+                                tracing::info!("metator.toml: {note}");
+                            }
                             self.wire.pending_policy = Some(policy);
                             self.chrome_settings_changed(chrome);
                             self.pending_config = Some(config);
@@ -635,6 +638,14 @@ impl Wm {
         if config.layout.default != self.config.layout.default || config.layout.cycle != self.config.layout.cycle {
             let (default_layout, cycle) = config::layouts(&config);
             self.model.set_layouts(default_layout, &cycle);
+        }
+        // Another mode written in the file is a switch now (Settings writes
+        // it); the same mode leaves the one the keys chose.
+        if config.mode != self.config.mode {
+            self.model
+                .apply(Input::Command(crate::model::Command::SetMode(config::start_mode(
+                    &config,
+                ))));
         }
         if config.stacking != self.config.stacking {
             self.model.set_snap(config::snap_settings(&config.stacking));

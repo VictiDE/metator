@@ -194,6 +194,7 @@ mod tests {
     fn state() -> Resume {
         Resume {
             mode: Some(crate::model::Mode::Stacking),
+            arrangement: Some(crate::model::Mode::Scrolling),
             focused_output: Some("DP-1".into()),
             outputs: Vec::new(),
         }

@@ -81,11 +81,12 @@ impl Model {
         // On every workspace means free.
         let sticky = rule.all_workspaces.unwrap_or(false);
         let floating = sticky || rule.floating.unwrap_or(parent.is_some() || info.fixed_size().is_some());
-        // The first window of a workspace may choose its layout.
+        // The first window of a workspace may choose its tiling layout
+        // (shown in tiling mode; scrolling columns leave it as it is).
         if let Some(kind) = rule.layout
             && self.workspace(ws_id).is_some_and(|w| w.is_empty())
         {
-            self.set_workspace_layout(ws_id, kind);
+            self.set_tiling(ws_id, kind);
         }
 
         let mut window = Window::new(id, ws_id);

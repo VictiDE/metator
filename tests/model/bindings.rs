@@ -122,6 +122,7 @@ fn ipc_action_names_are_the_names_metator_toml_uses() {
             "spawn" => (&[String::from("foot")], "command = [\"foot\"]\n".into()),
             "focus-workspace" => (&[String::from("3")], "workspace = 3\n".into()),
             "set-layout" => (&[String::from("grid")], "layout = \"grid\"\n".into()),
+            "set-mode" => (&[String::from("tiling")], "mode = \"tiling\"\n".into()),
             "focus-column" | "move-column-to-index" => (&[String::from("2")], "column = 2\n".into()),
             "move-window-to-workspace" | "move-column-to-workspace" | "move-workspace-to-index" => {
                 (&[String::from("3")], "workspace = 3\n".into())

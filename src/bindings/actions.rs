@@ -55,6 +55,7 @@ fn model_command(action: &Action) -> Command {
         Action::MoveColumnLeft => Command::MoveColumn(Horizontal::Left),
         Action::MoveColumnRight => Command::MoveColumn(Horizontal::Right),
         Action::ToggleMode => Command::ToggleMode,
+        Action::SetMode { mode } => Command::SetMode((*mode).into()),
         Action::ToggleFloating => Command::ToggleFloating,
         Action::SwitchWorkspaceUp => Command::SwitchWorkspace(Vertical::Up),
         Action::SwitchWorkspaceDown => Command::SwitchWorkspace(Vertical::Down),
@@ -390,13 +391,13 @@ pub const SIMPLE_ACTIONS: &[(&str, Action)] = &[
 /// Every action name the IPC accepts: all the actions victi-config can bind.
 pub fn names() -> Vec<&'static str> {
     let mut names: Vec<&str> = SIMPLE_ACTIONS.iter().map(|(n, _)| *n).collect();
-    names.extend(["focus-workspace", "spawn", "set-layout", "switch-layout"]);
+    names.extend(["focus-workspace", "spawn", "set-layout", "set-mode", "switch-layout"]);
     names.extend(ARGUMENT_ACTIONS);
     names
 }
 
 /// The actions with an argument besides `focus-workspace`, `spawn`,
-/// `set-layout` and `switch-layout`.
+/// `set-layout`, `set-mode` and `switch-layout`.
 pub const ARGUMENT_ACTIONS: [&str; 11] = [
     "focus-column",
     "move-column-to-index",
@@ -417,6 +418,7 @@ pub fn name(action: &Action) -> &'static str {
         Action::FocusWorkspace { .. } | Action::FocusWorkspaceNamed { .. } => "focus-workspace",
         Action::Spawn { .. } => "spawn",
         Action::SetLayout { .. } => "set-layout",
+        Action::SetMode { .. } => "set-mode",
         Action::SwitchKeyboardLayout { .. } => "switch-layout",
         Action::FocusColumn { .. } => "focus-column",
         Action::MoveColumnToIndex { .. } => "move-column-to-index",
@@ -438,7 +440,7 @@ pub fn name(action: &Action) -> &'static str {
 
 /// Parses an action name and its arguments, as the IPC gets them:
 /// `spawn PROGRAM ARGS...`, `focus-workspace N` (from 1) or `focus-workspace
-/// NAME`, `set-layout NAME`, `switch-layout [next|N]` (N from 0; without an
+/// NAME`, `set-layout NAME`, `set-mode scrolling|tiling|stacking`, `switch-layout [next|N]` (N from 0; without an
 /// argument the next layout), `focus-column N`, `move-column-to-index N`,
 /// `move-window-to-workspace N|NAME`, `move-column-to-workspace N|NAME`,
 /// `move-workspace-to-index N`, `focus-output NAME` and the three
@@ -481,6 +483,12 @@ pub fn parse(name: &str, args: &[String]) -> Result<Action, String> {
                 "action \"set-layout\" needs a layout: set-layout {}",
                 Kind::names().join("|")
             )),
+        },
+        "set-mode" => match args {
+            [mode] => crate::model::Mode::from_name(mode)
+                .map(|m| Action::SetMode { mode: m.into() })
+                .ok_or_else(|| format!("unknown mode \"{mode}\" (expected scrolling, tiling or stacking)")),
+            _ => Err("action \"set-mode\" needs a mode: set-mode scrolling|tiling|stacking".into()),
         },
         "switch-layout" => match args {
             [] => Ok(Action::SwitchKeyboardLayout {

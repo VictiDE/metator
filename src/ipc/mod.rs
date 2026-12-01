@@ -691,13 +691,23 @@ mod tests {
 
     #[test]
     fn events_name_what_changed() {
-        let mut model = Model::new(Mode::Tiling, crate::layout::LayoutParams::default());
+        let mut model = Model::new(Mode::Scrolling, crate::layout::LayoutParams::default());
         let before = crate::state_out::snapshot(&model);
         assert_eq!(events(None, &before).len(), 6, "everything is new to a new subscriber");
         assert!(events(Some(&before), &before).is_empty());
+        assert_eq!((before.mode, before.layout), ("scrolling", "columns"));
+        model.apply(crate::model::Input::Command(Command::ToggleMode));
+        let tiling = crate::state_out::snapshot(&model);
+        let changed = events(Some(&before), &tiling);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(changed[0]["event"], "mode");
+        assert_eq!(
+            (&changed[0]["mode"], &changed[0]["layout"]),
+            (&json!("tiling"), &json!("master-stack"))
+        );
         model.apply(crate::model::Input::Command(Command::ToggleMode));
         let after = crate::state_out::snapshot(&model);
-        let events = events(Some(&before), &after);
+        let events = events(Some(&tiling), &after);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0]["event"], "mode");
         assert_eq!(events[0]["mode"], "stacking");

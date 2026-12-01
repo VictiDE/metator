@@ -8,7 +8,7 @@ use super::{add, model, rect, w};
 
 #[test]
 fn a_window_smaller_than_its_slot_is_centred_in_it() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     let slot = rect(&model.targets(), 1);
     assert_eq!(slot, IRect::new(8, 8, 948, 1064));
@@ -35,7 +35,7 @@ fn a_window_smaller_than_its_slot_is_centred_in_it() {
 
 #[test]
 fn a_window_larger_than_its_slot_is_clipped_to_it() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     // Window 1 keeps a minimum width wider than its column.
@@ -90,7 +90,7 @@ fn dialog(parent: u64, modal: bool) -> WindowInfo {
 
 #[test]
 fn a_modal_dialog_keeps_the_focus_from_its_parent() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     model.apply(Input::WindowOpened {
@@ -131,7 +131,7 @@ fn a_dialog_that_is_not_modal_lets_its_parent_have_focus() {
 #[test]
 fn a_small_window_stays_where_it_is_when_it_leaves_the_layout() {
     use metator::model::Command;
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     model.apply(Input::WindowResized {
         id: w(1),
@@ -140,10 +140,10 @@ fn a_small_window_stays_where_it_is_when_it_leaves_the_layout() {
     model.targets();
     let shown = model.shown_rect(w(1)).unwrap();
     // To stacking: it stays where it was shown, not at its slot's corner.
-    model.apply(Input::Command(Command::ToggleMode));
+    super::toggle_stacking(&mut model);
     assert_eq!(rect(&model.targets(), 1), shown);
     // Floated in tiling mode, likewise.
-    let mut model = super::model(Mode::Tiling);
+    let mut model = super::model(Mode::Scrolling);
     add(&mut model, 1);
     model.apply(Input::WindowResized {
         id: w(1),

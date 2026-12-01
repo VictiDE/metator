@@ -36,7 +36,7 @@ fn scroll(model: &Model) -> f64 {
 
 /// Windows 1 to `n`, each in its own column, the last focused.
 fn strip(n: u64) -> Model {
-    let mut m = model(Mode::Tiling);
+    let mut m = model(Mode::Scrolling);
     for i in 1..=n {
         open(&mut m, i);
     }
@@ -189,7 +189,7 @@ fn a_flick_comes_to_rest_on_a_column_edge() {
 fn every_flick_rests_where_arranging_again_keeps_it() {
     for centre in [Centre::Never, Centre::Always, Centre::OnOverflow] {
         let mut m = Model::new(
-            Mode::Tiling,
+            Mode::Scrolling,
             LayoutParams {
                 centre,
                 ..LayoutParams::default()
@@ -233,7 +233,7 @@ fn a_flick_does_nothing_outside_a_strip() {
     );
     assert_eq!(m.targets(), before);
     let mut m = strip(3);
-    cmd(&mut m, Command::ToggleMode);
+    super::toggle_stacking(&mut m);
     let before = m.targets();
     cmd(
         &mut m,
@@ -248,7 +248,7 @@ fn a_flick_does_nothing_outside_a_strip() {
 // Centring ----------------------------------------------------------------
 
 fn with(params: LayoutParams) -> Model {
-    let mut m = Model::new(Mode::Tiling, params);
+    let mut m = Model::new(Mode::Scrolling, params);
     m.apply(Input::OutputAdded {
         id: OutputId(1),
         key: "DP-1".into(),
@@ -347,7 +347,7 @@ fn the_ends_of_the_strip_and_a_column_by_number() {
     cmd(&mut m, Command::FocusColumn(3));
     assert_eq!(m.focus(), Some(w(3)));
     // In stacking mode: nothing.
-    cmd(&mut m, Command::ToggleMode);
+    super::toggle_stacking(&mut m);
     cmd(&mut m, Command::FocusColumnEnd(false));
     assert_eq!(m.focus(), Some(w(3)));
 }
@@ -417,7 +417,7 @@ fn floating_windows_are_reached_from_the_keyboard() {
     cmd(&mut m, Command::SetFloating(true));
     assert!(m.window(w(2)).unwrap().floating);
     // Stacking mode: every window is free; nothing to switch.
-    cmd(&mut m, Command::ToggleMode);
+    super::toggle_stacking(&mut m);
     cmd(&mut m, Command::FocusWindow(w(1)));
     cmd(&mut m, Command::FocusFloating);
     assert_eq!(m.focus(), Some(w(1)));

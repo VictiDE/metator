@@ -182,6 +182,9 @@ fn main() -> ExitCode {
             MetatorConfig::default()
         }
     };
+    for note in &config.notices {
+        tracing::info!("metator.toml: {note}");
+    }
     let mut options = Options::new(config);
     // The user's scripts: DIR/metator/*.luau (`docs/scripting.md`).
     options.scripts = metator::script::Settings::in_config_dir(&dir);

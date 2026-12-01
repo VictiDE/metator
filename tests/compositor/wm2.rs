@@ -193,10 +193,11 @@ fn named_workspaces_back_and_forth_and_a_workspace_to_another_output() {
     let state = ipc.request("state")["state"].clone();
     let ws = &state["outputs"][0]["workspaces"];
     // The named workspace is the first: shown when the output comes, so w1
-    // opens there.
+    // opens there. Its layout is its tiling layout: scrolling mode shows
+    // columns there too, tiling mode monocle.
     assert_eq!(
         (&ws[0]["name"], &ws[0]["layout"]),
-        (&Value::from("web"), &Value::from("monocle"))
+        (&Value::from("web"), &Value::from("columns"))
     );
     assert_eq!(ws[0]["windows"], 1);
     assert_eq!(ws[1]["name"], Value::Null);

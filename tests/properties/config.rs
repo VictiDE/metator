@@ -121,7 +121,7 @@ proptest! {
     /// settings) at any point keep every invariant.
     #[test]
     fn reloads_keep_every_invariant(
-        mode in prop_oneof![Just(Mode::Tiling), Just(Mode::Stacking)],
+        mode in prop_oneof![Just(Mode::Scrolling), Just(Mode::Stacking)],
         steps in arb::steps(40),
         configs in prop::collection::vec((metator_config(), 0..40usize), 1..4),
     ) {

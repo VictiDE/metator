@@ -39,7 +39,7 @@ fn hints_of_nothing_are_no_hints() {
     }
     // A 1 × 1 "fixed size" while it starts: the window is tiled, not
     // floated as a window that cannot be resized.
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1, hinted((1, 1), (1, 1)));
     assert!(!model.window(w(1)).unwrap().floating);
     let r = rect(&model.targets(), 1);
@@ -60,7 +60,7 @@ fn hints_beyond_the_output_are_taken_at_its_size() {
     );
     // A window that cannot be resized and is larger than the output floats
     // over the whole of it, not beyond.
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1, info);
     assert!(model.window(w(1)).unwrap().floating);
     let r = rect(&model.targets(), 1);
@@ -119,7 +119,7 @@ fn a_size_of_nothing_is_not_taken_for_the_windows_size() {
 fn twelve_windows_on_a_tiny_output_are_never_tiled_into_nothing() {
     for kind in Kind::ALL {
         for (w_, h_) in [(320, 200), (64, 48), (2, 2)] {
-            let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+            let mut model = Model::new(Mode::Scrolling, LayoutParams::default());
             model.apply(Input::OutputAdded {
                 id: OutputId(1),
                 key: "DP-1".into(),

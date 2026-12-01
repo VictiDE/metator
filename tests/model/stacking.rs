@@ -206,7 +206,7 @@ fn super_and_the_arrows_snap_from_the_keyboard() {
 }
 
 fn model_with_tiled() -> Model {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     command(
         &mut model,
@@ -358,7 +358,7 @@ fn a_window_kept_on_top_stays_above_the_focused_one() {
 
 #[test]
 fn a_window_on_all_workspaces_follows_the_shown_one() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     command(&mut model, Command::ToggleSticky);
@@ -383,7 +383,7 @@ fn a_window_on_all_workspaces_follows_the_shown_one() {
 
 #[test]
 fn the_scratchpad_hides_a_window_and_brings_it_where_one_is() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     resized(&mut model, 2, 600, 400);

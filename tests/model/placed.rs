@@ -80,7 +80,7 @@ fn named(n: u64, at: Option<(i32, i32)>) -> WindowInfo {
 
 #[test]
 fn shown_where_it_asks_on_either_output_without_focus() {
-    for mode in [Mode::Tiling, Mode::Stacking] {
+    for mode in [Mode::Scrolling, Mode::Stacking] {
         let mut m = two(mode);
         // The second output's bottom-right corner.
         open(&mut m, 2, named(2, Some((3474, 974))));
@@ -133,7 +133,7 @@ fn never_focused_listed_or_remembered() {
 
 #[test]
 fn keeps_its_place_at_any_size_on_its_output() {
-    let mut m = two(Mode::Tiling);
+    let mut m = two(Mode::Scrolling);
     open(&mut m, 2, named(2, Some((3474, 974))));
     commit(&mut m, 2, Size::new(350, 90));
     assert_eq!(rect(&m.targets(), 2), IRect::new(3474, 974, 350, 90));
@@ -147,7 +147,7 @@ fn keeps_its_place_at_any_size_on_its_output() {
 
 #[test]
 fn follows_its_own_moves_across_outputs() {
-    let mut m = two(Mode::Tiling);
+    let mut m = two(Mode::Scrolling);
     open(&mut m, 2, named(2, Some((3474, 974))));
     commit(&mut m, 2, Size::new(350, 90));
     m.targets();
@@ -164,7 +164,7 @@ fn follows_its_own_moves_across_outputs() {
 
 #[test]
 fn on_every_workspace_of_its_output() {
-    let mut m = two(Mode::Tiling);
+    let mut m = two(Mode::Scrolling);
     open(&mut m, 2, named(2, Some((1554, 974))));
     m.targets();
     command(&mut m, Command::FocusWorkspace(2));
@@ -179,7 +179,7 @@ fn on_every_workspace_of_its_output() {
 
 #[test]
 fn without_a_place_the_focused_outputs_corner() {
-    let mut m = two(Mode::Tiling);
+    let mut m = two(Mode::Scrolling);
     open(&mut m, 2, named(2, None));
     commit(&mut m, 2, Size::new(350, 90));
     // The usable area of the first output (focused): 16 from its edges.
@@ -191,7 +191,7 @@ fn without_a_place_the_focused_outputs_corner() {
 
 #[test]
 fn placing_itself_found_late_leaves_the_layout_and_focus() {
-    let mut m = two(Mode::Tiling);
+    let mut m = two(Mode::Scrolling);
     let plain = WindowInfo {
         identifier: Some("toast2".into()),
         app_id: Some("x11pop".into()),
@@ -222,7 +222,7 @@ fn placing_itself_found_late_leaves_the_layout_and_focus() {
 
 #[test]
 fn a_restart_adopts_it_as_placing_itself() {
-    let mut old = two(Mode::Tiling);
+    let mut old = two(Mode::Scrolling);
     open(&mut old, 2, named(2, Some((3474, 974))));
     commit(&mut old, 2, Size::new(350, 90));
     old.targets();
@@ -241,7 +241,7 @@ fn a_restart_adopts_it_as_placing_itself() {
 fn not_brought_home_with_the_windows_on_all_workspaces() {
     // Its output goes and comes back: it stays where it asks, on the
     // output under that place, whatever the windows on all workspaces do.
-    let mut m = two(Mode::Tiling);
+    let mut m = two(Mode::Scrolling);
     open(&mut m, 2, named(2, Some((1554, 974))));
     commit(&mut m, 2, Size::new(350, 90));
     m.targets();

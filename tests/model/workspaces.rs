@@ -18,7 +18,7 @@ fn shape(model: &Model) -> (Vec<usize>, usize) {
 
 #[test]
 fn there_is_always_one_empty_workspace_at_the_end() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     assert_eq!(shape(&model), (vec![0], 0));
 
     add(&mut model, 1);
@@ -49,7 +49,7 @@ fn there_is_always_one_empty_workspace_at_the_end() {
 
 #[test]
 fn a_spare_empty_workspace_goes_away_when_it_is_left() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     command(&mut model, Command::SwitchWorkspace(Vertical::Down));
     add(&mut model, 2);
@@ -71,7 +71,7 @@ fn a_spare_empty_workspace_goes_away_when_it_is_left() {
 
 #[test]
 fn only_the_shown_workspace_is_visible_and_focus_is_remembered() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     command(&mut model, Command::Focus(metator::layout::Direction::Left));
@@ -99,7 +99,7 @@ fn only_the_shown_workspace_is_visible_and_focus_is_remembered() {
 
 #[test]
 fn removing_the_last_output_keeps_the_windows_for_the_next_one() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     model.apply(Input::OutputRemoved { id: OutputId(1) });
@@ -126,7 +126,7 @@ fn removing_the_last_output_keeps_the_windows_for_the_next_one() {
 
 #[test]
 fn a_returning_output_gets_its_workspaces_back() {
-    let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+    let mut model = Model::new(Mode::Scrolling, LayoutParams::default());
     model.apply(Input::OutputAdded {
         id: OutputId(2),
         key: "HDMI-A-1".into(),
@@ -168,7 +168,7 @@ fn a_returning_output_gets_its_workspaces_back() {
 
 #[test]
 fn windows_without_an_output_wait_for_one() {
-    let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+    let mut model = Model::new(Mode::Scrolling, LayoutParams::default());
     add(&mut model, 1);
     let targets = model.targets();
     assert!(!visible(&targets, 1));
@@ -187,7 +187,7 @@ fn windows_without_an_output_wait_for_one() {
 
 #[test]
 fn a_window_moves_to_the_workspace_below_and_the_view_follows() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     assert_eq!(shape(&model), (vec![2, 0], 0));
@@ -209,7 +209,7 @@ fn a_window_moves_to_the_workspace_below_and_the_view_follows() {
 
 #[test]
 fn moving_a_window_up_closes_the_workspace_it_leaves() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     command(&mut model, Command::SwitchWorkspace(Vertical::Down));
     add(&mut model, 2);
@@ -235,7 +235,7 @@ fn moving_a_window_up_closes_the_workspace_it_leaves() {
 
 #[test]
 fn a_floating_window_moves_to_another_workspace_and_stays_floating() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     command(&mut model, Command::ToggleFloating);
     command(&mut model, Command::MoveWindowToWorkspace(Vertical::Down));
@@ -247,7 +247,7 @@ fn a_floating_window_moves_to_another_workspace_and_stays_floating() {
 }
 
 fn two_outputs() -> Model {
-    let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+    let mut model = Model::new(Mode::Scrolling, LayoutParams::default());
     // Added right first, so the order they appeared in is not the order on
     // the desktop.
     model.apply(Input::OutputAdded {
@@ -287,7 +287,7 @@ fn focus_output_goes_by_position_and_new_windows_open_there() {
 
 #[test]
 fn focus_output_with_one_output_does_nothing() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     command(&mut model, Command::FocusOutput(Horizontal::Left));
     command(&mut model, Command::FocusOutput(Horizontal::Right));
@@ -301,7 +301,7 @@ fn focus_output_with_one_output_does_nothing() {
 /// without a tag is minimized rather than shown.
 #[test]
 fn a_restart_puts_windows_back_on_their_workspaces() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     let restore = |model: &mut Model, n: u64, place: Option<usize>, shown: bool, minimized: bool| {
         model.apply(Input::WindowAdded { id: w(n) });
         model.apply(Input::Restore {

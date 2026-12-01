@@ -51,8 +51,8 @@ fn script() -> Vec<Input> {
 
 #[test]
 fn the_same_inputs_give_the_same_targets() {
-    let mut a = Model::new(Mode::Tiling, LayoutParams::default());
-    let mut b = Model::new(Mode::Tiling, LayoutParams::default());
+    let mut a = Model::new(Mode::Scrolling, LayoutParams::default());
+    let mut b = Model::new(Mode::Scrolling, LayoutParams::default());
     for input in script() {
         a.apply(input.clone());
         b.apply(input);

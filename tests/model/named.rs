@@ -21,6 +21,8 @@ fn names(model: &metator::model::Model, o: usize) -> Vec<Option<String>> {
 
 #[test]
 fn named_workspaces_are_made_on_top_and_stay_when_empty() {
+    // In tiling mode, where a named workspace's own layout is shown
+    // (modes.rs: scrolling).
     let mut model = model(Mode::Tiling);
     model.set_named_workspaces(vec![
         named("web", None, None),
@@ -65,7 +67,7 @@ fn named_workspaces_are_made_on_top_and_stay_when_empty() {
 
 #[test]
 fn a_name_that_leaves_the_settings_is_an_ordinary_workspace_again() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     model.set_named_workspaces(vec![named("web", None, None), named("chat", None, None)]);
     assert_eq!(names(&model, 0), [Some("web".into()), Some("chat".into()), None]);
     // Settings changed: only "chat" is left. "web" is empty and no longer
@@ -82,7 +84,7 @@ fn a_name_that_leaves_the_settings_is_an_ordinary_workspace_again() {
 }
 
 fn two_outputs() -> metator::model::Model {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     model.apply(Input::OutputAdded {
         id: OutputId(2),
         key: "DP-2".into(),
@@ -114,7 +116,7 @@ fn a_workspace_moves_to_the_output_beside_with_its_windows() {
 
 #[test]
 fn back_and_forth_between_two_workspaces() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     model.targets();
     command(&mut model, Command::FocusWorkspace(2));
@@ -131,7 +133,7 @@ fn back_and_forth_between_two_workspaces() {
 
 #[test]
 fn a_window_moves_to_a_workspace_and_the_view_stays() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     command(
@@ -163,7 +165,7 @@ fn a_window_moves_to_a_workspace_and_the_view_stays() {
 fn the_shell_sees_every_window_with_where_it_is_drawn() {
     use metator::layout::Message;
     use metator::model::WindowInfo;
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         model.apply(Input::WindowOpened {
             id: w(n),

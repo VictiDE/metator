@@ -12,7 +12,7 @@
 
 use crate::layout::{Direction, Horizontal, Message};
 
-use super::{Command, Mode, Model, OutputId, OutputSide, Place, Vertical, WindowId, WorkspaceId};
+use super::{Command, Model, OutputId, OutputSide, Place, Vertical, WindowId, WorkspaceId};
 
 impl Model {
     /// A swipe across the focused output's strip ended ([`Command::FlickStrip`]).
@@ -269,19 +269,20 @@ impl Model {
         }
     }
 
-    /// Whether the focused window is a tiled one in tiling mode.
+    /// Whether the focused window is a tiled one (scrolling or tiling mode).
     fn focus_is_tiled(&self) -> bool {
-        self.mode == Mode::Tiling
+        self.mode.tiled()
             && self
                 .focus
                 .and_then(|f| self.windows.get(&f))
                 .is_some_and(|w| !w.floating && !w.minimized)
     }
 
-    /// The workspace the strip's commands act on in tiling mode: the
+    /// The workspace the strip's commands act on in scrolling and tiling
+    /// mode: the
     /// focused window's, else the focused output's shown one.
     fn tiling_workspace(&self) -> Option<WorkspaceId> {
-        (self.mode == Mode::Tiling).then(|| self.command_workspace()).flatten()
+        self.mode.tiled().then(|| self.command_workspace()).flatten()
     }
 
     /// The window each column of that workspace's layout shows (its active
@@ -332,10 +333,10 @@ impl Model {
         }
     }
 
-    /// Tiling mode: the topmost floating window of the focused output's
+    /// Scrolling and tiling mode: the topmost floating window of the focused output's
     /// shown workspace takes focus.
     fn focus_floating(&mut self) {
-        if self.mode != Mode::Tiling {
+        if !self.mode.tiled() {
             return;
         }
         let Some(o) = self.focused_output_index() else {
@@ -357,10 +358,10 @@ impl Model {
         }
     }
 
-    /// Tiling mode: the layout's active window of the focused output's shown
+    /// Scrolling and tiling mode: the layout's active window of the focused output's shown
     /// workspace (the tiled window that had focus last) takes focus.
     fn focus_tiling(&mut self) {
-        if self.mode != Mode::Tiling {
+        if !self.mode.tiled() {
             return;
         }
         let Some(o) = self.focused_output_index() else {

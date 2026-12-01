@@ -103,7 +103,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Config {
-            mode: Mode::Tiling,
+            mode: Mode::Scrolling,
             params: LayoutParams::default(),
             rules: Vec::new(),
             focus: FocusPolicy::default(),

@@ -35,7 +35,7 @@ fn a_maximized_free_window_covers_the_usable_area_and_comes_back() {
 
 #[test]
 fn a_maximized_tiled_window_s_column_takes_the_full_width() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     model.apply(Input::Request {
@@ -62,7 +62,7 @@ fn a_maximized_tiled_window_s_column_takes_the_full_width() {
 
 #[test]
 fn a_fullscreen_window_covers_its_output_above_everything() {
-    for mode in [Mode::Tiling, Mode::Stacking] {
+    for mode in [Mode::Scrolling, Mode::Stacking] {
         let mut model = model(mode);
         model.apply(Input::OutputChanged {
             id: OutputId(1),
@@ -101,7 +101,7 @@ fn a_fullscreen_window_covers_its_output_above_everything() {
 
 #[test]
 fn a_fullscreen_window_on_a_hidden_workspace_covers_nothing() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     command(&mut model, Command::ToggleFullscreen);
     assert_eq!(model.targets().cover, [OutputId(1)]);
@@ -111,7 +111,7 @@ fn a_fullscreen_window_on_a_hidden_workspace_covers_nothing() {
 
 #[test]
 fn fullscreen_on_a_given_output_moves_the_window_there() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     model.apply(Input::OutputAdded {
         id: OutputId(2),
         key: "HDMI-A-1".into(),

@@ -329,7 +329,10 @@ pub enum Command {
     CloseWindowId(WindowId),
     Focus(Direction),
     MoveColumn(Horizontal),
+    /// The next mode: scrolling, tiling, stacking, scrolling again.
     ToggleMode,
+    /// Switch to this mode.
+    SetMode(Mode),
     ToggleFloating,
     SwitchWorkspace(Vertical),
     /// Move the focused window to the next workspace up or down on its
@@ -359,9 +362,12 @@ pub enum Command {
     /// Any other layout message.
     Layout(Message),
     /// The focused window's workspace (or the focused output's shown one)
-    /// takes this layout; its tiled windows keep their order.
+    /// takes this tiling layout, in tiling mode (switched to when it is not
+    /// on); its tiled windows keep their order. Scrolling columns switch to
+    /// scrolling mode.
     SetLayout(Kind),
-    /// The next (true) or previous layout of the cycle on that workspace.
+    /// Tiling mode: the next (true) or previous layout of the cycle on that
+    /// workspace. Nothing in the other modes.
     CycleLayout(bool),
     /// Snap the focused free window to the side of its output in a
     /// direction (Super + an arrow): halves, quarters, maximized, back.
@@ -594,6 +600,9 @@ enum Place {
 #[derive(Debug)]
 pub struct Model {
     mode: Mode,
+    /// Scrolling or tiling: what the workspaces' layouts follow (the mode,
+    /// or in stacking mode the one it came from).
+    arrangement: Mode,
     params: LayoutParams,
     windows: BTreeMap<WindowId, Window>,
     /// In the order they appeared.
@@ -664,9 +673,10 @@ pub struct Model {
     restored_unsized: BTreeSet<WindowId>,
     /// Outputs' identities ([`Input::OutputIdentity`]).
     identities: BTreeMap<OutputId, String>,
-    /// The layout new workspaces get.
+    /// The tiling layout new workspaces get.
     default_layout: Kind,
-    /// The layouts `next-layout` and `previous-layout` go through.
+    /// The layouts `next-layout` and `previous-layout` go through in tiling
+    /// mode.
     layout_cycle: Vec<Kind>,
     /// Snapping and magnetic edges of free windows.
     snap: crate::stack::snap::SnapSettings,
@@ -714,6 +724,7 @@ impl Model {
     pub fn new(mode: Mode, params: LayoutParams) -> Model {
         Model {
             mode,
+            arrangement: if mode.tiled() { mode } else { Mode::Scrolling },
             params,
             windows: BTreeMap::new(),
             outputs: Vec::new(),
@@ -746,8 +757,8 @@ impl Model {
             restored_full: BTreeSet::new(),
             restored_unsized: BTreeSet::new(),
             identities: BTreeMap::new(),
-            default_layout: Kind::Columns,
-            layout_cycle: Kind::ALL.to_vec(),
+            default_layout: Kind::MasterStack,
+            layout_cycle: Kind::TILING.to_vec(),
             snap: crate::stack::snap::SnapSettings::default(),
             named: Vec::new(),
             scratchpad: Vec::new(),
@@ -787,7 +798,7 @@ impl Model {
     /// leave it (`cycle = false`).
     fn cycle(&self) -> Vec<Kind> {
         let mut cycle = self.layout_cycle.clone();
-        if cycle == Kind::ALL
+        if cycle == Kind::TILING
             && let Some(scripts) = &self.scripts
         {
             cycle.extend(
@@ -801,35 +812,48 @@ impl Model {
         cycle
     }
 
-    /// The layout new workspaces get, and the layouts the cycle goes
-    /// through (all of them when empty). Workspaces that exist keep theirs.
+    /// The tiling layout new workspaces get, and the layouts the cycle
+    /// goes through in tiling mode (all of them when empty; scrolling
+    /// columns are not among them, they are scrolling mode's). Workspaces
+    /// that exist keep theirs.
     pub fn set_layouts(&mut self, default: Kind, cycle: &[Kind]) {
         self.external = true;
-        self.default_layout = default;
-        self.layout_cycle = if cycle.is_empty() {
-            Kind::ALL.to_vec()
+        self.default_layout = if default.is_tiling() {
+            default
         } else {
-            cycle.to_vec()
+            Kind::MasterStack
         };
+        let cycle: Vec<Kind> = cycle.iter().copied().filter(|k| k.is_tiling()).collect();
+        self.layout_cycle = if cycle.is_empty() { Kind::TILING.to_vec() } else { cycle };
         // The empty workspaces at the end are new ones still.
-        let params = self.params;
+        let (params, default, tiling) = (self.params, self.default_layout, self.arrangement == Mode::Tiling);
         for output in &mut self.outputs {
             if let Some(last) = output.workspaces.last_mut()
                 && last.is_empty()
-                && last.layout.name() != default.name()
             {
-                last.layout = layout::make(default, &params);
-                last.scroll = 0.0;
+                last.stash.retain(|(l, _)| !Kind::script(l.name()).is_tiling());
+                if tiling && last.layout.name() != default.name() {
+                    last.layout = layout::make(default, &params);
+                    last.scroll = 0.0;
+                }
             }
         }
     }
 
+    /// The tiling layout new workspaces get.
     pub fn default_layout(&self) -> Kind {
         self.default_layout
     }
 
     pub fn mode(&self) -> Mode {
         self.mode
+    }
+
+    /// The arrangement the workspaces' layouts follow: scrolling or tiling
+    /// (the mode, or in stacking mode the one it came from: going back to
+    /// either finds every window's slot).
+    pub fn arrangement(&self) -> Mode {
+        self.arrangement
     }
 
     pub fn params(&self) -> &LayoutParams {
@@ -1297,7 +1321,7 @@ impl Model {
     /// everything.
     pub fn stacking(&self) -> Vec<WindowId> {
         let order: Vec<WindowId> = match self.mode {
-            Mode::Tiling => {
+            Mode::Scrolling | Mode::Tiling => {
                 let (floating, mut tiled): (Vec<_>, Vec<_>) =
                     self.stack.iter().partition(|id| self.windows[*id].floating);
                 // What a layout draws above the rest (a maximized window in
@@ -1952,9 +1976,9 @@ impl Model {
             // free window on the workspace takes it.
             let top_free = self.stack.iter().rev().copied().find(|w| {
                 let other = &self.windows[w];
-                other.workspace == window.workspace && !other.minimized && (mode == Mode::Stacking || other.floating)
+                other.workspace == window.workspace && !other.minimized && (!mode.tiled() || other.floating)
             });
-            let fallback = if mode == Mode::Tiling && !window.floating {
+            let fallback = if mode.tiled() && !window.floating {
                 next_focus.or(top_free)
             } else {
                 top_free.or(next_focus)
@@ -2117,7 +2141,8 @@ impl Model {
             Command::Focus(direction) => self.focus_direction(direction),
             Command::MoveColumn(side) => self.layout_message(Message::MoveColumn(side)),
             Command::Layout(message) => self.layout_message(message),
-            Command::ToggleMode => self.toggle_mode(),
+            Command::ToggleMode => self.set_mode(self.mode.next()),
+            Command::SetMode(mode) => self.set_mode(mode),
             Command::ToggleFloating => self.toggle_floating(),
             Command::SwitchWorkspace(direction) => self.switch_workspace(direction),
             Command::MoveWindowToWorkspace(direction) => self.move_window_to_workspace(direction),
@@ -2249,6 +2274,9 @@ impl Model {
                 }
             }
             Command::CycleLayout(forward) => {
+                if self.mode != Mode::Tiling {
+                    return;
+                }
                 let Some(ws) = self.command_workspace().and_then(|id| self.workspace(id)) else {
                     return;
                 };
@@ -2280,7 +2308,7 @@ impl Model {
         if self.grab.is_some() {
             self.cancel_grab();
         }
-        let tiled = self.mode == Mode::Tiling && !self.windows[&id].floating;
+        let tiled = self.mode.tiled() && !self.windows[&id].floating;
         let Some(source) = self.workspace(from) else {
             return false;
         };
@@ -2393,8 +2421,12 @@ impl Model {
             };
             let mut ws = self.new_workspace();
             ws.name = Some(entry.name.clone());
-            if let Some(kind) = entry.layout {
-                ws.layout = layout::make(kind, &self.params);
+            if let Some(kind) = entry.layout.filter(|k| k.is_tiling()) {
+                if self.arrangement == Mode::Tiling {
+                    ws.layout = layout::make(kind, &self.params);
+                } else {
+                    ws.stash.push((layout::make(kind, &self.params), 0.0));
+                }
             }
             if entry.output.is_none() {
                 self.named_fresh.insert(ws.id);
@@ -2611,7 +2643,20 @@ impl Model {
         let Some(ws_id) = self.command_workspace() else {
             return;
         };
-        self.set_workspace_layout(ws_id, kind);
+        self.set_layout_of(ws_id, kind);
+    }
+
+    /// `set-layout` on a workspace: a tiling layout becomes its tiling
+    /// layout, and tiling mode comes on if it is not; scrolling columns
+    /// switch to scrolling mode (the name an older script or binding uses
+    /// for it).
+    pub(crate) fn set_layout_of(&mut self, ws_id: WorkspaceId, kind: Kind) {
+        if !kind.is_tiling() {
+            self.set_mode(Mode::Scrolling);
+            return;
+        }
+        self.set_tiling(ws_id, kind);
+        self.set_mode(Mode::Tiling);
     }
 
     /// The layout the workspace had before under that name comes back with
@@ -2811,7 +2856,7 @@ impl Model {
             return;
         };
         let window = &self.windows[&focus];
-        if self.mode != Mode::Tiling || window.floating {
+        if !self.mode.tiled() || window.floating {
             return;
         }
         let ws = window.workspace;
@@ -2832,7 +2877,7 @@ impl Model {
         let focus = self.focus?;
         let window = &self.windows[&focus];
         let ws = self.workspace(window.workspace)?;
-        if self.mode == Mode::Tiling && !window.floating {
+        if self.mode.tiled() && !window.floating {
             ws.layout.neighbour(focus, direction)
         } else {
             let rect_of = |w: &Window| if self.uses_free(w) { w.free } else { w.slot };
@@ -2848,28 +2893,111 @@ impl Model {
         }
     }
 
-    fn toggle_mode(&mut self) {
+    /// Switches to another mode. Scrolling and tiling differ in the
+    /// workspaces' layouts: every workspace switches to scrolling columns,
+    /// or back to its tiling layout, as `set-layout` switches one (what the
+    /// layout it leaves knew, columns, their widths and tabs, a ratio, is
+    /// kept for coming back: `Workspace::stash`). Stacking keeps the layouts
+    /// of the mode it came from, so going back gives every window its slot.
+    /// Order and focus stay.
+    pub(crate) fn set_mode(&mut self, mode: Mode) {
+        let arrangement = if mode.tiled() { mode } else { self.arrangement };
+        if mode == self.mode && arrangement == self.arrangement {
+            return;
+        }
         self.cancel_grab();
         // Slots must be current before windows leave them.
         self.arrange();
-        self.mode = self.mode.toggled();
-        let places: Vec<(Vec<WindowId>, Option<IRect>)> = self
-            .outputs
-            .iter()
-            .flat_map(|o| o.workspaces.iter().map(move |w| (ordered(w), Some(o.area))))
-            .chain(self.homeless.iter().map(|w| (ordered(w), None)))
-            .collect();
-        for (order, area) in places {
-            match (self.mode, area) {
-                (Mode::Stacking, Some(area)) => transition::to_stacking(&mut self.windows, &order, area),
-                (Mode::Stacking, None) => {}
-                (Mode::Tiling, _) => transition::to_tiling(&mut self.windows, &order),
+        let was = self.mode;
+        self.mode = mode;
+        self.arrange_as(arrangement);
+        if was.tiled() != mode.tiled() {
+            let places: Vec<(Vec<WindowId>, Option<IRect>)> = self
+                .outputs
+                .iter()
+                .flat_map(|o| o.workspaces.iter().map(move |w| (ordered(w), Some(o.area))))
+                .chain(self.homeless.iter().map(|w| (ordered(w), None)))
+                .collect();
+            for (order, area) in places {
+                match (mode.tiled(), area) {
+                    (false, Some(area)) => transition::to_stacking(&mut self.windows, &order, area),
+                    (false, None) => {}
+                    (true, _) => transition::to_tiling(&mut self.windows, &order),
+                }
             }
         }
-        if self.mode == Mode::Stacking
+        if mode == Mode::Stacking
             && let Some(focus) = self.focus
         {
             self.raise(focus);
+        }
+    }
+
+    /// The layouts every workspace has follow `arrangement` (scrolling or
+    /// tiling): scrolling columns, or each workspace's tiling layout.
+    fn arrange_as(&mut self, arrangement: Mode) {
+        debug_assert!(arrangement.tiled());
+        self.arrangement = arrangement;
+        self.conform_layouts();
+    }
+
+    /// Gives every workspace whose layout is not the arrangement's the
+    /// arrangement's (a mode switch, a restart that found a layout of the
+    /// other mode).
+    pub(super) fn conform_layouts(&mut self) {
+        let ids: Vec<WorkspaceId> = self.workspaces_mut().map(|w| w.id).collect();
+        for id in ids {
+            let Some(ws) = self.workspace(id) else {
+                continue;
+            };
+            let kind = self.layout_for(ws);
+            if ws.layout.name() != kind.name() {
+                self.set_workspace_layout(id, kind);
+            }
+        }
+    }
+
+    /// The layout a workspace has in the arrangement now: scrolling
+    /// columns, or its tiling layout.
+    fn layout_for(&self, ws: &Workspace) -> Kind {
+        match self.arrangement {
+            Mode::Scrolling | Mode::Stacking => Kind::Columns,
+            Mode::Tiling => self.tiling_of(ws),
+        }
+    }
+
+    /// A workspace's tiling layout: the one it has in tiling mode, or the
+    /// one it had last (the newest tiling layout it keeps,
+    /// `Workspace::stash`), or the default tiling layout.
+    pub fn tiling_of(&self, ws: &Workspace) -> Kind {
+        std::iter::once(ws.layout.name())
+            .chain(ws.stash.iter().rev().map(|(l, _)| l.name()))
+            .map(Kind::script)
+            .find(|k| k.is_tiling())
+            .unwrap_or(self.default_layout)
+    }
+
+    /// Makes `kind` a workspace's tiling layout: its layout now in tiling
+    /// mode, else the one tiling mode gives it (kept, empty, among its
+    /// earlier layouts, and brought up to date with its windows then).
+    fn set_tiling(&mut self, ws_id: WorkspaceId, kind: Kind) {
+        if !kind.is_tiling() {
+            return;
+        }
+        if self.arrangement == Mode::Tiling {
+            self.set_workspace_layout(ws_id, kind);
+            return;
+        }
+        let params = self.params;
+        if let Some(ws) = self.workspace_mut(ws_id)
+            && ws.layout.name() != kind.name()
+        {
+            let kept = ws.stash.iter().position(|(l, _)| l.name() == kind.name());
+            let entry = match kept {
+                Some(i) => ws.stash.remove(i),
+                None => (layout::make(kind, &params), 0.0),
+            };
+            ws.stash.push(entry);
         }
     }
 
@@ -3382,7 +3510,7 @@ impl Model {
         // A window with a modal dialog open hands focus to the dialog; the
         // window comes up with it.
         if let Some(dialog) = self.modal_dialog(id) {
-            if raise && (self.mode == Mode::Stacking || self.windows.get(&id).is_some_and(|w| w.floating)) {
+            if raise && (!self.mode.tiled() || self.windows.get(&id).is_some_and(|w| w.floating)) {
                 self.raise(id);
             }
             return self.focus_window(dialog, raise);
@@ -3418,7 +3546,7 @@ impl Model {
                 ws.layout.set_active(id);
             }
         }
-        if raise && (self.mode == Mode::Stacking || floating) {
+        if raise && (!self.mode.tiled() || floating) {
             self.raise(id);
         }
     }
@@ -3497,7 +3625,7 @@ impl Model {
     }
 
     fn uses_free(&self, window: &Window) -> bool {
-        self.mode == Mode::Stacking || window.floating
+        !self.mode.tiled() || window.floating
     }
 
     fn is_visible(&self, id: WindowId) -> bool {
@@ -3511,12 +3639,12 @@ impl Model {
     }
 
     /// The focused output's strip of columns as a swipe moves it: `None`
-    /// in stacking mode, in other layouts and without tiled windows.
+    /// outside scrolling mode and without tiled windows.
     pub fn strip_view(&self) -> Option<StripView> {
         let o = self.focused_output_index()?;
         let output = &self.outputs[o];
         let ws = output.workspaces.get(output.active)?;
-        if self.mode != Mode::Tiling || ws.layout.name() != Kind::Columns.name() {
+        if self.mode != Mode::Scrolling || ws.layout.name() != Kind::Columns.name() {
             return None;
         }
         let (min, max) = ws.layout.scroll_range(output.area.to_rect())?;
@@ -3690,7 +3818,7 @@ impl Model {
                     .collect();
                 for id in &ws.windows {
                     let window = self.windows.get_mut(id).expect("workspace window exists");
-                    if (mode == Mode::Stacking || window.floating) && window.free.is_none() {
+                    if (!mode.tiled() || window.floating) && window.free.is_none() {
                         // The size the window chose, if it has committed one;
                         // a column-sized window would leave no room to
                         // cascade.
@@ -3711,13 +3839,22 @@ impl Model {
     fn new_workspace(&mut self) -> Workspace {
         let id = WorkspaceId(self.next_workspace);
         self.next_workspace += 1;
-        Workspace::new(id, layout::make(self.default_layout, &self.params))
+        Workspace::new(id, layout::make(self.new_layout(), &self.params))
+    }
+
+    /// The layout a new workspace gets: scrolling columns, or the default
+    /// tiling layout.
+    fn new_layout(&self) -> Kind {
+        match self.arrangement {
+            Mode::Tiling => self.default_layout,
+            _ => Kind::Columns,
+        }
     }
 
     fn normalize_all(&mut self) {
         let mut next = self.next_workspace;
         let params = self.params;
-        let kind = self.default_layout;
+        let kind = self.new_layout();
         for output in &mut self.outputs {
             output.normalize(|| {
                 let id = WorkspaceId(next);

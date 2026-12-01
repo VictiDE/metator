@@ -78,7 +78,7 @@ fn in_its_place(model: &Model, targets: &Targets, n: u64) {
 
 #[test]
 fn focus_right_shows_the_neighbour_and_back_is_fullscreen_again() {
-    let mut model = setup(Mode::Tiling, None);
+    let mut model = setup(Mode::Scrolling, None);
     command(&mut model, Command::Focus(Direction::Right));
     let targets = model.targets();
     seen(&model, &targets, 3);
@@ -136,7 +136,7 @@ fn every_way_to_another_column_keeps_the_fullscreen_column() {
         ("a swipe the other way", Input::Command(Command::ScrollStrip(600.0))),
     ];
     for (way, input) in ways {
-        let mut model = setup(Mode::Tiling, None);
+        let mut model = setup(Mode::Scrolling, None);
         model.apply(input);
         let targets = model.targets();
         let focus = model.focus().expect("focus").0;
@@ -150,7 +150,7 @@ fn every_way_to_another_column_keeps_the_fullscreen_column() {
 /// fullscreen: a column shows one fullscreen window or none.
 #[test]
 fn a_window_of_the_same_column_takes_it_out_of_fullscreen() {
-    let mut model = setup(Mode::Tiling, None);
+    let mut model = setup(Mode::Scrolling, None);
     command(&mut model, Command::ToggleFullscreen);
     command(&mut model, Command::FocusWindow(w(3)));
     command(
@@ -170,7 +170,7 @@ fn a_window_of_the_same_column_takes_it_out_of_fullscreen() {
 /// strip comes back as it was (I-M2).
 #[test]
 fn fullscreen_on_and_off_gives_the_strip_back() {
-    let mut model = setup(Mode::Tiling, None);
+    let mut model = setup(Mode::Scrolling, None);
     command(&mut model, Command::ToggleFullscreen);
     let before = model.targets();
     command(&mut model, Command::ToggleFullscreen);
@@ -182,7 +182,7 @@ fn fullscreen_on_and_off_gives_the_strip_back() {
 
 #[test]
 fn a_new_window_opens_beside_it_and_is_shown() {
-    let mut model = setup(Mode::Tiling, None);
+    let mut model = setup(Mode::Scrolling, None);
     add(&mut model, 4);
     let targets = model.targets();
     seen(&model, &targets, 4);
@@ -191,7 +191,7 @@ fn a_new_window_opens_beside_it_and_is_shown() {
 
 #[test]
 fn a_window_a_rule_keeps_from_focus_opens_behind_it() {
-    let mut model = setup(Mode::Tiling, None);
+    let mut model = setup(Mode::Scrolling, None);
     model.apply(Input::Rules(vec![Rule {
         app_id: Some(Pattern::parse("quiet").unwrap()),
         focus: Some(false),
@@ -212,7 +212,7 @@ fn a_window_a_rule_keeps_from_focus_opens_behind_it() {
 
 #[test]
 fn its_own_dialog_comes_above_it() {
-    let mut model = setup(Mode::Tiling, None);
+    let mut model = setup(Mode::Scrolling, None);
     model.apply(Input::WindowOpened {
         id: w(4),
         info: WindowInfo {
@@ -229,7 +229,7 @@ fn its_own_dialog_comes_above_it() {
 
 #[test]
 fn another_window_s_dialog_is_shown_over_it() {
-    let mut model = setup(Mode::Tiling, None);
+    let mut model = setup(Mode::Scrolling, None);
     model.apply(Input::WindowOpened {
         id: w(4),
         info: WindowInfo {
@@ -246,7 +246,7 @@ fn another_window_s_dialog_is_shown_over_it() {
 /// coming back: fullscreen again, as it was left.
 #[test]
 fn workspaces_and_outputs_come_back_to_it_fullscreen() {
-    let mut model = setup(Mode::Tiling, None);
+    let mut model = setup(Mode::Scrolling, None);
     model.apply(Input::OutputAdded {
         id: OutputId(2),
         key: "DP-2".into(),
@@ -274,7 +274,7 @@ fn workspaces_and_outputs_come_back_to_it_fullscreen() {
 #[test]
 fn list_layouts_keep_the_fullscreen_window_in_its_tile() {
     for kind in [Kind::MasterStack, Kind::Monocle, Kind::Grid, Kind::Spiral] {
-        let mut model = setup(Mode::Tiling, Some(kind));
+        let mut model = setup(Mode::Scrolling, Some(kind));
         command(&mut model, Command::FocusWindow(w(3)));
         let targets = model.targets();
         seen(&model, &targets, 3);
@@ -289,7 +289,7 @@ fn list_layouts_keep_the_fullscreen_window_in_its_tile() {
 /// in: a window the user picks over it takes it out of fullscreen.
 #[test]
 fn a_free_fullscreen_window_leaves_fullscreen_for_a_window_picked_over_it() {
-    for (mode, floating) in [(Mode::Stacking, false), (Mode::Tiling, true)] {
+    for (mode, floating) in [(Mode::Stacking, false), (Mode::Scrolling, true)] {
         let mut model = setup(mode, None);
         if floating {
             command(&mut model, Command::ToggleFullscreen);
@@ -322,7 +322,7 @@ fn a_free_fullscreen_window_a_new_window_opens_over_is_shown_in_its_place() {
 /// covers the output when its workspace is shown and it gets focus.
 #[test]
 fn a_window_fullscreen_on_a_hidden_workspace_covers_once_focused() {
-    let mut model = setup(Mode::Tiling, None);
+    let mut model = setup(Mode::Scrolling, None);
     command(&mut model, Command::ToggleFullscreen);
     command(&mut model, Command::MoveWindowToWorkspace(Vertical::Down));
     command(&mut model, Command::SwitchWorkspace(Vertical::Up));
@@ -341,7 +341,7 @@ fn a_window_fullscreen_on_a_hidden_workspace_covers_once_focused() {
 /// focused or itself back in its column.
 #[test]
 fn closing_or_leaving_it_gives_the_strip_back() {
-    let mut model = setup(Mode::Tiling, None);
+    let mut model = setup(Mode::Scrolling, None);
     command(&mut model, Command::ToggleFullscreen);
     let targets = model.targets();
     assert!(targets.cover.is_empty());
@@ -358,7 +358,7 @@ fn closing_or_leaving_it_gives_the_strip_back() {
 /// workspace (shown there, still covering).
 #[test]
 fn moving_the_fullscreen_column_keeps_it_over_its_output() {
-    let mut model = setup(Mode::Tiling, None);
+    let mut model = setup(Mode::Scrolling, None);
     command(&mut model, Command::MoveColumn(Horizontal::Right));
     let targets = model.targets();
     assert_eq!(model.focus(), Some(w(2)));
@@ -380,8 +380,8 @@ fn moving_the_fullscreen_column_keeps_it_over_its_output() {
 #[test]
 fn a_new_window_over_a_free_fullscreen_window_is_stacked_above_it() {
     for (mode, floating, right) in [
-        (Mode::Tiling, true, false),
-        (Mode::Tiling, true, true),
+        (Mode::Scrolling, true, false),
+        (Mode::Scrolling, true, true),
         (Mode::Stacking, false, false),
         (Mode::Stacking, false, true),
     ] {

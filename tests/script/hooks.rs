@@ -221,6 +221,10 @@ metator.rule({ app_id = "gimp" }, { layout = "strip" })
 "#,
     )]);
     let mut m = model(&s);
+    // A tiling layout: shown in tiling mode.
+    m.apply(metator::model::Input::Command(metator::model::Command::SetMode(
+        metator::model::Mode::Tiling,
+    )));
     open(&mut m, 1, "gimp", "image");
     assert_eq!(m.outputs()[0].workspaces[0].layout().name(), "strip");
     let _ = Kind::from_name("strip").expect("registered");
@@ -456,7 +460,7 @@ end)
     )
     .unwrap();
     let st = store(&s, "read");
-    assert_eq!(st["mode"], "tiling");
+    assert_eq!(st["mode"], "scrolling");
     assert_eq!(st["focused"], "b");
     assert_eq!(st["count"], 2);
     assert_eq!(st["second"], "second");

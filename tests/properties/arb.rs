@@ -8,7 +8,7 @@
 use metator::geom::Size;
 use metator::layout::{Centre, Direction, Horizontal, Kind, LayoutParams, Message, Orientation, Presets};
 use metator::model::{
-    Activation, Command, FocusPolicy, NamedWorkspace, OutputId, OutputSide, PointerAction, Vertical, WindowId,
+    Activation, Command, FocusPolicy, Mode, NamedWorkspace, OutputId, OutputSide, PointerAction, Vertical, WindowId,
 };
 use metator::rules::{Pattern, Position, Rule};
 use metator::stack::interact::Edges;
@@ -355,8 +355,15 @@ pub fn vertical() -> impl Strategy<Value = Vertical> {
     prop_oneof![Just(Vertical::Up), Just(Vertical::Down)]
 }
 
+/// Any built-in layout: `set-layout` with a tiling one switches to tiling
+/// mode, with scrolling columns to scrolling mode.
 pub fn kind() -> impl Strategy<Value = Kind> {
     prop::sample::select(Kind::ALL.to_vec())
+}
+
+/// Any of the three modes.
+pub fn mode() -> impl Strategy<Value = Mode> {
+    prop::sample::select(Mode::ALL.to_vec())
 }
 
 pub fn zone() -> impl Strategy<Value = Zone> {
@@ -466,6 +473,7 @@ pub fn command() -> impl Strategy<Value = Command> {
         6 => direction().prop_map(Command::Focus),
         3 => horizontal().prop_map(Command::MoveColumn),
         3 => Just(Command::ToggleMode),
+        2 => mode().prop_map(Command::SetMode),
         3 => Just(Command::ToggleFloating),
         2 => vertical().prop_map(Command::SwitchWorkspace),
         2 => vertical().prop_map(Command::MoveWindowToWorkspace),
@@ -998,6 +1006,7 @@ pub fn fullscreen_step() -> impl Strategy<Value = Step> {
         2 => horizontal().prop_map(|h| Step::Command(Command::MoveColumn(h))),
         2 => Just(Step::Command(Command::ToggleFloating)),
         1 => Just(Step::Command(Command::ToggleMode)),
+        1 => mode().prop_map(|m| Step::Command(Command::SetMode(m))),
         1 => kind().prop_map(|k| Step::Command(Command::SetLayout(k))),
         3 => command().prop_map(Step::Command),
         2 => pointer().prop_map(Step::Pointer),
@@ -1090,6 +1099,7 @@ pub fn crowded(max: usize) -> impl Strategy<Value = Vec<Step>> {
         3 => (0..12usize, extreme_hints()).prop_map(|(i, (min, max))| Step::Info(i, InfoSpec::Hints(min, max))),
         3 => (0..12usize, commit_size()).prop_map(|(i, s)| Step::Commit(i, s)),
         2 => Just(Step::Command(Command::ToggleMode)),
+        1 => mode().prop_map(|m| Step::Command(Command::SetMode(m))),
         2 => Just(Step::Command(Command::ToggleFloating)),
         2 => drag().prop_map(Step::Drag),
         2 => message().prop_map(|m| Step::Command(Command::Layout(m))),

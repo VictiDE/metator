@@ -36,7 +36,7 @@ pub fn scripts(texts: &[(&str, &str)]) -> Scripts {
 
 /// A model with one 1920 × 1080 output and these scripts.
 pub fn model(scripts: &Scripts) -> Model {
-    let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+    let mut model = Model::new(Mode::Scrolling, LayoutParams::default());
     model.set_scripts(Some(scripts.clone()));
     model.apply(Input::OutputAdded {
         id: OutputId(1),

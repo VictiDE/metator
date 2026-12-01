@@ -250,14 +250,30 @@ fn membership(model: &Model, targets: &Targets, out: &mut Vec<String>) {
 }
 
 /// I-L1: a workspace's layout holds exactly its windows that are tiled
-/// (not floating, not minimized), once each.
+/// (not floating, not minimized), once each. I-L11: the layouts are the
+/// mode's: scrolling columns on every workspace in scrolling mode, a
+/// tiling layout (never columns) on every one in tiling mode; stacking
+/// keeps those of the mode it came from (`Model::arrangement`).
 fn layouts(model: &Model, out: &mut Vec<String>) {
     let lists = model
         .outputs()
         .iter()
         .flat_map(|o| o.workspaces.iter())
         .chain(model.homeless().iter());
+    let arrangement = model.arrangement();
+    if !arrangement.tiled() || (model.mode().tiled() && model.mode() != arrangement) {
+        out.push(format!("I-L11: mode {:?} over {arrangement:?}", model.mode()));
+    }
     for ws in lists {
+        let columns = ws.layout().name() == "columns";
+        if columns != (arrangement == Mode::Scrolling) {
+            out.push(format!(
+                "I-L11: {:?} has {} in {:?} over {arrangement:?}",
+                ws.id,
+                ws.layout().name(),
+                model.mode()
+            ));
+        }
         let in_layout = ws.layout().windows();
         let set: BTreeSet<WindowId> = in_layout.iter().copied().collect();
         if set.len() != in_layout.len() {
@@ -850,13 +866,8 @@ fn stacking(model: &Model, targets: &Targets, out: &mut Vec<String>) {
             if a.on_top && !b.on_top && pos[&a.id] < pos[&b.id] {
                 out.push(format!("I-S3: {:?} is kept on top but below {:?}", a.id, b.id));
             }
-            // I-S4: floating above tiled in tiling mode.
-            if model.mode() == Mode::Tiling
-                && a.on_top == b.on_top
-                && a.floating
-                && !b.floating
-                && pos[&a.id] < pos[&b.id]
-            {
+            // I-S4: floating above tiled in scrolling and tiling mode.
+            if model.mode().tiled() && a.on_top == b.on_top && a.floating && !b.floating && pos[&a.id] < pos[&b.id] {
                 out.push(format!("I-S4: floating {:?} is below tiled {:?}", a.id, b.id));
             }
         }
@@ -1004,7 +1015,7 @@ fn strips(model: &Model, targets: &Targets, out: &mut Vec<String>) {
     }
     // I-G10: centred always: a focused tiled window whose column fits is
     // in the middle of the usable area, at the strip's ends too.
-    if params.centre != metator::layout::Centre::Always || model.mode() != Mode::Tiling {
+    if params.centre != metator::layout::Centre::Always || model.mode() != Mode::Scrolling {
         return;
     }
     let Some(f) = model.focus() else { return };

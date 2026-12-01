@@ -6,7 +6,7 @@
 use serde_json::{Value, json};
 
 use crate::geom::IRect;
-use crate::model::{Mode, Model, WindowId, WindowInfo};
+use crate::model::{Model, WindowId, WindowInfo};
 
 fn rect(r: IRect) -> Value {
     json!({ "x": r.x, "y": r.y, "w": r.w, "h": r.h })
@@ -36,7 +36,7 @@ pub fn window(model: &Model, id: WindowId) -> Value {
     };
     let output = model.output_of(w.workspace);
     let index = output.and_then(|o| o.workspaces.iter().position(|ws| ws.id == w.workspace));
-    let free = model.mode() == Mode::Stacking || w.floating;
+    let free = !model.mode().tiled() || w.floating;
     let mut v = info(id, &w.info);
     let map = v.as_object_mut().expect("an object");
     let extra = json!({
@@ -105,7 +105,7 @@ pub fn of(model: &Model) -> Value {
         windows.extend(ws.windows.iter().map(|&id| window(model, id)));
     }
     json!({
-        "mode": match model.mode() { Mode::Tiling => "tiling", Mode::Stacking => "stacking" },
+        "mode": model.mode().name(),
         "focus": model.focus().map(|f| f.0),
         "outputs": outputs,
         "windows": windows,

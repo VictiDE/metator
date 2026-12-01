@@ -37,7 +37,10 @@ pub struct Tag {
 pub struct Saved {
     /// Its workspace was the one its output showed.
     pub active: bool,
-    /// Tiling or stacking (one value for the whole system; every tag has it).
+    /// Scrolling, tiling or stacking (one value for the whole system; every
+    /// tag has it). A metator from before scrolling was a mode of its own
+    /// wrote `tiling` for it, with `columns` as the layout:
+    /// [`Saved::mode_and_arrangement`] reads that as scrolling.
     pub mode: Mode,
     /// The layout of its workspace, by name, and the layout's own numbers
     /// (`Layout::shape`).
@@ -74,6 +77,22 @@ pub struct Saved {
     /// where it was, and the workspaces after it keep their numbers (found
     /// in a soak run), even when the state file is older than the tags.
     pub shown_empty: Option<usize>,
+}
+
+impl Saved {
+    /// The mode the tag says, and the arrangement the layouts follow
+    /// (scrolling or tiling; for stacking, which one the workspace's layout
+    /// is of). An older metator's `tiling` with scrolling columns is
+    /// scrolling.
+    pub fn mode_and_arrangement(&self) -> (Mode, Mode) {
+        let columns = self.layout.as_deref().is_none_or(|l| l == Kind::Columns.name());
+        let tiled = if columns { Mode::Scrolling } else { Mode::Tiling };
+        match self.mode {
+            Mode::Stacking => (Mode::Stacking, tiled),
+            Mode::Tiling if columns => (Mode::Scrolling, Mode::Scrolling),
+            mode => (mode, mode),
+        }
+    }
 }
 
 impl Model {
@@ -134,8 +153,11 @@ impl Model {
         };
         // The mode is the same in every tag: the first one sets it. Every
         // window's free geometry comes from its own tag, so nothing moves.
-        if self.mode != saved.mode && !self.restored_mode {
-            self.mode = saved.mode;
+        // (Each workspace's layout comes from its tags; the ones of the
+        // other arrangement are switched when the restore ends,
+        // `Model::conform_layouts`.)
+        if !self.restored_mode {
+            (self.mode, self.arrangement) = saved.mode_and_arrangement();
         }
         self.restored_mode = true;
         if let Some(kind) = saved.layout.as_deref().and_then(Kind::from_name)

@@ -267,7 +267,7 @@ fn closing_or_switching_mode_ends_a_grab() {
     let mut model = one_free_window();
     grab(&mut model, 600.0, 300.0, PointerAction::Move);
     model.take_effects();
-    command(&mut model, Command::ToggleMode);
+    super::toggle_stacking(&mut model);
     assert_eq!(
         model.take_effects(),
         [Effect::EndDirect(w(1), PointF::default()), Effect::EndPointerOp(SEAT)]
@@ -285,7 +285,7 @@ fn closing_or_switching_mode_ends_a_grab() {
 
 /// Two tiled windows: 8 and 964, 948 wide.
 fn two_tiled() -> Model {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     model.targets();

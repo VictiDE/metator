@@ -8,7 +8,7 @@ use super::{add, close, command, model, rect, w};
 
 #[test]
 fn focus_follows_the_newest_window() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     assert_eq!(model.focus(), Some(w(1)));
     add(&mut model, 2);
@@ -18,7 +18,7 @@ fn focus_follows_the_newest_window() {
 
 #[test]
 fn focus_moves_left_and_right_and_the_view_follows() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }
@@ -48,7 +48,7 @@ fn focus_moves_left_and_right_and_the_view_follows() {
 
 #[test]
 fn a_new_window_opens_right_of_the_focused_column() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }
@@ -64,7 +64,7 @@ fn a_new_window_opens_right_of_the_focused_column() {
 
 #[test]
 fn closing_the_focused_window_focuses_its_left_neighbour_and_relays_out() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }
@@ -87,7 +87,7 @@ fn closing_the_focused_window_focuses_its_left_neighbour_and_relays_out() {
 
 #[test]
 fn close_window_asks_the_focused_window_to_close() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     command(&mut model, Command::CloseWindow);
     assert!(model.take_effects().is_empty());
     add(&mut model, 1);
@@ -100,7 +100,7 @@ fn close_window_asks_the_focused_window_to_close() {
 
 #[test]
 fn close_window_id_asks_that_window_to_close() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     command(&mut model, Command::CloseWindowId(w(1)));
@@ -112,7 +112,7 @@ fn close_window_id_asks_that_window_to_close() {
 
 #[test]
 fn moving_a_column_moves_the_focused_window() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     command(&mut model, Command::MoveColumn(Horizontal::Left));
@@ -124,7 +124,7 @@ fn moving_a_column_moves_the_focused_window() {
 
 #[test]
 fn clicking_a_window_focuses_it() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     model.apply(Input::WindowClicked { id: w(1) });
@@ -160,7 +160,7 @@ fn free_windows_take_focus_by_direction() {
 /// windows' tags saying nothing had focus on an output that shows windows.
 #[test]
 fn lost_focus_is_found_and_given_back() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     command(&mut model, Command::Focus(Direction::Left));
@@ -184,7 +184,7 @@ fn lost_focus_is_found_and_given_back() {
 fn a_window_kept_from_focus_by_a_rule_has_not_lost_it() {
     use metator::model::WindowInfo;
     use metator::rules::{Pattern, Rule};
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     model.apply(Input::Rules(vec![Rule {
         app_id: Some(Pattern::parse("quiet").unwrap()),
         focus: Some(false),

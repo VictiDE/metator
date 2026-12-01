@@ -130,7 +130,7 @@ export type Output = {
 }
 
 export type State = {
-	mode: "tiling" | "stacking",
+	mode: "scrolling" | "tiling" | "stacking",
 	focus: number?,
 	outputs: { Output },
 	windows: { Window },

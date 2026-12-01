@@ -467,7 +467,7 @@ pub fn reach_every_window(world: &mut World) -> Result<(), String> {
         let o = world.model.outputs().iter().find(|o| o.id == f)?;
         let ws = o.active_workspace()?;
         let modal = ws.windows.iter().any(|w| world.model.modal_dialog(*w).is_some());
-        (world.model.mode() == Mode::Tiling && ws.layout().name() == "columns" && !modal && !world.config.quiet)
+        (world.model.mode() == Mode::Scrolling && ws.layout().name() == "columns" && !modal && !world.config.quiet)
             .then(|| (ws.id, ws.layout().windows()))
     });
     if let Some((ws, tiled)) = strip
@@ -542,7 +542,7 @@ proptest! {
     /// every window can be reached from where it ends (I-F7).
     #[test]
     fn every_invariant_holds_after_every_update(
-        mode in prop_oneof![Just(Mode::Tiling), Just(Mode::Stacking)],
+        mode in mode(),
         steps in arb::steps(60),
     ) {
         let mut world = run(mode, &steps).map_err(TestCaseError::fail)?;
@@ -555,7 +555,7 @@ proptest! {
     /// windows opening and closing, workspaces, outputs and restarts.
     #[test]
     fn fullscreen_never_hides_the_way_to_another_window(
-        mode in prop_oneof![3 => Just(Mode::Tiling), 1 => Just(Mode::Stacking)],
+        mode in prop_oneof![3 => Just(Mode::Scrolling), 1 => Just(Mode::Tiling), 1 => Just(Mode::Stacking)],
         steps in arb::fullscreen_steps(60),
     ) {
         let mut world = run(mode, &steps).map_err(TestCaseError::fail)?;
@@ -573,7 +573,7 @@ proptest! {
     /// every other invariant as anywhere.
     #[test]
     fn crowded_small_outputs_with_extreme_hints(
-        mode in prop_oneof![Just(Mode::Tiling), Just(Mode::Stacking)],
+        mode in mode(),
         steps in arb::crowded(30),
     ) {
         run(mode, &steps).map_err(TestCaseError::fail)?;
@@ -609,22 +609,102 @@ fn command(world: &mut World, command: Command) -> Result<Targets, TestCaseError
     Ok(world.targets())
 }
 
+/// The mode a sequence starts in: any of the three.
 fn mode() -> impl Strategy<Value = Mode> {
-    prop_oneof![Just(Mode::Tiling), Just(Mode::Stacking)]
+    arb::mode()
+}
+
+/// Each workspace's layout, by workspace.
+fn layouts(world: &World) -> BTreeMap<metator::model::WorkspaceId, &'static str> {
+    world
+        .model
+        .outputs()
+        .iter()
+        .flat_map(|o| o.workspaces.iter())
+        .chain(world.model.homeless())
+        .map(|w| (w.id, w.layout().name()))
+        .collect()
 }
 
 proptest! {
     #![proptest_config(config(1024))]
 
-    /// I-M1: tiling → stacking → tiling (and the other way) gives every
-    /// window back its place.
+    /// I-M1: a switch from any mode to another and back (scrolling →
+    /// stacking → scrolling, tiling → scrolling → tiling, ...) gives every
+    /// window back its place, and every workspace its layout: tiling →
+    /// scrolling → tiling finds each workspace's tiling layout again.
     #[test]
-    fn a_mode_switch_and_back_restores_the_arrangement(mode in mode(), steps in arb::steps(40)) {
+    fn a_mode_switch_and_back_restores_the_arrangement(
+        mode in mode(),
+        steps in arb::steps(40),
+        to in mode(),
+    ) {
         let Some(mut world) = settled(mode, &steps)? else { return Ok(()) };
+        let start = world.model.mode();
+        if start == to {
+            return Ok(());
+        }
         let before = arrangement(&world.targets());
+        let layouts_before = layouts(&world);
+        command(&mut world, Command::SetMode(to))?;
+        prop_assert_eq!(world.model.mode(), to);
+        let after = arrangement(&command(&mut world, Command::SetMode(start))?);
+        prop_assert_eq!(before, after, "{:?} → {:?} → {:?}", start, to, start);
+        // Stacking keeps the layouts of the mode it came from: the
+        // layouts are those of the start but when the switch went through
+        // the other tiled mode on its way back to stacking.
+        if start.tiled() || !to.tiled() {
+            prop_assert_eq!(layouts_before, layouts(&world));
+        }
+    }
+
+    /// The modes go round: scrolling, tiling, stacking, scrolling. Three
+    /// presses of toggle-mode are the arrangement of none.
+    #[test]
+    fn three_mode_toggles_come_back(mode in mode(), steps in arb::steps(30)) {
+        let Some(mut world) = settled(mode, &steps)? else { return Ok(()) };
+        let start = world.model.mode();
+        let before = arrangement(&world.targets());
+        let layouts_before = layouts(&world);
         command(&mut world, Command::ToggleMode)?;
+        prop_assert_eq!(world.model.mode(), start.next());
+        command(&mut world, Command::ToggleMode)?;
+        prop_assert_eq!(world.model.mode(), start.next().next());
         let after = arrangement(&command(&mut world, Command::ToggleMode)?);
+        prop_assert_eq!(world.model.mode(), start);
         prop_assert_eq!(before, after);
+        // Stacking keeps the layouts of the mode before it, which was
+        // tiling on the way round.
+        if start.tiled() {
+            prop_assert_eq!(layouts_before, layouts(&world));
+        }
+    }
+
+    /// The cycle keys never leave the mode they are pressed in: outside
+    /// tiling mode they change nothing; in tiling mode they change the
+    /// layout of the command workspace only, and never to scrolling
+    /// columns.
+    #[test]
+    fn the_layout_cycle_stays_in_its_mode(
+        mode in mode(),
+        steps in arb::steps(40),
+        forward in any::<bool>(),
+    ) {
+        let Some(mut world) = settled(mode, &steps)? else { return Ok(()) };
+        let start = world.model.mode();
+        let before = arrangement(&world.targets());
+        let layouts_before = layouts(&world);
+        let after = arrangement(&command(&mut world, Command::CycleLayout(forward))?);
+        prop_assert_eq!(world.model.mode(), start);
+        if start != Mode::Tiling {
+            prop_assert_eq!(before, after);
+            prop_assert_eq!(layouts_before, layouts(&world));
+        } else {
+            let now = layouts(&world);
+            prop_assert!(now.values().all(|l| *l != "columns"), "{:?}", now);
+            let changed = now.iter().filter(|(id, l)| layouts_before.get(id) != Some(l)).count();
+            prop_assert!(changed <= 1, "{:?} -> {:?}", layouts_before, now);
+        }
     }
 
     /// I-M2: maximize, fullscreen, keyboard snapping and minimizing are
@@ -887,6 +967,14 @@ proptest! {
         let focused = world.model.focused_output();
         let before = others(&mut world);
         for step in &local {
+            // A layout that switches the mode switches it for every
+            // output: only a tiling layout in tiling mode is the focused
+            // output's alone.
+            if let Step::Command(Command::SetLayout(kind)) = step
+                && (world.model.mode() != Mode::Tiling || !kind.is_tiling())
+            {
+                continue;
+            }
             // Closing only windows of the focused output.
             if let Step::Close(i) = step {
                 let Some(id) = world.window(*i) else { continue };
@@ -932,9 +1020,14 @@ fn layout_round_trip(mode: Mode, steps: &[Step], to: Kind, from: &[Kind]) -> Res
     if was == to {
         return Ok(());
     }
+    let start = world.model.mode();
     let before = arrangement(&world.targets());
     command(&mut world, Command::SetLayout(to))?;
-    let after = arrangement(&command(&mut world, Command::SetLayout(was))?);
+    let mut after = arrangement(&command(&mut world, Command::SetLayout(was))?);
+    if start == Mode::Stacking {
+        // set-layout switched to the mode of its layout: back to stacking.
+        after = arrangement(&command(&mut world, Command::SetMode(Mode::Stacking))?);
+    }
     prop_assert_eq!(before, after, "{:?} → {:?} → {:?}", was, to, was);
     Ok(())
 }
@@ -1005,10 +1098,11 @@ fn local_step() -> impl Strategy<Value = Step> {
 /// I-N2: no output, one output of nothing, 500 windows: nothing breaks.
 #[test]
 fn extremes_hold() {
-    // Every layout tiling, and stacking once (its windows are free).
+    // Every layout tiled (set-layout switches to its mode), and stacking
+    // once (its windows are free).
     let runs = Kind::ALL
         .iter()
-        .map(|&k| (Mode::Tiling, k))
+        .map(|&k| (Mode::Scrolling, k))
         .chain([(Mode::Stacking, Kind::Columns)]);
     for (mode, kind) in runs {
         let mut world = World::new(Config {

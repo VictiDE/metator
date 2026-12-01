@@ -11,7 +11,7 @@ use super::{add, command, rect};
 /// An output of 1536 × 864 logical at x 1920 (the right of a 1080p one),
 /// with a bar of 30 at the top (off every fractional grid), at `scale`.
 fn scaled(scale: u32) -> Model {
-    let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+    let mut model = Model::new(Mode::Scrolling, LayoutParams::default());
     let geometry = IRect::new(1920, 0, 1536, 864);
     model.apply(Input::OutputAdded {
         id: OutputId(1),

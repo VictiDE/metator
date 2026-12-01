@@ -24,11 +24,40 @@ use super::{Mode, Model, WindowId, WorkspaceId};
 /// Everything a restarted metator takes back from the state file.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 pub struct Resume {
+    /// The mode. The file says `tiling` for scrolling and tiling alike, as
+    /// metators before scrolling was a mode of its own wrote it (with
+    /// scrolling columns as the layouts), and `arrangement` which of the two
+    /// it is: so an older metator that reads it finds what it knows.
+    #[serde(with = "file_mode")]
     pub mode: Option<Mode>,
+    /// Scrolling or tiling: the arrangement the layouts follow (in
+    /// stacking mode, the one it came from). Without it (an older file),
+    /// scrolling if the focused workspace has scrolling columns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrangement: Option<Mode>,
     /// The focused output's key.
     pub focused_output: Option<String>,
     #[serde(default)]
     pub outputs: Vec<OutputResume>,
+}
+
+/// `Resume::mode` as the file has it: `tiling` for scrolling too.
+mod file_mode {
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use super::Mode;
+
+    pub fn serialize<S: Serializer>(mode: &Option<Mode>, s: S) -> Result<S::Ok, S::Error> {
+        match mode {
+            None => s.serialize_none(),
+            Some(Mode::Stacking) => s.serialize_some("stacking"),
+            Some(Mode::Scrolling | Mode::Tiling) => s.serialize_some("tiling"),
+        }
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Option<Mode>, D::Error> {
+        Option::<Mode>::deserialize(d)
+    }
 }
 
 /// One output's part, by its key.
@@ -228,6 +257,7 @@ impl Model {
         }
         Resume {
             mode: Some(self.mode),
+            arrangement: Some(self.arrangement),
             focused_output: self
                 .focused_output
                 .and_then(|o| self.outputs.iter().find(|x| x.id == o))
@@ -243,10 +273,20 @@ impl Model {
     /// layout and place, the workspace each output showed before.
     pub(super) fn resume(&mut self, state: &Resume) {
         self.restoring = false;
+        // The mode, unless a tag said it; an older file's `tiling` (or
+        // `stacking`) without its arrangement is decided by the layouts
+        // once they are back, below.
+        let mut infer = false;
         if let Some(mode) = state.mode
             && !self.restored_mode
         {
-            self.mode = mode;
+            match (mode, state.arrangement.filter(|a| a.tiled())) {
+                (Mode::Stacking, Some(a)) => (self.mode, self.arrangement) = (mode, a),
+                (Mode::Stacking, None) => (self.mode, infer) = (mode, true),
+                (Mode::Scrolling, _) => (self.mode, self.arrangement) = (mode, mode),
+                (Mode::Tiling, Some(a)) => (self.mode, self.arrangement) = (a, a),
+                (Mode::Tiling, None) => (self.mode, infer) = (mode, true),
+            }
         }
         if !self.focus_chosen
             && let Some(o) = state
@@ -425,6 +465,23 @@ impl Model {
                 }
             }
         }
+        if infer {
+            // A file of a metator from before scrolling was a mode: its
+            // tiling was scrolling where the focused workspace had
+            // scrolling columns.
+            let columns = self
+                .focused_output_index()
+                .and_then(|o| self.outputs[o].active_workspace())
+                .is_none_or(|w| w.layout.name() == Kind::Columns.name());
+            self.arrangement = if columns { Mode::Scrolling } else { Mode::Tiling };
+            if self.mode.tiled() {
+                self.mode = self.arrangement;
+            }
+        }
+        // Every workspace's layout is the arrangement's: an older metator
+        // let each workspace have any layout in tiling mode; the ones of
+        // the other arrangement are kept for coming back to it.
+        self.conform_layouts();
     }
 
     /// Named workspaces without windows go back where the previous metator

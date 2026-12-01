@@ -96,7 +96,7 @@ impl Model {
                     None => self.command_workspace(),
                 };
                 if let Some(ws) = ws {
-                    self.set_workspace_layout(ws, kind);
+                    self.set_layout_of(ws, kind);
                 }
             }
             ScriptCommand::Maximize { window, on } => {

@@ -83,7 +83,7 @@ use wayland_protocols::xdg::shell::client::xdg_wm_base::{self, XdgWmBase};
 
 use crate::conn::{Pending, Wm};
 use crate::geom::{IRect, Point, Size};
-use crate::model::{Command, Input, Mode, Request, SeatId, Targets, Vertical, WindowId};
+use crate::model::{Command, Input, Request, SeatId, Targets, Vertical, WindowId};
 use crate::motion;
 
 use geometry::{ButtonLayout, Clip, Insets, Look, LookState, Metrics};
@@ -2307,7 +2307,7 @@ impl Wm {
             menu::items(
                 window.maximized,
                 window.floating,
-                self.model.mode() == Mode::Tiling,
+                self.model.mode().tiled(),
                 above,
                 below,
             ),

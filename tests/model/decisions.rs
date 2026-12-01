@@ -65,7 +65,7 @@ fn shown(model: &Model, o: usize) -> usize {
 /// where it was before.
 #[test]
 fn a_minimized_tiled_window_comes_back_next_to_the_active_window() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }
@@ -160,7 +160,7 @@ fn a_cancelled_grab_leaves_a_maximized_or_snapped_window_so() {
 /// taken out of its state by a press or a plain click either.
 #[test]
 fn a_click_on_a_maximized_tiled_window_leaves_it_maximized() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     command(&mut model, Command::ToggleMaximize);
@@ -177,7 +177,7 @@ fn a_click_on_a_maximized_tiled_window_leaves_it_maximized() {
 
 #[test]
 fn a_dragged_window_goes_along_to_the_workspace_switched_to() {
-    for mode in [Mode::Stacking, Mode::Tiling] {
+    for mode in [Mode::Stacking, Mode::Scrolling] {
         let mut model = model(mode);
         add(&mut model, 1);
         resized(&mut model, 1, 800, 600);
@@ -243,7 +243,7 @@ fn opened(model: &mut Model, n: u64, app: &str) {
 pub(crate) fn restarted(old: &mut Model, rules: Vec<Rule>) -> Model {
     use metator::wire::{read_tag, write_tag};
     let targets = old.targets();
-    let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+    let mut model = Model::new(Mode::Scrolling, LayoutParams::default());
     model.apply(Input::Rules(rules));
     for o in old.outputs() {
         model.apply(Input::OutputAdded {
@@ -288,7 +288,7 @@ fn a_restart_applies_no_rules_to_the_windows_it_takes_over() {
             ..rule("pin")
         }]
     };
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     model.apply(Input::Rules(pin(0.5)));
     add(&mut model, 3);
     // Opened under the rule: on every workspace, half transparent; then
@@ -377,7 +377,7 @@ fn windows_on_all_workspaces_go_back_to_their_output_when_it_comes_back() {
 
 #[test]
 fn focus_workspace_twice_lands_where_it_landed_once() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     // 1: window 1; 2: window 2; 3: window 3; 4: empty.
     add(&mut model, 1);
     for n in 2..=3 {
@@ -422,7 +422,7 @@ fn focus_workspace_twice_lands_where_it_landed_once() {
 #[test]
 fn a_column_narrower_than_the_gap_keeps_the_minimum_width_and_scrolls() {
     let mut model = Model::new(
-        Mode::Tiling,
+        Mode::Scrolling,
         LayoutParams {
             gap: 24.0,
             outer_gap: 24.0,
@@ -454,7 +454,7 @@ fn a_column_narrower_than_the_gap_keeps_the_minimum_width_and_scrolls() {
 /// smaller, inside the usable area (over its neighbours if need be).
 #[test]
 fn a_list_layout_holds_its_tiles_at_the_minimum() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     command(&mut model, Command::SetLayout(Kind::Spiral));
     for n in 1..=14 {
         add(&mut model, n);
@@ -482,7 +482,7 @@ fn named(name: &str, output: Option<&str>) -> NamedWorkspace {
 fn a_named_workspace_without_an_output_goes_to_the_first_output_without_one() {
     // As metator starts: the settings first, then the outputs in one
     // update.
-    let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+    let mut model = Model::new(Mode::Scrolling, LayoutParams::default());
     model.set_named_workspaces(vec![
         named("web", None),
         named("mail", None),
@@ -513,7 +513,7 @@ fn a_named_workspace_without_an_output_goes_to_the_first_output_without_one() {
 }
 
 fn model_with_two() -> Model {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     model.apply(Input::OutputAdded {
         id: OutputId(2),
         key: "HDMI-A-1".into(),
@@ -534,7 +534,7 @@ fn dwindle_and_spiral_make_no_tile_below_the_minimum() {
     for (width, height, scale) in [(1536, 864, 150), (819, 614, 150), (931, 698, 132)] {
         for kind in [Kind::Dwindle, Kind::Spiral] {
             for windows in [6, 9, 14] {
-                let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+                let mut model = Model::new(Mode::Scrolling, LayoutParams::default());
                 model.apply(Input::OutputAdded {
                     id: OutputId(1),
                     key: "HEADLESS-1".into(),

@@ -136,7 +136,8 @@ pub fn state_file(stacking: &StackingConfig) -> Option<PathBuf> {
     })
 }
 
-/// The mode to start in.
+/// The mode to start in (an older file's `tiling` with scrolling columns is
+/// scrolling: victi-config's `MetatorConfig::resolve`).
 pub fn start_mode(config: &MetatorConfig) -> Mode {
     config.mode.into()
 }
@@ -159,7 +160,8 @@ mod tests {
     fn the_default_configuration_is_what_the_layouts_default_to() {
         let c = MetatorConfig::default();
         assert_eq!(layout_params(&c), LayoutParams::default());
-        assert_eq!(layouts(&c), (Kind::Columns, Kind::ALL.to_vec()));
+        assert_eq!(layouts(&c), (Kind::MasterStack, Kind::TILING.to_vec()));
+        assert_eq!(start_mode(&c), Mode::Scrolling);
         assert_eq!(snap_settings(&c.stacking), SnapSettings::default());
         assert!(named_workspaces(&c.workspaces).is_empty());
     }
@@ -185,10 +187,10 @@ mod tests {
     #[test]
     fn the_cycle_and_the_default_layout_keep_their_order() {
         let c = config("[layout]\ndefault = \"dwindle\"\ncycle = [\"grid\", \"dwindle\", \"columns\"]\n");
-        assert_eq!(
-            layouts(&c),
-            (Kind::Dwindle, vec![Kind::Grid, Kind::Dwindle, Kind::Columns])
-        );
+        // Scrolling columns are a mode, not a layout of the cycle.
+        assert_eq!(layouts(&c), (Kind::Dwindle, vec![Kind::Grid, Kind::Dwindle]));
+        // Tiling was the mode then, and the file chose dwindle for it.
+        assert_eq!(start_mode(&c), Mode::Tiling);
     }
 
     #[test]

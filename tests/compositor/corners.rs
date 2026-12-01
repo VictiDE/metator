@@ -147,7 +147,8 @@ fn the_socket_lists_and_triggers_corners() {
     wait_dirty(&mut h, from, "the trigger's update");
     h.update();
     let state = ipc.request("state");
-    assert_eq!(state["state"]["mode"], "stacking", "{state}");
+    // toggle-mode: from scrolling to tiling.
+    assert_eq!(state["state"]["mode"], "tiling", "{state}");
     assert_eq!(state["state"]["corners"]["fired"], 1);
     let bad = ipc.request("corner trigger nowhere top-left");
     assert_eq!(bad["ok"], false);

@@ -13,7 +13,7 @@ const OFF_RIGHT: IRect = IRect::new(1920, 8, 948, 1064);
 
 #[test]
 fn to_stacking_keeps_visible_windows_and_gathers_the_others() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }
@@ -22,7 +22,7 @@ fn to_stacking_keeps_visible_windows_and_gathers_the_others() {
     assert_eq!(rect(&tiled, 2), LEFT);
     assert_eq!(rect(&tiled, 3), RIGHT);
 
-    command(&mut model, Command::ToggleMode);
+    super::toggle_stacking(&mut model);
     assert_eq!(model.mode(), Mode::Stacking);
     let free = model.targets();
     // On screen: same place, same size.
@@ -37,16 +37,16 @@ fn to_stacking_keeps_visible_windows_and_gathers_the_others() {
 
 #[test]
 fn to_tiling_returns_to_the_slots_and_free_geometry_is_remembered() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }
     model.targets();
-    command(&mut model, Command::ToggleMode);
+    super::toggle_stacking(&mut model);
     model.targets();
 
-    command(&mut model, Command::ToggleMode);
-    assert_eq!(model.mode(), Mode::Tiling);
+    super::toggle_stacking(&mut model);
+    assert_eq!(model.mode(), Mode::Scrolling);
     let tiled = model.targets();
     assert_eq!(rect(&tiled, 1), W1_SLOT_OFF);
     assert_eq!(rect(&tiled, 2), LEFT);
@@ -62,7 +62,7 @@ fn to_tiling_returns_to_the_slots_and_free_geometry_is_remembered() {
     assert_eq!(rect(&tiled, 3), OFF_RIGHT);
 
     // Stacking again: everything goes back where it was the first time.
-    command(&mut model, Command::ToggleMode);
+    super::toggle_stacking(&mut model);
     let free = model.targets();
     assert_eq!(rect(&free, 1), IRect::new(486, 8, 948, 1064));
     assert_eq!(rect(&free, 2), LEFT);
@@ -74,18 +74,18 @@ fn to_tiling_returns_to_the_slots_and_free_geometry_is_remembered() {
 
 #[test]
 fn a_free_window_keeps_the_size_it_chose() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     model.targets();
-    command(&mut model, Command::ToggleMode);
+    super::toggle_stacking(&mut model);
     model.apply(Input::WindowResized {
         id: w(2),
         size: Size::new(940, 1060),
     });
     assert_eq!(rect(&model.targets(), 2), IRect::new(964, 8, 940, 1060));
 
-    command(&mut model, Command::ToggleMode);
+    super::toggle_stacking(&mut model);
     // Tiled: proposed the slot again, and centred in it until it takes it.
     let back = rect(&model.targets(), 2);
     assert_eq!(back.size(), RIGHT.size(), "tiled: the slot again");
@@ -96,7 +96,7 @@ fn a_free_window_keeps_the_size_it_chose() {
         id: w(2),
         size: Size::new(944, 1064),
     });
-    command(&mut model, Command::ToggleMode);
+    super::toggle_stacking(&mut model);
     assert_eq!(rect(&model.targets(), 2), IRect::new(964, 8, 940, 1060));
 }
 
@@ -109,7 +109,7 @@ fn new_windows_in_stacking_mode_get_a_slot_for_later() {
     assert_eq!(rect(&free, 1), IRect::new(480, 135, 960, 810));
     assert_eq!(rect(&free, 2), IRect::new(512, 167, 960, 810));
 
-    command(&mut model, Command::ToggleMode);
+    super::toggle_stacking(&mut model);
     let tiled = model.targets();
     assert_eq!(rect(&tiled, 1), LEFT);
     assert_eq!(rect(&tiled, 2), RIGHT);
@@ -117,7 +117,7 @@ fn new_windows_in_stacking_mode_get_a_slot_for_later() {
 
 #[test]
 fn a_floating_window_leaves_the_layout_and_stays_above_it() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     model.targets();

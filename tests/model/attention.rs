@@ -22,7 +22,7 @@ fn pointer(model: &mut Model, x: f64, y: f64) {
 
 #[test]
 fn the_window_focused_before_takes_focus_back() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }
@@ -37,7 +37,7 @@ fn the_window_focused_before_takes_focus_back() {
 
 #[test]
 fn each_workspace_remembers_its_history() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     model.apply(Input::WindowClicked { id: w(1) });
@@ -74,7 +74,7 @@ fn focus_follows_the_mouse_without_raising_or_scrolling() {
 
 #[test]
 fn focus_follows_the_mouse_only_to_windows_wholly_on_screen() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     for n in 1..=3 {
         add(&mut model, n);
     }
@@ -92,7 +92,7 @@ fn focus_follows_the_mouse_only_to_windows_wholly_on_screen() {
 
 #[test]
 fn activation_follows_the_policy() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     command(&mut model, Command::SwitchWorkspace(Vertical::Down));
@@ -121,7 +121,7 @@ fn activation_follows_the_policy() {
 
 #[test]
 fn urgency_is_cleared_by_focus() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     policy(&mut model, false, Activation::Urgent);

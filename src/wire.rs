@@ -244,7 +244,7 @@ pub const TAG_MAX: usize = 1024;
 /// The whole tag of a window: [`make_named_tag`]'s words, then (version 2)
 /// the rest of its state, before the name, which stays last:
 ///
-/// `metator ws=DP-1:2 v=2 on mode=tiling lay=columns col=0,1 w=0.5 h=1 tab cact act sc=-12.5
+/// `metator ws=DP-1:2 v=2 on mode=scrolling lay=columns col=0,1 w=0.5 h=1 tab cact act sc=-12.5
 /// float free=10,20,800,600 snap=left:0,0,640,480 max full top all scratch op=0.9 seen=3 name=web`
 ///
 /// An older metator reads the workspace and `min` of it and passes over
@@ -262,11 +262,9 @@ pub fn write_tag(tag: &crate::model::Tag) -> String {
             }
         };
         flag(s.active, "on");
-        let mode = match s.mode {
-            crate::model::Mode::Tiling => "tiling",
-            crate::model::Mode::Stacking => "stacking",
-        };
-        let _ = write!(out, " mode={mode}");
+        // An older metator reads any mode but stacking as its tiling, which
+        // with `lay=columns` is what scrolling was.
+        let _ = write!(out, " mode={}", s.mode.name());
         if let Some(layout) = s.layout.as_deref().filter(|l| word_safe(l)) {
             let _ = write!(out, " lay={layout}");
         }
@@ -382,10 +380,9 @@ pub fn read_tag(tag: &str) -> Option<crate::model::Tag> {
             "v" => version = value.parse().unwrap_or(1),
             "on" => saved.active = true,
             "mode" => {
-                saved.mode = match value {
-                    "stacking" => crate::model::Mode::Stacking,
-                    _ => crate::model::Mode::Tiling,
-                }
+                // `tiling` with `lay=columns` from an older metator is
+                // scrolling: `Saved::mode_and_arrangement`.
+                saved.mode = crate::model::Mode::from_name(value).unwrap_or(crate::model::Mode::Tiling)
             }
             "lay" => saved.layout = Some(value.to_owned()),
             "shape" => saved.shape = Some(value.to_owned()),

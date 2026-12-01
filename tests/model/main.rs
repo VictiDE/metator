@@ -13,6 +13,7 @@ mod fullscreen;
 mod grab;
 mod hints;
 mod layouts;
+mod modes;
 mod named;
 mod opening;
 mod outputs;
@@ -57,6 +58,18 @@ pub fn close(model: &mut Model, n: u64) {
 
 pub fn command(model: &mut Model, command: Command) {
     model.apply(Input::Command(command));
+}
+
+/// Between the mode a test is in and stacking, either way: what
+/// `toggle-mode` did when there were two modes (scrolling or tiling, and
+/// stacking).
+pub fn toggle_stacking(model: &mut Model) {
+    let to = if model.mode() == Mode::Stacking {
+        model.arrangement()
+    } else {
+        Mode::Stacking
+    };
+    model.apply(Input::Command(Command::SetMode(to)));
 }
 
 /// The target rectangle of a window.

@@ -26,7 +26,7 @@ fn rule(app_id: &str) -> Rule {
 
 #[test]
 fn a_dialog_floats_centred_over_its_parent_once_its_size_is_known() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     open(
@@ -71,7 +71,7 @@ fn a_dialog_floats_centred_over_its_parent_once_its_size_is_known() {
 
 #[test]
 fn a_dialog_opens_on_its_parent_s_workspace() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     command(&mut model, Command::SwitchWorkspace(Vertical::Down));
     open(
@@ -94,7 +94,7 @@ fn a_dialog_opens_on_its_parent_s_workspace() {
 
 #[test]
 fn a_window_that_cannot_be_resized_floats_centred() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(
         &mut model,
         1,
@@ -110,7 +110,7 @@ fn a_window_that_cannot_be_resized_floats_centred() {
 
 #[test]
 fn rules_float_size_and_place_a_window() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     model.apply(Input::Rules(vec![
         Rule {
             floating: Some(true),
@@ -146,13 +146,13 @@ fn rules_float_size_and_place_a_window() {
         ..rule("foot")
     }]));
     open(&mut model, 3, app("foot"));
-    command(&mut model, Command::ToggleMode);
+    super::toggle_stacking(&mut model);
     assert_eq!(rect(&model.targets(), 3), IRect::new(640, 300, 640, 480));
 }
 
 #[test]
 fn rules_choose_the_workspace_output_and_column_width() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     model.apply(Input::OutputAdded {
         id: OutputId(2),
         key: "HDMI-A-1".into(),
@@ -221,6 +221,8 @@ fn rules_open_windows_maximized_or_fullscreen_and_without_focus() {
 fn rules_choose_a_layout_on_top_all_workspaces_and_a_snap_zone() {
     use metator::layout::Kind;
     use metator::stack::snap::Zone;
+    // Tiling mode, where a rule's layout is shown at once (modes.rs: in
+    // scrolling mode it waits for tiling mode).
     let mut model = model(Mode::Tiling);
     model.apply(Input::Rules(vec![
         Rule {

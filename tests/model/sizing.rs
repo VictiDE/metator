@@ -41,7 +41,7 @@ fn consume_left(model: &mut Model) {
 
 #[test]
 fn windows_without_hints_look_as_before() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     consume_left(&mut model);
@@ -55,7 +55,7 @@ fn windows_without_hints_look_as_before() {
 /// column's is no longer cut: its column is as wide as it needs.
 #[test]
 fn a_wide_window_in_a_narrow_column_is_not_cut() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     open(&mut model, 2, (1200, 0), (0, 0));
     let targets = model.targets();
@@ -81,7 +81,7 @@ fn a_wide_window_in_a_narrow_column_is_not_cut() {
 
 #[test]
 fn a_window_with_a_maximum_width_narrows_its_column() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1, (0, 0), (600, 0));
     add(&mut model, 2);
     let targets = model.targets();
@@ -92,7 +92,7 @@ fn a_window_with_a_maximum_width_narrows_its_column() {
 
 #[test]
 fn a_window_with_a_maximum_height_alone_is_at_the_top_of_its_column() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1, (0, 0), (0, 500));
     let r = rect(&model.targets(), 1);
     // Proposed its maximum, not a column's height it cannot fill.
@@ -101,7 +101,7 @@ fn a_window_with_a_maximum_height_alone_is_at_the_top_of_its_column() {
 
 #[test]
 fn the_minimum_wins_over_another_windows_maximum() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1, (1000, 0), (0, 0));
     open(&mut model, 2, (0, 0), (600, 0));
     consume_left(&mut model);
@@ -116,7 +116,7 @@ fn the_minimum_wins_over_another_windows_maximum() {
 
 #[test]
 fn a_window_of_fixed_size_takes_its_column_to_its_width() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     // A window that cannot be resized floats; tiled by hand, its column is
     // exactly its width and the window as tall as it is, at the top.
     open(&mut model, 1, (700, 400), (700, 400));
@@ -129,7 +129,7 @@ fn a_window_of_fixed_size_takes_its_column_to_its_width() {
 
 #[test]
 fn preset_widths_are_kept_within_the_hints_and_come_back() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1, (800, 0), (0, 0));
     // A third of 1912 is narrower than the window can be.
     command(&mut model, Command::Layout(Message::SetColumnWidth(1.0 / 3.0)));
@@ -145,7 +145,7 @@ fn preset_widths_are_kept_within_the_hints_and_come_back() {
 
 #[test]
 fn a_minimum_height_in_a_shared_column_takes_from_the_others() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     open(&mut model, 2, (0, 800), (0, 0));
     consume_left(&mut model);
@@ -157,7 +157,7 @@ fn a_minimum_height_in_a_shared_column_takes_from_the_others() {
 
 #[test]
 fn the_users_height_shares_are_kept_among_the_others() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     consume_left(&mut model);
@@ -188,7 +188,7 @@ fn the_users_height_shares_are_kept_among_the_others() {
 
 #[test]
 fn maximum_heights_leave_the_rest_to_the_others_and_the_space_below_when_all_are_held() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1, (0, 0), (0, 200));
     add(&mut model, 2);
     consume_left(&mut model);
@@ -206,7 +206,7 @@ fn maximum_heights_leave_the_rest_to_the_others_and_the_space_below_when_all_are
 
 #[test]
 fn minimums_that_cannot_all_fit_share_the_column_and_are_clipped() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1, (0, 700), (0, 0));
     open(&mut model, 2, (0, 900), (0, 0));
     consume_left(&mut model);
@@ -227,7 +227,7 @@ fn minimums_that_cannot_all_fit_share_the_column_and_are_clipped() {
 
 #[test]
 fn tabs_take_every_tabs_minimum_width_and_their_own_maximum_height() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1, (1100, 0), (0, 0));
     open(&mut model, 2, (0, 0), (0, 400));
     consume_left(&mut model);
@@ -242,7 +242,7 @@ fn tabs_take_every_tabs_minimum_width_and_their_own_maximum_height() {
 
 #[test]
 fn a_minimum_that_grows_after_opening_widens_the_column_at_once_and_settles() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     add(&mut model, 2);
     let r = rect(&model.targets(), 2);
@@ -279,7 +279,7 @@ fn a_minimum_that_grows_after_opening_widens_the_column_at_once_and_settles() {
 
 #[test]
 fn hints_beyond_the_output_hold_the_column_at_the_full_width() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     open(&mut model, 1, (5000, 3000), (0, 0));
     let r = rect(&model.targets(), 1);
     // Taken at the output's usable area (I-G9); the outer gaps stay.
@@ -294,7 +294,7 @@ fn odd_areas_and_gaps_keep_a_minimum_exact() {
         outer_gap: 5.0,
         ..metator::layout::LayoutParams::default()
     };
-    let mut model = Model::new(Mode::Tiling, params);
+    let mut model = Model::new(Mode::Scrolling, params);
     model.apply(Input::OutputAdded {
         id: metator::model::OutputId(1),
         key: "DP-1".into(),
@@ -311,7 +311,7 @@ fn odd_areas_and_gaps_keep_a_minimum_exact() {
 
 #[test]
 fn other_layouts_propose_at_most_the_maximum_and_keep_their_cells() {
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     command(&mut model, Command::SetLayout(Kind::MasterStack));
     open(&mut model, 1, (0, 0), (500, 400));
     add(&mut model, 2);
@@ -341,7 +341,7 @@ fn other_layouts_propose_at_most_the_maximum_and_keep_their_cells() {
 #[test]
 fn a_window_the_dock_brings_back_gets_a_column_its_hints_allow() {
     use metator::model::Request;
-    let mut model = model(Mode::Tiling);
+    let mut model = model(Mode::Scrolling);
     add(&mut model, 1);
     open(&mut model, 2, (1200, 0), (0, 0));
     add(&mut model, 3);

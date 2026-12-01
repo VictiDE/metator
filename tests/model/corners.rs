@@ -324,7 +324,7 @@ fn the_lock_a_grab_and_metators_overlays_keep_it() {
 /// does not. Checked against the model: what `Blocks::of` reads.
 #[test]
 fn a_fullscreen_window_keeps_the_corners_of_its_output() {
-    let mut m = model(Mode::Tiling);
+    let mut m = model(Mode::Scrolling);
     m.apply(Input::OutputAdded {
         id: OutputId(2),
         key: "HDMI-A-1".into(),
