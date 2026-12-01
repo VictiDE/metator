@@ -588,6 +588,9 @@ impl Model {
         let to = output.workspaces[output.active].id;
         self.move_window(id, to, None, false);
         match self.focus.filter(|&f| self.is_visible(f)) {
+            // A modal dialog that came along takes the focus from its
+            // parent (I-F4).
+            Some(f) if self.modal_dialog(f).is_some() => self.set_focus(f),
             // It joined the layout as its active window: the focused one
             // stays that (the view follows it).
             Some(f) => {

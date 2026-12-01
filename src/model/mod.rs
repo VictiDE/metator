@@ -1433,6 +1433,7 @@ impl Model {
         self.place_fresh_named();
         self.ensure_named();
         self.normalize_all();
+        self.bring_sticky_home(index);
         if self.focused_output.is_none() || (self.primary == Some(id) && self.windows.is_empty()) {
             self.focused_output = Some(id);
         }
@@ -1479,7 +1480,6 @@ impl Model {
             (w, from)
         }));
         if restored.is_empty() {
-            self.bring_sticky_home(index);
             return;
         }
         let mut list = Vec::new();
@@ -1523,14 +1523,14 @@ impl Model {
         output.active = active
             .and_then(|id| output.workspaces.iter().position(|w| w.id == id))
             .unwrap_or(0);
-        self.bring_sticky_home(index);
     }
 
     /// The windows on all workspaces that were on the output at `index`
     /// when it went (by its identity, else its key, as [`Model::comes_back`])
     /// go back to its shown workspace, with the free geometry they had
     /// there. One that had focus gives it up: focus stays on the output
-    /// the person is on.
+    /// the person is on. After the output's workspaces are in order
+    /// (`normalize_all`), so it shows one.
     fn bring_sticky_home(&mut self, index: usize) {
         let output = &self.outputs[index];
         let is = self.identities.get(&output.id);
@@ -1547,6 +1547,7 @@ impl Model {
             return;
         };
         let area = output.area;
+        let mut moved = false;
         for id in home {
             let Some(h) = self.sticky_home.remove(&id) else {
                 continue;
@@ -1580,6 +1581,10 @@ impl Model {
             if self.focus == Some(id) {
                 self.focus = None;
             }
+            moved = true;
+        }
+        if moved {
+            self.normalize_all();
         }
     }
 
@@ -1596,6 +1601,7 @@ impl Model {
         };
         self.reclaim(index);
         self.normalize_all();
+        self.bring_sticky_home(index);
         if self.focus.is_none_or(|f| !self.is_visible(f)) {
             self.focus_workspace_of_output(self.focused_output);
         }
@@ -1627,6 +1633,7 @@ impl Model {
         self.place_fresh_named();
         self.ensure_named();
         self.normalize_all();
+        self.bring_sticky_home(index);
         if self.focus.is_none_or(|f| !self.is_visible(f)) {
             self.focus_workspace_of_output(self.focused_output);
         }
@@ -1735,6 +1742,9 @@ impl Model {
             self.focused_output = replugged.or(target).map(|t| self.outputs[t].id);
         }
         self.normalize_all();
+        if let Some(r) = replugged {
+            self.bring_sticky_home(r);
+        }
         if self.focus.is_none_or(|f| !self.is_visible(f)) {
             self.focus = None;
             self.focus_workspace_of_output(self.focused_output);
