@@ -2101,10 +2101,10 @@ impl Model {
             Command::MoveWindowToWorkspace(direction) => self.move_window_to_workspace(direction),
             Command::FocusOutput(side) => self.focus_output(side),
             Command::MoveWindowToOutput(side) => self.move_window_to_output(side),
-            Command::FocusWorkspace(n) => self.focus_workspace(n),
+            Command::FocusWorkspace(n) => self.focus_workspace_numbered(n),
             Command::FocusWorkspaceOn { output, workspace } => {
                 if self.focus_output_id(output) {
-                    self.focus_workspace(workspace);
+                    self.focus_workspace_numbered(workspace);
                 }
             }
             Command::FocusOutputId(output) => {
@@ -2557,6 +2557,11 @@ impl Model {
     fn note_shown(&mut self) {
         for output in &mut self.outputs {
             let now = output.workspaces.get(output.active).map(|w| w.id);
+            // `focus-workspace N` counts as it does now once another
+            // workspace was shown.
+            if output.numbered.is_some_and(|(_, ws)| Some(ws) != now) {
+                output.numbered = None;
+            }
             if now != output.last_shown {
                 if output.last_shown.is_some() {
                     output.previous = output.last_shown;
@@ -2901,6 +2906,25 @@ impl Model {
         self.normalize_all();
         self.focus = None;
         self.focus_workspace_of_output(self.focused_output);
+    }
+
+    /// `focus-workspace N`: workspace N of the focused output, numbered as
+    /// the workspaces are now; but N again while the workspace it showed is
+    /// still shown changes nothing, also when an empty workspace before it
+    /// went meanwhile (the one shown before, left empty) and N now names
+    /// the next one: the same binding twice lands where it landed once.
+    fn focus_workspace_numbered(&mut self, n: usize) {
+        let Some(o) = self.focused_output_index() else {
+            return;
+        };
+        let output = &self.outputs[o];
+        let shown = output.active_workspace().map(|w| w.id);
+        if output.numbered.is_some_and(|(m, ws)| m == n && Some(ws) == shown) {
+            return;
+        }
+        self.focus_workspace(n);
+        let output = &mut self.outputs[o];
+        output.numbered = output.active_workspace().map(|w| (n, w.id));
     }
 
     fn focus_workspace(&mut self, n: usize) {

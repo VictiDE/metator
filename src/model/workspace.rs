@@ -142,6 +142,9 @@ pub struct Output {
     /// (`focus-workspace-previous`), and the one shown at the last update.
     pub previous: Option<WorkspaceId>,
     pub(crate) last_shown: Option<WorkspaceId>,
+    /// The last `focus-workspace N` and the workspace it showed, while that
+    /// one is shown (`Model::focus_workspace_numbered`).
+    pub(crate) numbered: Option<(usize, WorkspaceId)>,
 }
 
 impl Output {
@@ -156,6 +159,7 @@ impl Output {
             active: 0,
             previous: None,
             last_shown: None,
+            numbered: None,
         }
     }
 
