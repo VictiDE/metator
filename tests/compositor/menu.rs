@@ -203,6 +203,37 @@ fn a_second_right_click_on_the_title_bar_opens_the_menu_again() {
     assert_eq!(open_menus(&h.fake).len(), 1, "{:?}", open_menus(&h.fake));
 }
 
+/// The frame's scene asks for the menu on its own time: by then the pointer
+/// may have left the frame (for another window's frame, or the menu an
+/// earlier press opened). The menu still opens on the frame that was
+/// pressed, at the press, its grab with the press's serial. Before, it was
+/// not opened ("the pointer is not on its frame"): three quick right clicks
+/// under load left no menu (the e2e window menu test, 2026-12-01).
+#[test]
+fn the_menu_opens_at_the_press_that_asked_for_it_wherever_the_pointer_went() {
+    let (mut h, stage) = Harness::with_menu(1);
+    h.framed_window("w1");
+    h.framed_window("w2");
+    let pressed_frame = frame_surface(&h.fake.log, "w1").unwrap();
+    let other_frame = frame_surface(&h.fake.log, "w2").unwrap();
+    let scene = stage.last_scene_on(pressed_frame).unwrap();
+    let seen = stage.log.lock().unwrap().buttons.len();
+    h.fake.pointer_enter(pressed_frame, 40.0, 6.0);
+    h.fake.pointer_button(BTN_RIGHT, true);
+    h.fake.pointer_button(BTN_RIGHT, false);
+    let heard = |stage: &Shared| stage.log.lock().unwrap().buttons[seen..].contains(&(scene, BTN_RIGHT, false));
+    h.pump_until("the frame's scene to hear the right click", |_| heard(&stage));
+    // The pointer goes on before the scene asks.
+    h.fake.pointer_enter(other_frame, 100.0, 6.0);
+    h.quiet();
+    stage.send(scene, StageEvent::Menu);
+    h.quiet();
+    h.update();
+    h.menu_checks("a menu asked for once the pointer had left the frame");
+    assert_eq!(open_menus(&h.fake), [(0, Some("w1".into()))]);
+    assert_eq!(h.fake.popup_log.grabs, [0], "the menu holds the grab");
+}
+
 #[test]
 fn a_right_click_on_another_window_moves_the_menu_there() {
     let (mut h, stage) = Harness::with_menu(2);

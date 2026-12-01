@@ -2409,14 +2409,19 @@ impl Wm {
             window.on_top,
             window.sticky,
         );
-        let anchor = self
-            .chrome
-            .input
-            .pointer_on_frame(id)
-            .map(|(x, y)| (x.round() as i32, y.round() as i32));
-        let serial = self.chrome.input.press_serial();
-        // Where the pointer is on the frame, in global coordinates.
-        let at = self.chrome.input.pointer_on_frame(id).and_then(|(x, y)| {
+        // The press that asked for it: where it was on the frame and its
+        // serial (the popup's grab names it). The scene asks on its own time,
+        // and the pointer may have gone on meanwhile, to the menu an earlier
+        // press opened or off the frame: before, such a menu was not opened
+        // ("the pointer is not on its frame"), and three quick right clicks
+        // could leave none (the e2e window menu test, once under load).
+        let (on_frame, serial) = match self.chrome.input.frame_press(id) {
+            Some((at, serial)) => (Some(at), serial),
+            None => (self.chrome.input.pointer_on_frame(id), self.chrome.input.press_serial()),
+        };
+        let anchor = on_frame.map(|(x, y)| (x.round() as i32, y.round() as i32));
+        // Where it was, in global coordinates.
+        let at = on_frame.and_then(|(x, y)| {
             let pos = self.mirror.windows.get(&id)?.sent.position?;
             let off = self.chrome.frames.get(&id)?.offset?;
             Some(Point::new(
@@ -2426,9 +2431,9 @@ impl Wm {
         });
         let Some(at) = at else {
             tracing::debug!(
-                "window {}: no menu, the pointer is not on its frame (on the frame: {:?})",
+                "window {}: no menu, no press on its frame (on the frame: {:?})",
                 id.0,
-                self.chrome.input.pointer_on_frame(id)
+                on_frame
             );
             return;
         };

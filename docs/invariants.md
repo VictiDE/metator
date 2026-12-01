@@ -103,6 +103,7 @@ Not generated with the model's alphabet: random sequences of right clicks on fra
 - **I-U1** No protocol error: never a popup grab beside an open grabbing popup (`not_the_topmost_popup`), never a grab on a mapped popup, never an `xdg_surface` destroyed before its popup, never a configure acked after the role is gone.
 - **I-U2** At most one grabbing popup is open (not destroyed, not dismissed) at any time.
 - **I-U3** No popup outlives the decoration it is a popup of.
+- **I-U4** A right click on a frame opens its menu, at the press, whatever the pointer did between the press and the frame's scene asking for the menu (it asks on its own time: on a loaded machine the pointer had gone on to the menu an earlier click opened, and no menu opened; `the_menu_opens_at_the_press_that_asked_for_it_wherever_the_pointer_went`, and the e2e test's three quick right clicks, which failed once in 20 runs under load before, 2026-12-01).
 
 ## How long an update stays open, and new windows (`tests/compositor/frames.rs`, `tests/e2e/update_bound.rs`, `tests/e2e/polish.rs`)
 

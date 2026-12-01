@@ -73,6 +73,11 @@ pub struct Input {
     /// The serial of the latest button press on metator's surfaces (a
     /// popup's grab names it).
     press_serial: u32,
+    /// The latest press on a frame: its window, where on the frame, its
+    /// serial. A frame asks for its window menu on its scene's own time,
+    /// after the press: by then the pointer may be elsewhere (on the menu a
+    /// press before opened, off the frame), and the menu is the press's.
+    frame_press: Option<(WindowId, (f64, f64), u32)>,
 }
 
 impl Input {
@@ -107,6 +112,7 @@ impl Input {
             keyboard_on: None,
             mods: 0,
             press_serial: 0,
+            frame_press: None,
         }
     }
 
@@ -122,6 +128,11 @@ impl Input {
 
     pub fn press_serial(&self) -> u32 {
         self.press_serial
+    }
+
+    /// Where the latest press on this window's frame was, and its serial.
+    pub fn frame_press(&self, id: WindowId) -> Option<((f64, f64), u32)> {
+        self.frame_press.filter(|p| p.0 == id).map(|p| (p.1, p.2))
     }
 
     pub fn set_cursor(&mut self, name: &str, shape: u32) {
@@ -183,6 +194,9 @@ impl Input {
         }
         if self.press.is_some_and(|p| p.0 == id) {
             self.press = None;
+        }
+        if self.frame_press.is_some_and(|p| p.0 == id) {
+            self.frame_press = None;
         }
         if self.move_armed == Some(id) {
             self.move_armed = None;
@@ -401,6 +415,9 @@ impl Dispatch<WlPointer, ()> for Wm {
                 let owner = wm.chrome.input.pointer_on;
                 if pressed {
                     wm.chrome.input.press_serial = serial;
+                    if let Some(Owner::Frame(id)) = owner {
+                        wm.chrome.input.frame_press = Some((id, wm.chrome.input.at, serial));
+                    }
                     if !wm.chrome.input.held.contains(&button) {
                         wm.chrome.input.held.push(button);
                     }
