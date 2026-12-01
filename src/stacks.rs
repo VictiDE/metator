@@ -531,6 +531,50 @@ mod tests {
         assert!(ours.contains("waits_for_the_test"), "its frames are named: {ours}");
     }
 
+    /// Threads that block every signal (as Mesa's do) are listed without
+    /// being asked, so twenty of them cost the dump nothing: before, each
+    /// cost the whole answer time (100 ms), and a dump of 143 threads in an
+    /// update that waited for slow frames was logged 2.8 s late.
+    #[test]
+    fn threads_that_block_the_signal_are_not_waited_for() {
+        assert!(super::install());
+        let (tx, rx) = mpsc::channel::<()>();
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let threads: Vec<_> = (0..20)
+            .map(|_| {
+                let (rx, ready) = (rx.clone(), ready_tx.clone());
+                std::thread::Builder::new()
+                    .name("stacks-masked".into())
+                    .spawn(move || {
+                        // SAFETY: a full set, applied to this thread only.
+                        unsafe {
+                            let mut all: libc::sigset_t = std::mem::zeroed();
+                            libc::sigfillset(&mut all);
+                            libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut());
+                        }
+                        ready.send(()).unwrap();
+                        let _ = rx.lock().unwrap().recv();
+                    })
+                    .unwrap()
+            })
+            .collect();
+        for _ in 0..20 {
+            ready_rx.recv().unwrap();
+        }
+        let started = std::time::Instant::now();
+        let dump = super::dump();
+        let took = started.elapsed();
+        drop(tx);
+        for t in threads {
+            t.join().unwrap();
+        }
+        let masked = dump.matches("\"stacks-masked\"").count();
+        assert_eq!(masked, 20, "{dump}");
+        assert!(dump.matches("(blocks the signal)").count() >= 20, "{dump}");
+        assert!(took < std::time::Duration::from_secs(1), "the dump took {took:?}");
+    }
+
     #[test]
     fn legacy_names_are_made_readable() {
         assert_eq!(
