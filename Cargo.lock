@@ -2373,6 +2373,7 @@ dependencies = [
  "wl-clipboard-rs",
  "xkbcommon",
  "zbus",
+ "zeno",
 ]
 
 [[package]]
