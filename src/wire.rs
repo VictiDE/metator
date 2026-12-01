@@ -98,6 +98,11 @@ pub struct Wire {
     ipc: Option<ipc::Server>,
     /// X's windows: which windows place themselves (`crate::x11`).
     x11: crate::x11::X11,
+    /// The hot corners (`crate::corners`).
+    pub(crate) corners: crate::corners::Corners,
+    /// `corner trigger OUTPUT CORNER` from the socket, run in the next
+    /// update, with where the reply goes.
+    corner_requests: Vec<(String, victi_config::Corner, std::sync::mpsc::Sender<serde_json::Value>)>,
 }
 
 /// What [`Wire::new`] needs from [`crate::Options`].
@@ -148,6 +153,8 @@ impl Wire {
             inbox,
             ipc,
             x11,
+            corners: crate::corners::Corners::default(),
+            corner_requests: Vec::new(),
         })
     }
 
@@ -725,6 +732,7 @@ impl Wm {
                 }
             }
         }
+        self.sync_corners();
         for (&id, seat) in &self.mirror.seats {
             if !self.wire.pointer.has_seat(id) {
                 self.wire.pointer.register_seat(id, &seat.proxy, qh);
@@ -761,6 +769,65 @@ impl Wm {
 
         self.watchdog.step("the frames, the menu, the switcher, the overview");
         self.chrome_sync(targets, qh);
+    }
+
+    /// The hot corners as the outputs are now, declared to the compositor
+    /// when they changed (`limen_seat_v1.set_pointer_regions`, update state;
+    /// nothing while no corner was ever wanted).
+    fn sync_corners(&mut self) {
+        let outputs = self
+            .model
+            .outputs()
+            .iter()
+            .map(|o| (o.key.clone(), o.geometry))
+            .collect();
+        self.wire.corners.set_outputs(outputs);
+        if self.mirror.seats.is_empty() {
+            return;
+        }
+        if let Some(rects) = self.wire.corners.to_declare() {
+            let bytes = crate::corners::Corners::wire(&rects);
+            for seat in self.mirror.seats.values() {
+                seat.proxy.set_pointer_regions(bytes.clone());
+            }
+            tracing::debug!("hot corners: {} declared", rects.len());
+            self.wire.corners.declared();
+        }
+    }
+
+    /// What keeps a hot corner from running now, besides what the
+    /// compositor says of the pointer.
+    fn corner_blocks(&self) -> crate::corners::Blocks {
+        crate::corners::Blocks::of(&self.model, self.bindings.locked(), self.chrome.switcher_or_menu_open())
+    }
+
+    /// In an update: the hot corner whose dwell ended runs its action (once
+    /// per entry, `crate::corners`), and the corners the socket asked for.
+    pub(crate) fn corners_poll(&mut self) {
+        let requests = std::mem::take(&mut self.wire.corner_requests);
+        let now = std::time::Instant::now();
+        if requests.is_empty() && !self.wire.corners.ready(now) {
+            // Nothing to run; an update asked for a dwell is this one.
+            self.wire.corners.unask();
+            return;
+        }
+        let blocks = self.corner_blocks();
+        if let Some(fired) = self.wire.corners.poll(now, &blocks) {
+            self.wire.hint_pace.user_action();
+            self.run_action(fired.action);
+        }
+        for (output, corner, reply) in requests {
+            let answer = match self.wire.corners.trigger(&output, corner, &blocks) {
+                Ok(fired) => {
+                    let action = crate::bindings::actions::name(&fired.action);
+                    self.wire.hint_pace.user_action();
+                    self.run_action(fired.action);
+                    serde_json::json!({ "ok": true, "fired": true, "action": action })
+                }
+                Err(why) => serde_json::json!({ "ok": true, "fired": false, "why": why }),
+            };
+            let _ = reply.send(answer);
+        }
     }
 
     /// Keeps with each window where it is (`set_tag`), for a metator that
@@ -942,6 +1009,7 @@ impl Wm {
                 })
             });
             state.overlays = self.chrome_overlays();
+            state.corners = self.wire.corners.state();
             server.publish(state);
             for window in bells {
                 server.bell(window);
@@ -1021,6 +1089,10 @@ impl Wm {
                 Inbound::Chrome(message) => self.chrome_message(message),
                 Inbound::X11 => {
                     self.wire.x11.woken();
+                    dirty = true;
+                }
+                Inbound::Corner(output, corner, reply) => {
+                    self.wire.corner_requests.push((output, corner, reply));
                     dirty = true;
                 }
                 message @ (Inbound::ScriptsChanged | Inbound::ScriptTimer | Inbound::Script(..)) => {

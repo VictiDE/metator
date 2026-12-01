@@ -374,6 +374,11 @@ impl KeyBindings {
     /// the key the binding's through the lock and sends its `released`.
     /// Whether a repeat goes on (false: none, or it stopped here, and a run
     /// of it already queued is not to be applied).
+    /// The session is locked (`session_locked` until `session_unlocked`).
+    pub fn locked(&self) -> bool {
+        self.locked
+    }
+
     pub fn set_locked(&mut self, locked: bool) -> bool {
         self.locked = locked;
         let works_locked = self

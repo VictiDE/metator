@@ -30,6 +30,9 @@ pub enum Inbound {
     /// A `script ...` request from the IPC (or an action only a script
     /// knows), with where its one-line reply goes.
     Script(ScriptRequest, std::sync::mpsc::Sender<serde_json::Value>),
+    /// `corner trigger OUTPUT CORNER` from the IPC: that hot corner runs
+    /// in the next update, if nothing keeps it; the reply says whether.
+    Corner(String, victi_config::Corner, std::sync::mpsc::Sender<serde_json::Value>),
 }
 
 /// What the IPC asks of the scripts (`metator msg script ...`).

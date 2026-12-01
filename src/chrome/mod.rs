@@ -439,6 +439,13 @@ fn shape(look: Look, inner: Size, scale: f64) -> (Look, Size, u64) {
 }
 
 impl Chrome {
+    /// The switcher or the window menu is open: what keeps a hot corner
+    /// from running (`crate::corners`). The overview is not: a corner may
+    /// close it as it opened it.
+    pub(crate) fn switcher_or_menu_open(&self) -> bool {
+        self.switcher.is_open() || self.menu.is_some()
+    }
+
     /// Binds what the chrome needs on the connection and starts the scene
     /// runtime. Anything missing leaves the part it is for out, with a line
     /// in the log; metator works without any of it.

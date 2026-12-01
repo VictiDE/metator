@@ -41,6 +41,9 @@ pub struct State {
     /// Which of metator's own overlays (the switcher, the overview, the
     /// window menu) are open, and on which output.
     pub overlays: OverlaysState,
+    /// The hot corners: where they are, the one the pointer is in, how many
+    /// ran (`crate::corners`). Not sent as an event.
+    pub corners: crate::corners::CornersState,
 }
 
 /// metator's own overlays: what the shell hides its dock for.
@@ -420,6 +423,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
                 .collect(),
         },
         overlays: OverlaysState::default(),
+        corners: Default::default(),
     }
 }
 

@@ -2,6 +2,7 @@
 
 mod attention;
 mod bindings;
+mod corners;
 mod decisions;
 mod determinism;
 mod dock;

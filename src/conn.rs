@@ -274,7 +274,8 @@ impl Wm {
             crate::script::Scripts::with_texts(settings, &texts, store)
         };
         model.set_scripts(Some(scripts));
-        let wire = wire(&mut model)?;
+        let mut wire = wire(&mut model)?;
+        wire.corners.set_config(config.hot_corners.clone());
         Ok(Wm {
             manager,
             mirror: Mirror::default(),
@@ -398,6 +399,9 @@ impl Wm {
             let state = self.resume.read.take().unwrap_or_default();
             self.model.apply(Input::Resume(Box::new(state)));
         }
+        // A hot corner whose dwell ended, or one the socket names.
+        self.watchdog.step("the hot corners");
+        self.corners_poll();
         // The scripts' hooks for what this update changed; their bindings.
         self.watchdog.step("the scripts' hooks");
         self.scripts_end(before, qh);
@@ -579,6 +583,7 @@ impl Wm {
     }
 
     fn apply_config(&mut self, config: MetatorConfig, qh: &QueueHandle<Wm>) {
+        self.wire.corners.set_config(config.hot_corners.clone());
         if config.columns != self.config.columns || config.layout != self.config.layout {
             self.model.apply(Input::Params(config::layout_params(&config)));
         }
@@ -898,6 +903,9 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
                 };
                 tracing::debug!("the compositor's capabilities: {bits:#x}");
                 wm.mirror.capabilities = bits;
+                wm.wire
+                    .corners
+                    .set_available(bits & limen_window_manager_v1::Capabilities::PointerRegions.bits() != 0);
             }
             Event::Window { id } => {
                 let id = wm.mirror.add_window(id);
@@ -1155,7 +1163,13 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
                     .map(|at| at.saturating_duration_since(Instant::now()));
                 // Or a window whose hints are held is quiet long enough.
                 let hints = wm.wire.hint_pace.due().map(|at| at.saturating_sub(wm.wire.now()));
-                let timeout = [wm.resume_timeout(), repeat, hints].into_iter().flatten().min();
+                // Or the pointer has rested in a hot corner long enough.
+                let corner = wm
+                    .wire
+                    .corners
+                    .due()
+                    .map(|at| at.saturating_duration_since(Instant::now()));
+                let timeout = [wm.resume_timeout(), repeat, hints, corner].into_iter().flatten().min();
                 let timeout = timeout.map(|d| rustix::event::Timespec {
                     tv_sec: d.as_secs() as _,
                     tv_nsec: d.subsec_nanos() as _,
@@ -1212,6 +1226,11 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
             // an update takes its newest hints.
             let now = wm.wire.now();
             if wm.wire.hint_pace.quiet(now) {
+                wm.manager.update_dirty();
+            }
+            // A hot corner's dwell ended: the update runs it.
+            if wm.wire.corners.due().is_some_and(|at| at <= Instant::now()) {
+                wm.wire.corners.ask();
                 wm.manager.update_dirty();
             }
 

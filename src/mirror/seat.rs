@@ -90,6 +90,7 @@ impl Dispatch<LimenSeatV1, ()> for Wm {
                 wm.bindings.remove_seat(id);
                 wm.wire.pointer.remove_seat(id);
                 wm.wire.gestures.remove_seat(id);
+                wm.wire.corners.left();
                 wm.mirror.remove_seat(id);
             }
             Event::WlSeat { name } => {
@@ -108,6 +109,15 @@ impl Dispatch<LimenSeatV1, ()> for Wm {
                 if let Some(seat) = wm.mirror.seats.get_mut(&id) {
                     seat.sent_focus = Some(focused);
                 }
+            }
+            // The hot corner the pointer is in (`crate::corners`): the
+            // time it came in is now, as the event is read.
+            Event::PointerRegion { region, block } => {
+                let block = match block {
+                    WEnum::Value(b) => b.bits(),
+                    WEnum::Unknown(bits) => bits,
+                };
+                wm.wire.corners.report(region, block, std::time::Instant::now());
             }
             Event::PointerWindow { window } => {
                 let under = window.and_then(|w| wm.mirror.window_id(&w.id()));

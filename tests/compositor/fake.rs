@@ -115,6 +115,8 @@ pub enum Req {
     ToggleInhibitor,
     /// `set_pointer_tracking` (0 none, 1 windows).
     PointerTracking(u32),
+    /// `set_pointer_regions`: x, y, width, height of each.
+    PointerRegions(Vec<[i32; 4]>),
     Other(String),
 }
 
@@ -237,6 +239,8 @@ pub struct BindingState {
 /// The compositor's state.
 #[derive(Default)]
 pub struct Fake {
+    /// Says it has `pointer_regions` (hot corners) when metator binds.
+    pub pointer_regions: bool,
     /// Groups made so far, where each is, and the group each node is in:
     /// a member's `Position` is recorded where it is drawn (its own
     /// position plus its group's at the time).
@@ -464,7 +468,11 @@ impl GlobalDispatch<LimenWindowManagerV1, ()> for Fake {
             );
             return;
         }
-        manager.capabilities(limen_window_manager_v1::Capabilities::NestedPopups);
+        manager.capabilities(if state.pointer_regions {
+            limen_window_manager_v1::Capabilities::NestedPopups | limen_window_manager_v1::Capabilities::PointerRegions
+        } else {
+            limen_window_manager_v1::Capabilities::NestedPopups
+        });
         state.manager = Some(manager);
         state.in_update = false;
     }
@@ -850,6 +858,14 @@ impl Dispatch<limen_seat_v1::LimenSeatV1, ()> for Fake {
                             wayland_server::WEnum::Unknown(m) => m,
                         };
                         state.record(Req::PointerTracking(mode));
+                    }
+                    Request::SetPointerRegions { regions } => {
+                        let int = |b: &[u8]| i32::from_ne_bytes([b[0], b[1], b[2], b[3]]);
+                        let rects = regions
+                            .chunks_exact(16)
+                            .map(|r| [int(&r[0..4]), int(&r[4..8]), int(&r[8..12]), int(&r[12..16])])
+                            .collect();
+                        state.record(Req::PointerRegions(rects));
                     }
                     Request::FocusShellSurface { shell_surface } => {
                         let number = shell_surface.data::<ShellData>().map_or(0, |d| d.number);

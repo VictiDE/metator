@@ -87,6 +87,11 @@ pub enum Request {
     /// action whose name only a script may know; answered by the main
     /// loop.
     Script(crate::inbox::ScriptRequest),
+    /// `corner trigger OUTPUT CORNER`: runs that hot corner now, as if the
+    /// pointer had rested there (for tests); answered by the main loop.
+    Corner(String, victi_config::Corner),
+    /// `corners`: the hot corners as the state has them.
+    Corners,
 }
 
 /// What `script` takes.
@@ -196,6 +201,24 @@ pub fn parse(line: &str) -> Result<Request, String> {
                 Bound::Script(Call::Binding { .. }) => Err(format!("unknown action \"{name}\"")),
             }
         }
+        "corners" => no_args(Request::Corners),
+        "corner" => match rest {
+            [cmd, output, corner] if cmd == "trigger" => {
+                let corner = match corner.as_str() {
+                    "top-left" => victi_config::Corner::TopLeft,
+                    "top-right" => victi_config::Corner::TopRight,
+                    "bottom-left" => victi_config::Corner::BottomLeft,
+                    "bottom-right" => victi_config::Corner::BottomRight,
+                    other => {
+                        return Err(format!(
+                            "unknown corner \"{other}\" (top-left, top-right, bottom-left, bottom-right)"
+                        ));
+                    }
+                };
+                Ok(Request::Corner(output.clone(), corner))
+            }
+            _ => Err("usage: corner trigger OUTPUT top-left|top-right|bottom-left|bottom-right".into()),
+        },
         "script" => {
             use crate::inbox::ScriptRequest;
             let request = match rest {
@@ -209,7 +232,7 @@ pub fn parse(line: &str) -> Result<Request, String> {
             Ok(Request::Script(request))
         }
         other => Err(format!(
-            "unknown request \"{other}\" (expected state, subscribe, version, action NAME [ARGS...] or script ...)"
+            "unknown request \"{other}\" (expected state, subscribe, version, action NAME [ARGS...], script ..., corners or corner trigger ...)"
         )),
     }
 }
@@ -488,6 +511,19 @@ fn serve(stream: UnixStream, shared: &Shared) {
             Ok(Request::Overview(request)) => {
                 let (tx, rx) = mpsc::channel();
                 if shared.inbox.send(Inbound::Overview(request, tx)) {
+                    rx.recv_timeout(std::time::Duration::from_secs(10))
+                        .unwrap_or_else(|_| json!({ "ok": false, "error": "metator did not answer" }))
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
+            Ok(Request::Corners) => {
+                let inner = shared.inner.lock().expect("ipc state lock");
+                json!({ "ok": true, "corners": inner.state.corners })
+            }
+            Ok(Request::Corner(output, corner)) => {
+                let (tx, rx) = mpsc::channel();
+                if shared.inbox.send(Inbound::Corner(output, corner, tx)) {
                     rx.recv_timeout(std::time::Duration::from_secs(10))
                         .unwrap_or_else(|_| json!({ "ok": false, "error": "metator did not answer" }))
                 } else {

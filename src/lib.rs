@@ -23,6 +23,7 @@ pub mod bindings;
 pub mod chrome;
 pub mod config;
 pub mod conn;
+pub mod corners;
 pub mod geom;
 pub mod grid;
 pub mod hint_pace;
