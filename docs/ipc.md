@@ -45,7 +45,7 @@ Every action victi-config can bind, by the name `metator.toml` uses (the same na
 | `toggle-maximize` | the focused window: a free one covers the usable area, a tiled one's column takes the full width; again to restore |
 | `toggle-fullscreen` | the focused window covers its whole output, above the bar, while focus is on it (elsewhere it stays fullscreen in its place); again to restore |
 | `move-window-to-output-left`, `-right` | the focused window goes to the shown workspace of the nearest output on that side; focus follows |
-| `focus-workspace N` | shows workspace N (from 1) of the focused output; past the last, the empty one at the end |
+| `focus-workspace N` | shows workspace N (from 1) of the focused output, as the workspaces are numbered now; past the last, the empty one at the end. N again while the workspace it showed is still shown does nothing, also when the workspace shown before went (it was left empty) and N names the next one now: the same binding twice lands where it landed once |
 | `focus-workspace N OUTPUT` | the same on the output with that connector name (`DP-1`, as `outputs[].name` says), which takes focus; an unknown name does nothing |
 | `focus-output OUTPUT` | focuses the output with that connector name and what had focus on its shown workspace |
 | `focus-window ID` | that window: its workspace is shown on its output, it is brought back if it is minimized, and it takes focus (what the switcher and the overview do); an unknown id does nothing |
