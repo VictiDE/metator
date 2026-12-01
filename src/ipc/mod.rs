@@ -14,7 +14,7 @@
 pub mod client;
 
 use std::io::{self, BufRead, BufReader, Read, Write};
-use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, SyncSender, TrySendError};
@@ -339,7 +339,7 @@ impl Server {
     /// gone is replaced; one that still answers is not.
     pub fn start(path: &Path, inbox: InboxSender, state: State) -> io::Result<Server> {
         if path.exists() {
-            if UnixStream::connect(path).is_ok() {
+            if crate::sockpath::connect(path).is_ok() {
                 return Err(io::Error::new(
                     io::ErrorKind::AddrInUse,
                     format!("{} is in use by another metator", path.display()),
@@ -347,7 +347,8 @@ impl Server {
             }
             std::fs::remove_file(path)?;
         }
-        let listener = UnixListener::bind(path)?;
+        // However long the runtime directory (`sockpath`).
+        let listener = crate::sockpath::bind(path)?;
         let shared = Arc::new(Shared {
             inner: Mutex::new(Inner {
                 state,
@@ -427,7 +428,7 @@ impl Drop for Server {
         // Wake the accept thread so it sees the flag and drops the
         // listener. It is not joined: if the socket file was removed from
         // under us, nothing can wake it, and it must not hold up the exit.
-        if UnixStream::connect(&self.path).is_ok()
+        if crate::sockpath::connect(&self.path).is_ok()
             && let Some(accept) = self.accept.take()
         {
             let _ = accept.join();

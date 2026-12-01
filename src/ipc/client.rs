@@ -2,7 +2,6 @@
 //! stdout.
 
 use std::io::{BufRead, BufReader, Write};
-use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -70,7 +69,7 @@ pub fn run(args: &[String]) -> ExitCode {
         eprintln!("metator msg: no socket: set METATOR_SOCKET, or XDG_RUNTIME_DIR and WAYLAND_DISPLAY");
         return ExitCode::FAILURE;
     };
-    let mut stream = match UnixStream::connect(&path) {
+    let mut stream = match crate::sockpath::connect(&path) {
         Ok(stream) => stream,
         Err(e) => {
             eprintln!("metator msg: cannot connect to {}: {e}", path.display());

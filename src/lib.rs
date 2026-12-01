@@ -38,6 +38,9 @@ pub mod resume_file;
 pub mod rules;
 pub mod script;
 pub mod settle;
+// The same file in every VictiDE part: never reformatted here (see its head).
+#[rustfmt::skip]
+pub mod sockpath;
 pub mod stack;
 pub mod stacks;
 pub mod state_file;

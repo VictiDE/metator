@@ -126,6 +126,7 @@ Not generated: 50 framed windows against the fake compositor with a stage that p
 - **I-C1** No request line makes the parser panic; every line gets one JSON answer with `ok`.
 - **I-C2** A request longer than `ipc::MAX_LINE` (64 KiB) is refused and the connection closed; nothing reads it whole.
 - **I-C3** A subscriber that does not read never blocks publishing, and holds at most `ipc::SUBSCRIBER_QUEUE` lines before it is dropped; one that reads gets everything.
+- **I-C4** The socket is listened on and reached whatever the length of its path: past the 107 bytes a socket address holds (a long `XDG_RUNTIME_DIR`), through its directory (`sockpath`, the same file in every part; `the_socket_in_a_long_runtime_directory_answers`, 200 characters).
 
 ## What is not asserted, and why
 

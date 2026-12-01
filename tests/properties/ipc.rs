@@ -148,6 +148,35 @@ proptest! {
     }
 }
 
+/// I-C4: the socket in a runtime directory of 200 characters, past the 107
+/// bytes a socket address holds, is listened on and answers
+/// (`metator::sockpath`): before, `metator` started without its socket there
+/// and the shell could not reach it. A second metator finds it in use.
+#[test]
+fn the_socket_in_a_long_runtime_directory_answers() {
+    let place = Place::new();
+    let mut dir = place.0.clone();
+    while dir.as_os_str().len() < 200 {
+        dir.push("a-rather-long-runtime-directory");
+    }
+    std::fs::create_dir_all(&dir).expect("the long directory");
+    let path = dir.join("metator-wayland-1.sock");
+    assert!(path.as_os_str().len() > metator::sockpath::MAX_PATH);
+    let inbox = Inbox::new().expect("an inbox");
+    let model = Model::new(Mode::Scrolling, LayoutParams::default());
+    let _server = Server::start(&path, inbox.sender().expect("a sender"), snapshot(&model)).expect("listening");
+    let mut stream = metator::sockpath::connect(&path).expect("connected");
+    stream
+        .set_read_timeout(Some(Duration::from_secs(20)))
+        .expect("a timeout");
+    stream.write_all(b"version\n").expect("written");
+    let mut answer = String::new();
+    BufReader::new(stream).read_line(&mut answer).expect("an answer");
+    assert!(answer.contains("\"ok\":true"), "{answer}");
+    let second = Server::start(&path, inbox.sender().expect("a sender"), snapshot(&model));
+    assert!(second.is_err(), "a second metator took a socket in use");
+}
+
 /// I-C2: a request longer than the limit is refused and the connection
 /// closed; nothing reads it whole.
 #[test]
