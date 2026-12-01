@@ -89,6 +89,10 @@ pub struct Options {
     pub scripts: crate::script::Settings,
     /// Scripts given as text, (name, source), instead of the folder's.
     pub script_texts: Vec<(String, String)>,
+    /// Tests only: the main loop pauses this long between handling the
+    /// events it has and preparing to read more, as a thread preempted
+    /// there on a loaded machine does (see [`QueueBell`]).
+    pub loop_pause: Option<Duration>,
 }
 
 impl Options {
@@ -104,7 +108,48 @@ impl Options {
             chrome: ChromeOptions::default(),
             scripts: crate::script::Settings::default(),
             script_texts: Vec::new(),
+            loop_pause: None,
         }
+    }
+}
+
+/// Rings when an event is put in the main queue by whatever thread read it.
+///
+/// Other threads of metator's read its connection too (scaena's reader of
+/// the connection, a scene's round trip), and the read that takes an event
+/// for the main queue puts it there on that thread. The main loop handled
+/// what its queue held, then prepared its own read and waited on the
+/// connection's descriptor: an event put in its queue in between (read by
+/// another thread while the main thread was not prepared to read) waited in
+/// the queue, unseen, until something else woke the loop. An `update_start`
+/// so left made limen wait for an update metator never began, and end it
+/// 10 s later, with no line of metator's watchdog (it was not in an update):
+/// in a soak run, and once in the end-to-end frames test under load. The
+/// queue's waker (`EventQueue::poll_dispatch_pending`) writes to an eventfd
+/// the loop waits on with the connection.
+struct QueueBell(std::os::fd::OwnedFd);
+
+impl QueueBell {
+    fn new() -> io::Result<std::sync::Arc<QueueBell>> {
+        use rustix::event::{EventfdFlags, eventfd};
+        let fd = eventfd(0, EventfdFlags::CLOEXEC | EventfdFlags::NONBLOCK)?;
+        Ok(std::sync::Arc::new(QueueBell(fd)))
+    }
+
+    /// Quiet again (what rang it is about to be handled).
+    fn drain(&self) {
+        let mut buf = [0u8; 8];
+        let _ = rustix::io::read(&self.0, &mut buf);
+    }
+}
+
+impl std::task::Wake for QueueBell {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        let _ = rustix::io::write(&self.0, &1u64.to_ne_bytes());
     }
 }
 
@@ -1105,33 +1150,55 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
 
     // Where to look whether the connection is gone (`connection_gone`).
     CONNECTION_FD.store(conn.backend().poll_fd().as_raw_fd(), Ordering::SeqCst);
+    let bell = QueueBell::new().map_err(Error::Io)?;
+    let waker = std::task::Waker::from(bell.clone());
+    let loop_pause = options.loop_pause;
     let mut serve = || -> Result<Exit, Error> {
         loop {
+            // Watched up to the wait for something to happen: everything
+            // else of the loop holds up the next update as much as an update
+            // does (preparing a read waits for another thread's read of the
+            // connection to be dispatched).
             wm.watchdog.begin("main loop", "the compositor's events");
-            let dispatched = queue.dispatch_pending(&mut wm);
-            wm.watchdog.end();
-            if let Err(e) = dispatched {
+            // Everything in the queue, then the bell rings for what another
+            // thread's read puts there from now on (`QueueBell`).
+            bell.drain();
+            let mut cx = std::task::Context::from_waker(&waker);
+            if let std::task::Poll::Ready(Err(e)) = queue.poll_dispatch_pending(&mut cx, &mut wm) {
+                wm.watchdog.end();
                 return dispatch_error(e);
             }
             // A held binding's run, once the events read are dispatched: a
             // `session_locked` read with them is known first.
+            wm.watchdog.step("a held binding, the state file");
             wm.repeat_binding();
             wm.write_resume(false);
             if let Some(exit) = wm.exit {
+                wm.watchdog.end();
                 wm.write_resume(true);
                 wm.teardown();
                 let _ = conn.flush();
                 return Ok(exit);
             }
 
+            wm.watchdog.step("sending the requests");
             let mut want_write = false;
             match conn.flush() {
                 Ok(()) => {}
                 Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => want_write = true,
-                Err(e) => return closed_or_error(e),
+                Err(e) => {
+                    wm.watchdog.end();
+                    return closed_or_error(e);
+                }
             }
 
-            let Some(guard) = queue.prepare_read() else {
+            if let Some(pause) = loop_pause {
+                std::thread::sleep(pause);
+            }
+            wm.watchdog.step("preparing to read the compositor's events");
+            let guard = queue.prepare_read();
+            wm.watchdog.end();
+            let Some(guard) = guard else {
                 continue;
             };
             let (wayland_ready, wake_ready, inbox_ready, chrome_ready) = {
@@ -1142,6 +1209,8 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
                 let mut fds = vec![
                     PollFd::from_borrowed_fd(guard.connection_fd(), flags),
                     PollFd::from_borrowed_fd(wm.wire.inbox_fd(), PollFlags::IN),
+                    // Events another thread read for the main queue.
+                    PollFd::from_borrowed_fd(bell.0.as_fd(), PollFlags::IN),
                 ];
                 let chrome_at = wm.chrome.fd().map(|fd| {
                     fds.push(PollFd::from_borrowed_fd(fd, PollFlags::IN));

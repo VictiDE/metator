@@ -11,7 +11,9 @@
 //! (`/proc/self/exe`, read for the dump and let go of after it), a
 //! library's from its dynamic symbols (`dladdr`). A thread that does not
 //! answer within [`ANSWER`] is listed with its state and what it waits in
-//! (`/proc/self/task/TID/wchan`).
+//! (`/proc/self/task/TID/wchan`); so is one that blocks the signal (its
+//! `SigBlk`), without being asked, and every one left once the threads
+//! have been asked for [`BUDGET`].
 //!
 //! The handler is installed with `SA_RESTART`; a system call it interrupts
 //! that the kernel does not restart (`poll`, `epoll_wait`) returns `EINTR`,
@@ -22,6 +24,10 @@ use std::time::Duration;
 
 /// How long a thread has to answer.
 pub const ANSWER: Duration = Duration::from_millis(100);
+
+/// How long the threads are asked at most, in all: those left after it are
+/// listed without their stack, so the watchdog speaks again on time.
+pub const BUDGET: Duration = Duration::from_millis(500);
 
 /// The most frames recorded of a thread.
 const DEPTH: usize = 48;
@@ -298,6 +304,21 @@ mod imp {
         }
     }
 
+    /// Whether a thread of this process blocks the dump's signal (its
+    /// `SigBlk` mask in `/proc/self/task/TID/status`).
+    fn blocks_signal(tid: i32) -> bool {
+        let status = task_file(&tid.to_string(), "status");
+        let Some(mask) = status
+            .lines()
+            .find_map(|l| l.strip_prefix("SigBlk:"))
+            .and_then(|m| u64::from_str_radix(m.trim(), 16).ok())
+        else {
+            return false;
+        };
+        let bit = signal() - 1;
+        (0..64).contains(&bit) && mask & (1 << bit) != 0
+    }
+
     fn task_file(tid: &str, what: &str) -> String {
         std::fs::read_to_string(format!("/proc/self/task/{tid}/{what}"))
             .map(|s| s.trim().to_owned())
@@ -314,12 +335,25 @@ mod imp {
             .map(|d| d.filter_map(|e| e.ok()?.file_name().to_str()?.parse().ok()).collect())
             .unwrap_or_default();
         tids.sort_unstable();
+        // The main thread first (its tid is the process's id, the lowest).
+        let asked = std::time::Instant::now();
         let mut stacks = Vec::new();
         for &tid in &tids {
             if tid == me {
                 continue;
             }
-            let frames = frames_of(tid);
+            // A thread that blocks the signal never answers: Mesa's own
+            // threads block every signal. Asked anyway, each cost the whole
+            // answer time, and with dozens of them (a driver's threads for
+            // every scene) the dump took seconds, during which the watchdog
+            // said nothing more (found in a soak run: no line at all in 11 s).
+            let frames = if blocks_signal(tid) {
+                Err("blocks the signal")
+            } else if asked.elapsed() >= super::BUDGET {
+                Err("not asked: the dump's time ran out")
+            } else {
+                frames_of(tid).ok_or("did not answer")
+            };
             stacks.push((tid, frames));
         }
         let namer = Namer::new();
@@ -343,8 +377,10 @@ mod imp {
                 ),
             );
             match frames {
-                None => out.push_str("\n    (did not answer)"),
-                Some(frames) => {
+                Err(why) => {
+                    let _ = std::fmt::Write::write_fmt(&mut out, format_args!("\n    ({why})"));
+                }
+                Ok(frames) => {
                     let mut names: Vec<String> = frames.iter().map(|&f| namer.name(f as u64)).collect();
                     // The handler and the signal's return are not the thread's.
                     if let Some(i) = names
@@ -493,6 +529,50 @@ mod tests {
             .find(|p| p.contains("\"stacks-test\""))
             .unwrap_or_else(|| panic!("the thread is listed: {dump}"));
         assert!(ours.contains("waits_for_the_test"), "its frames are named: {ours}");
+    }
+
+    /// Threads that block every signal (as Mesa's do) are listed without
+    /// being asked, so twenty of them cost the dump nothing: before, each
+    /// cost the whole answer time (100 ms), and a dump of 143 threads in an
+    /// update that waited for slow frames was logged 2.8 s late.
+    #[test]
+    fn threads_that_block_the_signal_are_not_waited_for() {
+        assert!(super::install());
+        let (tx, rx) = mpsc::channel::<()>();
+        let rx = std::sync::Arc::new(std::sync::Mutex::new(rx));
+        let (ready_tx, ready_rx) = mpsc::channel();
+        let threads: Vec<_> = (0..20)
+            .map(|_| {
+                let (rx, ready) = (rx.clone(), ready_tx.clone());
+                std::thread::Builder::new()
+                    .name("stacks-masked".into())
+                    .spawn(move || {
+                        // SAFETY: a full set, applied to this thread only.
+                        unsafe {
+                            let mut all: libc::sigset_t = std::mem::zeroed();
+                            libc::sigfillset(&mut all);
+                            libc::pthread_sigmask(libc::SIG_BLOCK, &all, std::ptr::null_mut());
+                        }
+                        ready.send(()).unwrap();
+                        let _ = rx.lock().unwrap().recv();
+                    })
+                    .unwrap()
+            })
+            .collect();
+        for _ in 0..20 {
+            ready_rx.recv().unwrap();
+        }
+        let started = std::time::Instant::now();
+        let dump = super::dump();
+        let took = started.elapsed();
+        drop(tx);
+        for t in threads {
+            t.join().unwrap();
+        }
+        let masked = dump.matches("\"stacks-masked\"").count();
+        assert_eq!(masked, 20, "{dump}");
+        assert!(dump.matches("(blocks the signal)").count() >= 20, "{dump}");
+        assert!(took < std::time::Duration::from_secs(1), "the dump took {took:?}");
     }
 
     #[test]

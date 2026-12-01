@@ -23,13 +23,13 @@ use super::{BTN_RIGHT, DEBUG_SOCKET, Session, Setup, window};
 const LONGEST: Duration = Duration::from_secs(2);
 
 /// Samples `wm.in_update` until stopped: the longest stretch seen open.
-struct Sampler {
+pub(super) struct Sampler {
     stop: Arc<AtomicBool>,
     thread: Option<std::thread::JoinHandle<(Duration, usize)>>,
 }
 
 impl Sampler {
-    fn start(s: &Session) -> Sampler {
+    pub(super) fn start(s: &Session) -> Sampler {
         let stream = UnixStream::connect(s.runtime.join(DEBUG_SOCKET)).expect("a second debug connection");
         stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         let stop = Arc::new(AtomicBool::new(false));
@@ -68,7 +68,7 @@ impl Sampler {
         }
     }
 
-    fn finish(mut self) -> (Duration, usize) {
+    pub(super) fn finish(mut self) -> (Duration, usize) {
         self.stop.store(true, Ordering::Relaxed);
         self.thread.take().unwrap().join().unwrap()
     }
