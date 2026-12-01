@@ -72,6 +72,9 @@ pub struct Shared {
     /// The size and scale each scene was last asked to draw at, in the
     /// slow mode.
     asked: Arc<Mutex<HashMap<SceneId, Asked>>>,
+    /// The stage reads metator's connection on a thread of its own, as
+    /// scaena's reader of the connection does (set before connecting).
+    pub reads: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// A size and a scale (in thousandths) a scene was asked to draw at.
@@ -434,7 +437,10 @@ impl Harness {
         let stage_shared = shared;
         self.connect_with(MetatorConfig::default(), None, move |options| {
             setup(options);
-            options.chrome.stage = Some(Box::new(move |_, _| {
+            options.chrome.stage = Some(Box::new(move |conn, _| {
+                if stage_shared.reads.load(std::sync::atomic::Ordering::SeqCst) {
+                    read_on_a_thread(conn.clone());
+                }
                 let (wake, waker) = UnixStream::pair().map_err(|e| e.to_string())?;
                 wake.set_nonblocking(true).map_err(|e| e.to_string())?;
                 *stage_shared.waker.lock().unwrap() = Some(waker);
@@ -453,6 +459,30 @@ impl Harness {
         let dirty = self.fake.dirty_requests;
         self.pump_until("metator to ask for an update", |f| f.dirty_requests > dirty);
     }
+}
+
+/// Reads the connection for every queue, as scaena's reader does: prepares
+/// a read, waits for the connection, reads; until it closes.
+fn read_on_a_thread(conn: wayland_client::Connection) {
+    std::thread::spawn(move || {
+        loop {
+            let Some(guard) = conn.prepare_read() else {
+                continue;
+            };
+            let mut fds = [rustix::event::PollFd::from_borrowed_fd(
+                guard.connection_fd(),
+                rustix::event::PollFlags::IN,
+            )];
+            if rustix::event::poll(&mut fds, None).is_err() {
+                continue;
+            }
+            match guard.read() {
+                Ok(_) => {}
+                Err(wayland_client::backend::WaylandError::Io(e)) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) => return,
+            }
+        }
+    });
 }
 
 fn decoration_surface(log: &[Req], name: &str) -> u32 {
@@ -1739,4 +1769,31 @@ fn no_update_waits_for_a_slow_renderer() {
             "frame {id:?} never restyled"
         );
     }
+}
+
+/// Found in a soak run: another thread of metator's reads its connection
+/// (scaena's reader) and puts `update_start` in the main queue while the main
+/// loop has handled its queue and not yet prepared its own read (here a pause
+/// there, as a thread preempted on a loaded machine has): the loop then
+/// waited on the connection, where nothing more came (limen waits for the
+/// update to finish), until limen ended metator 10 s later. Now the queue
+/// rings the loop's bell: every update starts at once.
+#[test]
+fn an_update_start_another_thread_read_is_handled_at_once() {
+    let mut h = Harness::new();
+    h.handle.create_global::<Fake, WlCompositor, ()>(6, ());
+    h.globals += 1;
+    let shared = Shared::default();
+    shared.reads.store(true, std::sync::atomic::Ordering::SeqCst);
+    h.connect_stage(shared, |o| o.loop_pause = Some(Duration::from_millis(30)));
+    desktop(&mut h);
+    h.add_window("w1");
+    for i in 0..20 {
+        let started = std::time::Instant::now();
+        h.update();
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(2), "update {i} took {took:?}");
+        h.resize("w1", 400 + i, 300);
+    }
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
