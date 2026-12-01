@@ -41,6 +41,7 @@ mod script;
 mod sizing;
 mod stall;
 mod strip;
+mod update_bound;
 mod verbs;
 mod wm2;
 mod x11pop;
