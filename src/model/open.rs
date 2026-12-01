@@ -1,7 +1,11 @@
 //! Where a new window goes.
 //!
 //! 1. Window rules ([`crate::rules`]) are merged for the window's app id and
-//!    title.
+//!    title. Not for a window a previous metator left with its whole state
+//!    in its tag ([`super::Input::WindowAdopted`], a restart): the rules
+//!    applied once, when it first opened, and its tag says what it is now
+//!    (its opacity too); a rule that puts windows on every workspace does
+//!    not gather them again.
 //! 2. The workspace: a dialog (a window with a parent) opens on its parent's
 //!    workspace; otherwise a rule's output and workspace, or the shown
 //!    workspace of the focused output.
@@ -26,7 +30,10 @@ use crate::rules::{self, Position, Resolved};
 use super::{Model, Window, WindowId, WindowInfo, WorkspaceId};
 
 impl Model {
-    pub(super) fn open_window(&mut self, id: WindowId, mut info: WindowInfo) {
+    /// A window opens; with `rules`, the window rules apply (not to a
+    /// window a previous metator left with its whole state in its tag:
+    /// [`super::Input::WindowAdopted`]).
+    pub(super) fn open_window(&mut self, id: WindowId, mut info: WindowInfo, rules: bool) {
         if self.windows.contains_key(&id) {
             // Said again: a parent that would make a loop is dropped, as
             // for `WindowInfo`.
@@ -57,9 +64,13 @@ impl Model {
                 None => info.parent = None,
             }
         }
-        let mut rule = rules::resolve(&self.rules, &info);
+        let mut rule = if rules {
+            rules::resolve(&self.rules, &info)
+        } else {
+            Resolved::default()
+        };
         // Script rules after the configured ones: they override what they set.
-        if let Some(scripts) = &self.scripts {
+        if rules && let Some(scripts) = &self.scripts {
             scripts.apply_rules(id, &info, &mut rule);
         }
         let parent = info.parent.filter(|p| self.windows.contains_key(p));
@@ -107,20 +118,14 @@ impl Model {
         let ws = self.workspace_mut(ws_id).expect("workspace for a new window exists");
         let was_active = ws.layout.active();
         ws.windows.push(id);
-        let mut shaped = None;
         if !floating {
             // New windows open next to the layout's active window, in both
             // modes, so that they have a slot when the mode switches.
             ws.layout.insert(id);
             if let Some(width) = rule.column_width {
-                let before = ws.layout.shape();
                 ws.layout.message(Message::SetColumnWidth(width));
-                shaped = before
-                    .filter(|b| ws.layout.shape().as_ref() != Some(b))
-                    .map(|b| (id, ws_id, b));
             }
         }
-        self.rule_shape = shaped;
         self.windows.insert(id, window);
         self.stack.push(id);
         self.normalize_all();

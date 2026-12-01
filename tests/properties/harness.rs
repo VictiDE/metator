@@ -1013,7 +1013,13 @@ impl World {
                 .tag_of(id)
                 .map(|t| read_tag(&write_tag(&t)).expect("a tag metator reads"));
             let info = self.info[&id].clone();
-            model.apply(Input::WindowOpened { id, info });
+            // As the connection does: a window whose tag keeps its whole
+            // state is taken over without the rules.
+            if tag.as_ref().is_some_and(|t| t.saved.is_some()) {
+                model.apply(Input::WindowAdopted { id, info });
+            } else {
+                model.apply(Input::WindowOpened { id, info });
+            }
             let (place, name, minimized, saved) = match tag {
                 Some(t) => (Some((t.output, t.index)), t.name, t.minimized, t.saved.map(Box::new)),
                 None => (

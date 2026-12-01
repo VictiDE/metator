@@ -675,10 +675,12 @@ fn restarted(old: &mut Model, mode: Mode) -> Model {
     for &id in &targets.stack {
         let window = old.window(id).unwrap();
         let tag = old.tag_of(id).map(|t| read_tag(&write_tag(&t)).unwrap());
-        model.apply(Input::WindowOpened {
-            id,
-            info: window.info.clone(),
-        });
+        let info = window.info.clone();
+        if tag.as_ref().is_some_and(|t| t.saved.is_some()) {
+            model.apply(Input::WindowAdopted { id, info });
+        } else {
+            model.apply(Input::WindowOpened { id, info });
+        }
         let (place, name, minimized, saved) = match tag {
             Some(t) => (Some((t.output, t.index)), t.name, t.minimized, t.saved.map(Box::new)),
             None => (None, None, window.minimized, None),

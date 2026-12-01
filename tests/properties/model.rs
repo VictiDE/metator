@@ -72,11 +72,9 @@ pub fn play(world: &mut World, step: &Step) -> Result<(), String> {
                 after.focus = before.focus;
             }
         }
-        // Rules apply again to every window a restarted metator takes
-        // over; one on all workspaces gathers its windows on the shown one
-        // (a design question, docs/invariants.md).
-        let sticky_rule = world.config.rules.iter().any(|r| r.all_workspaces == Some(true));
-        if after != before && !sticky_rule {
+        // No rule applies again to a window a restarted metator takes over
+        // (a rule on all workspaces once gathered them on the shown one).
+        if after != before {
             errors.push(format!(
                 "I-R1: a restart changed where windows are:\nbefore {before:?}\nafter  {after:?}"
             ));

@@ -182,6 +182,15 @@ pub enum Input {
         id: WindowId,
         info: WindowInfo,
     },
+    /// A window a previous metator left, whose tag keeps its whole state
+    /// ([`Saved`]): opened without the window rules (they applied once,
+    /// when it first opened; the tag says what it is now), followed by its
+    /// [`Input::Restore`]. A window without such a tag (none, or an older
+    /// metator's) opens as [`Input::WindowOpened`].
+    WindowAdopted {
+        id: WindowId,
+        info: WindowInfo,
+    },
     /// What a window says about itself changed.
     WindowInfo {
         id: WindowId,
@@ -632,11 +641,6 @@ pub struct Model {
     /// the first [`Input::Restore`] to [`Input::Resume`], which ends the
     /// first update.
     restoring: bool,
-    /// The shape a rule's column width changed as the last window opened
-    /// (its workspace's shape before): a window a previous window manager
-    /// left is opened with the rules, then restored to its workspace, and
-    /// the shape it changed on the way is put back (I-R3).
-    rule_shape: Option<(WindowId, WorkspaceId, String)>,
     /// A window was focused as if picked (limen's `focused_window` in the
     /// first update, a click): a restarted metator then keeps that focus
     /// rather than the focused output the state file says ([`Resume`]).
@@ -708,11 +712,12 @@ impl Model {
             pointer: None,
             grab: None,
             saved_free: BTreeMap::new(),
+            sticky_home: BTreeMap::new(),
+            named_fresh: BTreeSet::new(),
             restored: BTreeMap::new(),
             restored_shown: BTreeSet::new(),
             restored_show: BTreeMap::new(),
             restored_mode: false,
-            rule_shape: None,
             restoring: false,
             focus_chosen: false,
             focus_count: 0,
@@ -954,8 +959,9 @@ impl Model {
             Input::OutputKey { id, key } => self.rekey_output(id, key),
             Input::OutputIdentity { id, identity } => self.set_output_identity(id, identity),
             Input::OutputPrimary { id, primary } => self.set_primary(id, primary),
-            Input::WindowAdded { id } => self.open_window(id, WindowInfo::default()),
-            Input::WindowOpened { id, info } => self.open_window(id, info),
+            Input::WindowAdded { id } => self.open_window(id, WindowInfo::default(), true),
+            Input::WindowOpened { id, info } => self.open_window(id, info, true),
+            Input::WindowAdopted { id, info } => self.open_window(id, info, false),
             Input::WindowInfo { id, mut info } => {
                 // A parent that is the window's own dialog (or further down)
                 // would make a loop: such a window has none.
@@ -2911,16 +2917,6 @@ impl Model {
             return;
         }
         self.restoring = true;
-        // Opened with the rules, it changed a layout's shape by a rule's
-        // column width: what its tag says comes instead, so the shape it
-        // changed (where it opened, maybe not its workspace) is put back.
-        if let Some((w, ws, shape)) = self.rule_shape.take()
-            && w == id
-            && saved.is_some()
-            && let Some(ws) = self.workspace_mut(ws)
-        {
-            ws.layout.set_shape(&shape);
-        }
         // Whether its workspace was the shown one (`shows`) or was not
         // (`hides`): a newer tag says; the node's visibility only guesses
         // it (a window monocle hides, or a minimized one, is not shown on

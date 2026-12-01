@@ -12,7 +12,9 @@
 //!   [`Input::WindowOpened`] with what the mirror knows about it
 //!   (identifier, app id, title, parent, size hints), all of which limen
 //!   sends before the update that announces the window; later changes go in
-//!   as [`Input::WindowInfo`].
+//!   as [`Input::WindowInfo`]. A window a previous metator left with its
+//!   whole state in its tag comes as [`Input::WindowAdopted`] instead: the
+//!   window rules applied when it first opened, and do not again.
 //! - **Output identity.** limen tells each output's connector name (`DP-1`,
 //!   `limen_output_v1.name`), which survives unplugging; it is the output's
 //!   key from the start ([`crate::mirror::MirrorOutput::key`]), and a name
@@ -230,7 +232,7 @@ pub const TAG_MAX: usize = 1024;
 /// the rest of its state, before the name, which stays last:
 ///
 /// `metator ws=DP-1:2 v=2 on mode=tiling lay=columns col=0,1 w=0.5 h=1 tab cact act sc=-12.5
-/// float free=10,20,800,600 snap=left:0,0,640,480 max full top all scratch seen=3 name=web`
+/// float free=10,20,800,600 snap=left:0,0,640,480 max full top all scratch op=0.9 seen=3 name=web`
 ///
 /// An older metator reads the workspace and `min` of it and passes over
 /// the rest; [`read_tag`] reads an older tag as one without the rest. A
@@ -303,6 +305,9 @@ pub fn write_tag(tag: &crate::model::Tag) -> String {
                 out.push(' ');
                 out.push_str(word);
             }
+        }
+        if let Some(opacity) = s.opacity {
+            let _ = write!(out, " op={opacity}");
         }
         if let Some(seen) = s.seen {
             let _ = write!(out, " seen={seen}");
@@ -401,6 +406,7 @@ pub fn read_tag(tag: &str) -> Option<crate::model::Tag> {
             "top" => saved.on_top = true,
             "all" => saved.sticky = true,
             "scratch" => saved.scratch = true,
+            "op" => saved.opacity = number(value).map(|o| o.clamp(0.0, 1.0)),
             "seen" => saved.seen = value.parse().ok(),
             "show" => saved.shown_empty = value.parse().ok(),
             _ => {}
@@ -581,6 +587,9 @@ impl Wm {
                     // There before metator: back where the previous one had it.
                     let tag = window.tag.as_deref().and_then(read_tag);
                     let shown = window.current.is_none_or(|c| c.shown);
+                    // With its whole state in the tag, the rules applied
+                    // once already (the tag says what it is now).
+                    let adopted = tag.as_ref().is_some_and(|t| t.saved.is_some());
                     if window.current.is_some() || tag.is_some() {
                         let (place, name, minimized, saved) = match tag {
                             Some(t) => (Some((t.output, t.index)), t.name, t.minimized, t.saved.map(Box::new)),
@@ -595,7 +604,11 @@ impl Wm {
                             saved,
                         });
                     }
-                    Input::WindowOpened { id, info }
+                    if adopted {
+                        Input::WindowAdopted { id, info }
+                    } else {
+                        Input::WindowOpened { id, info }
+                    }
                 }
                 None => {
                     tracing::debug!("window {} closed before it was managed", id.0);
