@@ -268,6 +268,24 @@ fn slow_render() {
     }
 }
 
+/// `METATOR_TEST_SLOW_UPDATE_MS=N` (tests): every update takes N ms longer,
+/// before anything of it is done: metator kept from running on a loaded
+/// machine while limen holds a new window's first buffer for the update
+/// (300 ms from its start), so that limen shows that buffer before the
+/// update finishes (I-T4).
+pub(crate) fn slow_update() {
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    let ms = *MS.get_or_init(|| {
+        std::env::var("METATOR_TEST_SLOW_UPDATE_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    });
+    if ms > 0 {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
+}
+
 /// The names the window manager's other scenes have for assistive
 /// technologies (the backdrop of the overview and the drop hint are not
 /// told: they hold nothing to read or press).

@@ -69,6 +69,28 @@ impl Picture {
 /// background).
 #[test]
 fn a_new_window_never_shows_without_its_frame() {
+    no_window_shows_without_its_frame("first-frame", &[]);
+}
+
+/// I-T4 on a loaded machine, made certain: every update is 400 ms late
+/// (`METATOR_TEST_SLOW_UPDATE_MS`, past limen's 300 ms hold of a new
+/// window's first buffer) and every frame takes 350 ms to paint
+/// (`METATOR_TEST_SLOW_RENDER_MS`, past the frame wait). Before the fix every
+/// new window was shown bare: its node was shown in the update it opened in,
+/// before it had a picture, so limen showed its first buffer when the hold
+/// ran out, before the update that drew its frame had finished.
+#[test]
+fn a_new_window_never_shows_without_its_frame_on_a_loaded_machine() {
+    no_window_shows_without_its_frame(
+        "first-frame-loaded",
+        &[
+            ("METATOR_TEST_SLOW_UPDATE_MS", "400"),
+            ("METATOR_TEST_SLOW_RENDER_MS", "350"),
+        ],
+    );
+}
+
+fn no_window_shows_without_its_frame(name: &'static str, env: &'static [(&'static str, &'static str)]) {
     let Some((bin, scenes)) = setup() else {
         return;
     };
@@ -76,12 +98,12 @@ fn a_new_window_never_shows_without_its_frame() {
         &bin,
         Setup {
             outputs: None,
-            name: "first-frame",
+            name,
             limen_args: &[],
             config: "",
             scenes: Some(&scenes),
             files: &[],
-            env: &[],
+            env,
         },
     );
     s.stub(

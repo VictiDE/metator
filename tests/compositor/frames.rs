@@ -173,6 +173,12 @@ impl Shared {
         }
     }
 
+    /// The size of a scene's last committed picture (1 × 1: its first, before
+    /// it was drawn at a real size).
+    pub fn presented(&self, scene: SceneId) -> Option<(u32, u32)> {
+        self.presented.lock().unwrap().get(&scene).copied()
+    }
+
     /// The late redraws are drawn now: committed, said to metator.
     pub fn finish_late(&self) {
         *self.late.lock().unwrap() = false;
@@ -902,36 +908,141 @@ fn with_reduced_motion_the_overview_cuts() {
     assert!(instant(&log) && log.contains(&Req::Scale(s("w1"), 1.0)));
 }
 
-#[test]
-fn a_new_window_waits_for_its_frames_first_picture() {
-    let (mut h, stage) = Harness::with_stage();
-    h.add_window("w1");
-    let log = h.update();
-    assert!(!log.contains(&Req::Hide(s("w1"))));
-    // The frame's first picture at the window's size misses its update
-    // (a slow renderer): the window is not shown without it.
-    stage.make_late();
-    h.resize("w1", 944, 1020);
-    let log = h.update();
-    let hide = index(&log, &Req::Hide(s("w1")));
-    assert!(
-        hide < index(&log, &Req::UpdateFinish),
-        "hidden in the update that would show it: {log:?}"
-    );
-    assert!(
-        !log.iter().any(|r| matches!(r, Req::SyncNextCommit(_))),
-        "nothing was committed in step"
-    );
-    // Later updates keep it hidden while the frame is not drawn.
-    let log = h.update();
-    assert!(!log.contains(&Req::Show(s("w1"))), "{log:?}");
+/// I-T4, after each update: a framed window's node is shown only while its
+/// frame has a picture at a real size (not the 1 × 1 a frame starts with),
+/// as limen would show them once the update finishes. A node shown before
+/// (a new window's, from the update it opens in) leaves the window's first
+/// buffer to limen's hold, which ends 300 ms into the update that reports it:
+/// limen then showed the window bare until the update finished.
+#[derive(Default)]
+struct ShownWithFrame {
+    /// Whether each window's node is shown (limen shows a node from the
+    /// start), and its frame's decoration surface.
+    visible: HashMap<String, bool>,
+    surfaces: HashMap<String, u32>,
+    /// The updates checked.
+    updates: usize,
+}
 
-    // The frame draws: the window is shown with it.
+impl ShownWithFrame {
+    fn update(&mut self, h: &mut Harness, stage: &Shared) -> Vec<Req> {
+        let log = h.update();
+        self.after(&log, stage);
+        log
+    }
+
+    fn after(&mut self, log: &[Req], stage: &Shared) {
+        self.updates += 1;
+        for r in log {
+            match r {
+                Req::GetNode(w) => {
+                    self.visible.entry(w.clone()).or_insert(true);
+                }
+                Req::Decoration(w, s) => {
+                    self.surfaces.insert(w.clone(), *s);
+                }
+                Req::Show(w) => {
+                    self.visible.insert(w.clone(), true);
+                }
+                Req::Hide(w) => {
+                    self.visible.insert(w.clone(), false);
+                }
+                _ => {}
+            }
+        }
+        for (w, visible) in &self.visible {
+            if !visible {
+                continue;
+            }
+            let picture = self
+                .surfaces
+                .get(w)
+                .and_then(|s| stage.last_scene_on(*s))
+                .and_then(|scene| stage.presented(scene));
+            assert!(
+                picture.is_some_and(|(pw, ph)| pw > 1 && ph > 1),
+                "update {}: {w} is shown with its frame at {picture:?}: {log:?}",
+                self.updates
+            );
+        }
+    }
+
+    fn shown(&self, w: &str) -> bool {
+        self.visible.get(w).copied().unwrap_or(false)
+    }
+}
+
+/// I-T4: a new window is never shown before its frame's first picture,
+/// however late that is: kept hidden from the update it opens in, shown in
+/// the update its frame's first picture at its size is committed in step
+/// with, or in the first update after it was committed late. Frames in
+/// time, frames that miss their update, and frames on a renderer slower
+/// than the frame wait (given up, committed later).
+#[test]
+fn a_new_window_is_never_shown_before_its_frames_first_picture() {
+    let (mut h, stage) = Harness::with_stage();
+    let mut check = ShownWithFrame::default();
+    h.update(); // bindings
+
+    // In time: hidden until the update that commits its frame, shown in it.
+    h.add_window("w1");
+    let log = check.update(&mut h, &stage);
+    assert!(
+        log.contains(&Req::Hide(s("w1"))),
+        "hidden while it has no picture: {log:?}"
+    );
+    h.resize("w1", 944, 1020);
+    let log = check.update(&mut h, &stage);
+    let show = index(&log, &Req::Show(s("w1")));
+    assert!(index(&log, &Req::SyncNextCommit(s("w1"))) < index(&log, &Req::UpdateFinish));
+    assert!(show < index(&log, &Req::UpdateFinish), "{log:?}");
+    assert!(check.shown("w1"));
+
+    // Missing its update: hidden until the frame has drawn.
+    stage.make_late();
+    h.add_window("w2");
+    check.update(&mut h, &stage);
+    h.resize("w2", 600, 500);
+    check.update(&mut h, &stage);
+    check.update(&mut h, &stage);
+    assert!(!check.shown("w2"));
     stage.finish_late();
     h.settle_stage();
-    let log = h.update();
-    assert!(log.contains(&Req::Show(s("w1"))), "{log:?}");
+    check.update(&mut h, &stage);
+    assert!(check.shown("w2"), "shown once its frame has drawn");
+
+    // A renderer slower than the frame wait: given up in its update, shown
+    // once it has committed.
+    stage.make_slow(Duration::from_millis(600));
+    h.add_window("w3");
+    check.update(&mut h, &stage);
+    h.resize("w3", 500, 400);
+    let started = std::time::Instant::now();
+    check.update(&mut h, &stage);
+    assert!(
+        started.elapsed() < Duration::from_millis(550),
+        "the update did not wait for it"
+    );
+    assert!(!check.shown("w3"));
+    while !check.shown("w3") {
+        assert!(started.elapsed() < Duration::from_secs(5), "w3 never shown");
+        std::thread::sleep(Duration::from_millis(20));
+        h.pump();
+        check.update(&mut h, &stage);
+    }
+    stage.finish_slow();
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+/// A window taken over from a metator before (it has a picture when this
+/// one first meets it) is on screen already: it is not hidden for its new
+/// frame.
+#[test]
+fn a_window_met_with_a_picture_is_not_hidden_for_its_frame() {
+    let (mut h, _stage) = Harness::with_stage();
+    h.add_window("w1").dimensions(400, 300, 0);
+    let log = h.update();
+    assert!(!log.contains(&Req::Hide(s("w1"))), "{log:?}");
 }
 
 /// A slow renderer (lavapipe under load): a redraw misses its update and
@@ -973,17 +1084,6 @@ fn a_frame_catching_up_keeps_out_of_step_until_it_has_drawn() {
     h.update();
     assert_eq!(steps(&stage).last(), Some(&true));
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
-}
-
-#[test]
-fn a_window_with_its_frame_in_time_is_never_hidden() {
-    let (mut h, _) = Harness::with_stage();
-    h.add_window("w1");
-    h.update();
-    h.resize("w1", 944, 1020);
-    let log = h.update();
-    assert!(log.contains(&Req::SyncNextCommit(s("w1"))));
-    assert!(!log.contains(&Req::Hide(s("w1"))), "{log:?}");
 }
 
 #[test]
