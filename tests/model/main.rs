@@ -2,6 +2,7 @@
 
 mod attention;
 mod bindings;
+mod decisions;
 mod determinism;
 mod dock;
 mod dock_strip;
