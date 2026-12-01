@@ -108,8 +108,8 @@ Not generated with the model's alphabet: random sequences of right clicks on fra
 Not generated: 50 framed windows against the fake compositor with a stage that paints like scaena on a slow software renderer (every redraw taken at once, finished one after another, 150 ms each), and under the real limen with the real scenes slowed by `METATOR_TEST_SLOW_RENDER_MS` (found in a soak run: limen ended metator for an update not finished in 10 s after a theme change).
 
 - **I-T1** No update waits for the scenes longer than the frame wait (250 ms) and what is owed for it: the commits of the redraws whose `sync_next_commit` went out within the frame wait, waited for together (each within scaena's own bound, 2 s), never one after the other; however many frames a theme change, a rescale or a mode change redraws. Asserted at 1.5 s with the fake (the frame wait and room for a loaded machine) and at metator's watchdog budget (2 s) under limen, through a theme change that resizes every frame, a rescale and two mode changes.
-- **I-T3** Every `update_start` is begun as soon as it is in metator's queue, whichever thread read it (a reader of the connection on a thread of its own, the main loop pausing between its queue and its read).
 - **I-T2** A theme or `[frames]` change restyles at most `chrome::RESTYLES_PER_UPDATE` (8) frames an update, the windows shown first; the others keep their look and sizes (and their windows their insets) until their turn, and every frame has the new theme in the end. No `sync_next_commit` is ever left without its commit (the fake ends the connection for it, as limen does).
+- **I-T3** Every `update_start` is begun as soon as it is in metator's queue, whichever thread read it (a reader of the connection on a thread of its own, the main loop pausing between its queue and its read).
 
 ## Layouts on their own (`layout.rs`)
 
