@@ -1229,3 +1229,150 @@ fn a_restart_does_not_apply_a_rules_column_width_again() {
         Step::Restart,
     ]);
 }
+
+/// A fullscreen window that became the dialog of its own dialog (a loop
+/// of parents: `Parent(Some(5))` wraps to the second live window), on an
+/// output at scale 1. A restarted metator put it 8 px in, at the gaps
+/// (I-R3). Found by
+/// `a_layout_switch_and_back_restores_layouts_without_state` at 60000
+/// cases. It fails on main (0b13da4) as on the sixth revision's branch:
+/// not the pixel grid's (scale 1).
+#[test]
+#[ignore = "pending: a restart moves a fullscreen window in a loop of parents (also on main)"]
+fn a_restart_keeps_a_fullscreen_window_with_a_dialog_in_its_place() {
+    use super::arb::{InfoSpec, OpenSpec, Step};
+    let dialog = Step::Open(OpenSpec {
+        parent: Some(0),
+        modal: false,
+        app: None,
+        title: None,
+        min: Size::default(),
+        max: Size::default(),
+        commit: None,
+        bare: false,
+    });
+    holds(&[
+        add_output(0, 640, 480),
+        plain_open(),
+        Step::Command(Command::ToggleFullscreen),
+        dialog,
+        Step::Info(0, InfoSpec::Parent(Some(5))),
+        Step::Restart,
+    ]);
+}
+
+/// Two outputs, the second at 1.1 beside the first; in stacking mode a
+/// window with a modal dialog made sticky, a move asked by the dialog and
+/// released at once with the pointer on the second output, clicks; then
+/// the first output's slot is filled again by an output that has no size
+/// yet. The focus stayed on a window of the second output while the
+/// focused output became the first (I-F2). Found by
+/// `a_layout_switch_and_back_restores_layouts_without_state` at 60000
+/// cases. It fails on main (0b13da4) as on the sixth revision's branch:
+/// not the pixel grid's (stacking mode: no tiles).
+#[test]
+#[ignore = "pending: focus left on another output when an output without a size replaces one (also on main)"]
+fn the_focused_output_follows_the_focus_when_an_empty_output_comes() {
+    use super::arb::{At, GeomSpec, OpenSpec, Out, Ptr, Req, Step};
+    let opened = |parent: Option<usize>, modal: bool| {
+        Step::Open(OpenSpec {
+            parent,
+            modal,
+            app: None,
+            title: None,
+            min: Size::default(),
+            max: Size::default(),
+            commit: None,
+            bare: false,
+        })
+    };
+    let geom = |w, h, mode, scale, beside| GeomSpec {
+        x: 0,
+        y: 0,
+        w,
+        h,
+        bar: 0,
+        mode,
+        scale,
+        transform: 0,
+        beside,
+    };
+    holds(&[
+        Step::Output(Out::Add {
+            slot: 0,
+            geom: geom(640, 480, (640, 480), 1.0, None),
+            key: 0,
+            identity: Some(0),
+        }),
+        Step::Output(Out::Add {
+            slot: 1,
+            geom: geom(291, 182, (320, 200), 1.1, Some(0)),
+            key: 1,
+            identity: Some(1),
+        }),
+        opened(None, false),
+        Step::Command(Command::ToggleMode),
+        opened(Some(0), true),
+        Step::Command(Command::ToggleSticky),
+        Step::Pointer(Ptr::Move(At {
+            slot: 1,
+            fx: 0.0,
+            fy: 0.0,
+        })),
+        Step::Request(2, Req::Move(1)),
+        Step::Click(0),
+        Step::Pointer(Ptr::OpReleased(1, 0.0)),
+        Step::Click(7),
+        Step::Output(Out::Add {
+            slot: 0,
+            geom: geom(0, 0, (0, 0), 1.0, None),
+            key: 0,
+            identity: None,
+        }),
+    ]);
+}
+
+/// I-L5 (`arrangements_scale`): two columns, the second widened to its
+/// preset of 0.83 and then expanded, on an area of 3771 × 480 and of twice
+/// that: the small one was not half the large one (the first column at
+/// x −0.48, width 650.45; at twice the area at −1300.9, width 1300.9).
+/// metator's layouts are the same on main (0b13da4): not the sixth
+/// revision's.
+#[test]
+#[ignore = "pending: an expanded column does not scale with the area (also on main)"]
+fn an_expanded_column_scales_with_the_area() {
+    use super::layout::{Op, build};
+    let params = LayoutParams {
+        default_width: 0.17248757425257008,
+        gap: 0.0,
+        outer_gap: 0.0,
+        centre: Centre::Never,
+        centre_single: false,
+        presets: layout::Presets::new(&[0.8276408086156924]),
+        master_ratio: 0.1,
+        masters: 0,
+        orientation: layout::Orientation::Left,
+        split_ratio: 0.1,
+    };
+    let ops = [
+        Op::Insert,
+        Op::Insert,
+        Op::Message(Message::CyclePresetWidth(false)),
+        Op::Message(Message::ExpandColumn),
+    ];
+    let area = Rect::new(0.0, 0.0, 3771.0, 480.0);
+    let big = Rect::new(0.0, 0.0, 7542.0, 960.0);
+    let (small, ..) = build(Kind::Columns, &params, &ops, area);
+    let (large, ..) = build(Kind::Columns, &params, &ops, big);
+    let (a, b) = (small.arrange(area, 0.0), large.arrange(big, 0.0));
+    for (x, y) in a.tiles.iter().zip(&b.tiles) {
+        let close = |p: f64, q: f64| (2.0 * p - q).abs() <= 1e-6 * q.abs().max(1.0);
+        assert!(
+            close(x.rect.x, y.rect.x) && close(x.rect.w, y.rect.w),
+            "{:?}: {:?} ×2 is not {:?}",
+            x.window,
+            x.rect,
+            y.rect
+        );
+    }
+}
