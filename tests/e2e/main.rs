@@ -43,6 +43,7 @@ mod stall;
 mod strip;
 mod verbs;
 mod wm2;
+mod x11pop;
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 const LAVAPIPE_ICD: &str = "/usr/share/vulkan/icd.d/lvp_icd.json";

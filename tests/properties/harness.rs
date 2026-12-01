@@ -305,6 +305,7 @@ impl World {
                     min_size: spec.min,
                     max_size: spec.max,
                     pid: None,
+                    placed: None,
                 };
                 self.live.push(id);
                 if spec.bare {

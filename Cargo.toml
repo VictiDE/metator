@@ -43,6 +43,10 @@ mlua = { version = "0.12", features = ["luau", "send"] }
 # Live reload of the scripts' folder: the watcher victi-config already
 # brings in for the configuration files.
 notify = "8"
+# X11 windows that place themselves (`src/x11.rs`): metator reads the
+# session's X display as a second client. Pure Rust; already in the build
+# through scaena. Also the X client of tests/e2e/x11pop.rs.
+x11rb = "0.13"
 
 [dev-dependencies]
 limen-protocols = { path = "../limen-protocols", features = ["client", "server"] }

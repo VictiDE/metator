@@ -78,7 +78,12 @@ impl Model {
         let Some(window) = self.windows.get(&id) else {
             return;
         };
-        if !self.uses_free(window) || window.info.parent.is_some() || window.fullscreen || window.maximized {
+        if !self.uses_free(window)
+            || window.info.parent.is_some()
+            || window.fullscreen
+            || window.maximized
+            || window.info.placed.is_some()
+        {
             return;
         }
         let (Some(app_id), Some(free)) = (window.info.app_id.clone(), window.free) else {
@@ -179,7 +184,7 @@ impl Model {
             .filter(|w| {
                 self.windows
                     .get(w)
-                    .is_some_and(|win| self.uses_free(win) && !win.fullscreen)
+                    .is_some_and(|win| self.uses_free(win) && !win.fullscreen && win.info.placed.is_none())
             })
             .filter_map(|w| self.shown_rect(w))
             .collect()

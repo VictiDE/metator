@@ -15,6 +15,7 @@ mod named;
 mod opening;
 mod outputs;
 mod pixels;
+mod placed;
 mod sizing;
 mod stacking;
 mod states;

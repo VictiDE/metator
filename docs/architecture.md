@@ -37,6 +37,7 @@ metator/
       saved.rs         what a window's tag keeps for a restarted metator,
                        and putting it back
       resume.rs        what the state file keeps for it that tags cannot hold
+      placed.rs        windows that place themselves (X11 notifications)
     layout/
       mod.rs           the Layout trait: windows + area in, rectangles out;
                        the layouts by name (Kind), make, convert
@@ -72,6 +73,8 @@ metator/
     resume_file.rs     the runtime state file a restarted metator reads
     watchdog.rs        says when an update runs long; stacks.rs: every
                        thread's stack for it
+    x11.rs             X11 windows that place themselves: X read as a
+                       second client
     chrome/            what metator draws, with scaena scenes from victi-shell's wm/
       mod.rs           frames, the window menu, the switcher, the overview, the
                        drop hint: their surfaces and their place in the update
@@ -207,6 +210,10 @@ What stacking mode (and floating windows) do beyond a place and a size (`stack/s
 4. Free geometry: a rule's size and position; else, for an app seen before, where its last free window was (see "Free windows"); else, for a floating window, centred over its parent (or its output): until it commits its first size it is proposed 0 × 0 (it picks its own) and centred again on that commit, which limen shows in the same frame as the first buffer. Other windows get a cascade place when they first need one.
    A rule's `snap` puts it in that zone (or maximizes it), `always_on_top` and `all_workspaces` set those flags (the latter makes it free), and `layout` gives its workspace that layout when it is the first window there.
 5. Focus: the new window takes focus if its workspace is shown and no rule says otherwise. On a hidden workspace it is remembered there. Without focus, the view does not scroll to it and in stacking mode it opens behind the focused window.
+
+## Windows that place themselves
+
+X11 notifications, tooltips, menus and override-redirect windows that xwayland-satellite shows as toplevels, and Steam's notification toasts (`model/placed.rs`, `x11.rs`). The satellite (0.8.3) gives a toplevel no position (xdg-shell has none) and moves its X window to its output's corner, so before, such a toast was tiled as a column (948 × 1064 on a 1920 × 1080 output), framed, focused, listed in the dock and the switcher, never on the second output, and re-centred in its slot whenever it changed size. metator now reads X itself (`x11.rs`: a second X client on `DISPLAY`, in its own thread, started with the first window of the satellite; matched by class and title) and marks such a window `WindowInfo::placed` with where it asked to be (global: X's root origin is the outputs' top-left corner). Such a window is shown there at the size it commits, kept on the output under it (moved in, never shrunk), on top, on every workspace of that output; never tiled, framed (it is told the server decorates, so the satellite draws no title bar, and nothing is drawn), focused (clicks, activation, the switcher, the dock), remembered, a magnet, a pointer binding's target, or listed in the socket's `windows` and workspace counts (so the dock's hide rule does not see it). It is put there again at every update, so it follows its own moves (override-redirect windows; a managed window's moves after it is mapped are refused by the satellite) and is never placed anew. Without `DISPLAY` Steam's toasts (app id `steam`, title `notificationtoasts_N_desktop`) go to the focused output's bottom-right corner. Override-redirect windows the satellite makes popups never reach metator; limen places those (its `protocol/popup.rs`). Tested in `tests/model/placed.rs` and `tests/e2e/x11pop.rs` (a real satellite and an x11rb client; skipped where they are missing).
 
 ## Maximize and fullscreen
 

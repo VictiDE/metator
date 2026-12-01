@@ -1451,6 +1451,7 @@ dependencies = [
  "wayland-client",
  "wayland-protocols",
  "wayland-server",
+ "x11rb",
 ]
 
 [[package]]

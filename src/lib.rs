@@ -13,6 +13,8 @@
 //!   switcher and the overview with scaena scenes on metator's surfaces.
 //! - [`script`] runs the user's Luau scripts: layouts, rules, hooks, key
 //!   bindings and actions, sandboxed.
+//! - [`x11`] reads X (as a second X client) for the X11 windows that place
+//!   themselves: notifications, menus, Steam's toasts.
 //!
 //! The binary (`src/main.rs`) only parses arguments, starts logging and the
 //! configuration watcher, and calls [`conn::run`].
@@ -42,5 +44,6 @@ pub mod state_out;
 pub mod transition;
 pub mod watchdog;
 pub mod wire;
+pub mod x11;
 
 pub use conn::{Error, Exit, Options, run};

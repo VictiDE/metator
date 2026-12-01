@@ -292,15 +292,18 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
                     index: i + 1,
                     id: ws.id.0,
                     active: i == output.active,
-                    occupied: !ws.is_empty(),
+                    // Windows that place themselves (X11 notifications) are
+                    // not listed, nor counted (`model::placed`).
+                    occupied: ws.windows.iter().any(|w| !model.is_placed(*w)),
                     urgent: ws.windows.iter().any(|w| model.window(*w).is_some_and(|w| w.urgent)),
                     focused: focused_ws == Some(ws.id),
-                    windows: ws.windows.len(),
+                    windows: ws.windows.iter().filter(|w| !model.is_placed(**w)).count(),
                     layout: ws.layout().name(),
                     layout_state: LayoutState::of(&ws.layout().info()),
                     name: ws.name.clone(),
                     window_ids: ordered(ws)
                         .into_iter()
+                        .filter(|w| !model.is_placed(*w))
                         .filter_map(|w| model.window(w))
                         .map(|w| w.info.identifier.clone())
                         .collect(),
@@ -349,7 +352,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
     for output in model.outputs() {
         for (i, ws) in output.workspaces.iter().enumerate() {
             for id in ordered(ws) {
-                let Some(window) = model.window(id) else {
+                let Some(window) = model.window(id).filter(|w| w.info.placed.is_none()) else {
                     continue;
                 };
                 let rect = model.drawn_rect(id);
