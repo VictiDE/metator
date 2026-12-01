@@ -144,7 +144,8 @@ fn hot_corners_run_once_per_entry_and_not_across_monitors() {
     pointer(&mut s, -50.0, -50.0);
     wait_fired(&mut s, 1, "the top-left corner");
     assert_eq!(corners(&s)["last"]["corner"], "top-left");
-    assert_eq!(s.ipc().request("state")["state"]["mode"], "stacking");
+    // toggle-mode: scrolling, then tiling.
+    assert_eq!(s.ipc().request("state")["state"]["mode"], "tiling");
     // Resting and moving inside it: nothing more.
     pointer(&mut s, 1.0, 2.0);
     still(&mut s, 1, "resting in the corner");
@@ -152,7 +153,7 @@ fn hot_corners_run_once_per_entry_and_not_across_monitors() {
     pointer(&mut s, 400.0, 300.0);
     pointer(&mut s, 0.0, 0.0);
     wait_fired(&mut s, 2, "the top-left corner again");
-    assert_eq!(s.ipc().request("state")["state"]["mode"], "tiling");
+    assert_eq!(s.ipc().request("state")["state"]["mode"], "stacking");
 
     // Across to the other monitor along the top, at the speed of a quick
     // hand (a step of 30 px every few milliseconds) and slowly (5 px a

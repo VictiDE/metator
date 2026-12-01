@@ -215,7 +215,7 @@ fn windows_are_dragged_across_outputs() {
     wait_outputs(&mut s, "a on HEADLESS-2", |o| (o[0].1, o[1].1, o[2].1) == (1, 1, 1));
 
     // Stacking: b from HEADLESS-1 onto HEADLESS-3, exactly where dropped.
-    ipc.request("action toggle-mode");
+    ipc.request("action set-mode stacking");
     s.settle();
     let st = s.settle();
     let [x, y, w, h] = rect(&st, "b");

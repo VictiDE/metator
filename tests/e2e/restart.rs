@@ -102,7 +102,7 @@ fn a_restart_keeps_the_mode_however_soon_after_it_changed() {
     // The socket's action is taken in the next update: until the model has
     // it, then killed at once.
     let toggled_to = |s: &mut Session, want: &str| {
-        s.ipc().request("action toggle-mode");
+        s.ipc().request(&format!("action set-mode {want}"));
         let until = Instant::now() + Duration::from_secs(10);
         while mode(s) != want {
             assert!(Instant::now() < until, "the mode did not become {want}");
@@ -125,11 +125,13 @@ fn a_restart_keeps_the_mode_however_soon_after_it_changed() {
             std::thread::sleep(Duration::from_millis(20));
         }
     };
-    // No window: only the state file can keep it.
-    toggled_to(&mut s, "tiling");
-    s.stop_metator(libc::SIGKILL);
-    s.spawn_metator();
-    comes_back(&mut s, "tiling");
+    // No window: only the state file can keep it, each of the modes.
+    for want in ["scrolling", "tiling"] {
+        toggled_to(&mut s, want);
+        s.stop_metator(libc::SIGKILL);
+        s.spawn_metator();
+        comes_back(&mut s, want);
+    }
     // Windows: their tags keep it, the state file gone.
     s.open_window("a", "4080c0");
     s.open_window("b", "c08040");
@@ -138,7 +140,7 @@ fn a_restart_keeps_the_mode_however_soon_after_it_changed() {
             .as_array()
             .map_or(0, Vec::len)
     };
-    for want in ["stacking", "tiling", "stacking"] {
+    for want in ["stacking", "tiling", "scrolling", "stacking"] {
         // The windows are back (their tags read) before the next toggle.
         let until = Instant::now() + Duration::from_secs(20);
         while windows(&mut s) < 2 {

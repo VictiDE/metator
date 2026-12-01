@@ -156,6 +156,14 @@ fn ipc_action_names_are_the_names_metator_toml_uses() {
     );
     assert!(parse("toggle-maximize", &[String::from("1")]).is_err());
     assert!(parse("next-layout", &[String::from("1")]).is_err());
+    assert!(parse("set-mode", &[String::from("columns")]).is_err());
+    assert!(parse("set-mode", &[]).is_err());
+    assert_eq!(
+        parse("set-mode", &[String::from("stacking")]),
+        Ok(Action::SetMode {
+            mode: victi_config::Mode::Stacking
+        })
+    );
     assert!(parse("nope", &[]).is_err());
 }
 

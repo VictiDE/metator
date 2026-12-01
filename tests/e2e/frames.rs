@@ -221,7 +221,7 @@ fn frames_under_limen() {
     // the window had, so the content shrinks by the title bar.
     let full = expected(Look::Full);
     let mut ipc = s.ipc();
-    ipc.request("action toggle-mode");
+    ipc.request("action set-mode stacking");
     let st = s.wait_for("titled frames", |st| {
         frame_of(st, "a") == Some(full) && frame_of(st, "b") == Some(full) && content(st, "b")[1] == 670
     });

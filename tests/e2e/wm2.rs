@@ -467,7 +467,7 @@ fn the_wm_scenes_follow_the_appearance() {
         s.picture("tabbed-column");
 
         // A free window dragged against the left edge: the zone's preview.
-        act(&mut s, &mut ipc, "toggle-mode", |st| st["mode"] == "stacking");
+        act(&mut s, &mut ipc, "set-mode stacking", |st| st["mode"] == "stacking");
         let st = s.settle();
         let [x, y, w, _] = rect(&st, "c");
         drag(&mut s, (x as f64 + w as f64 / 3.0, y as f64 - 16.0), (1.0, 360.0), 10);

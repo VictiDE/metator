@@ -33,6 +33,7 @@ mod gestures;
 mod maximize;
 mod menu;
 mod mode_burst;
+mod modes;
 mod objects;
 mod outputs;
 mod polish;
@@ -537,7 +538,7 @@ fn metator_under_limen() {
     // The shell's view.
     let mut ipc = s.ipc();
     let state = &ipc.request("state")["state"];
-    assert_eq!(state["mode"], "tiling");
+    assert_eq!(state["mode"], "scrolling");
     assert_eq!(state["focus"]["app_id"], "b");
     assert_eq!(
         state["outputs"][0]["usable_area"],
@@ -568,7 +569,7 @@ fn metator_under_limen() {
     assert_eq!(rect(&st, "a"), [644, 40, 628, 672]);
 
     // Stacking: windows stay where they are; Super + drag moves exactly.
-    ipc.request("action toggle-mode");
+    ipc.request("action set-mode stacking");
     events.until("the mode", |e| e["event"] == "mode" && e["mode"] == "stacking");
     s.settle();
     let st = s.super_drag(BTN_LEFT, (300.0, 300.0), (400.0, 350.0));

@@ -81,8 +81,9 @@ fn a_burst_of_mode_toggles_while_the_scenes_are_late_keeps_metator() {
     });
     assert_eq!(ipc.request("state")["state"]["mode"], "stacking");
 
-    // 50 toggles, none waited for.
-    for _ in 0..50 {
+    // 51 toggles, none waited for (three modes: stacking, scrolling,
+    // tiling, stacking...).
+    for _ in 0..51 {
         s.key(KEY_LEFTMETA, true);
         s.key(KEY_SPACE, true);
         s.key(KEY_SPACE, false);
@@ -107,9 +108,9 @@ fn a_burst_of_mode_toggles_while_the_scenes_are_late_keeps_metator() {
         st["wm"]["bound"] == true && ["a", "b"].iter().all(|w| frame_of(st, w) == Some(full))
     });
     assert_eq!(s.starts, 1, "metator was started again: {st}");
-    // An even number of toggles: the mode it had.
+    // A multiple of three toggles: the mode it had.
     let mode = ipc.request("state")["state"]["mode"].clone();
-    assert_eq!(mode, "stacking", "after 50 toggles");
+    assert_eq!(mode, "stacking", "after 51 toggles");
     let log = std::fs::read_to_string(s.out.join("metator.log")).unwrap_or_default();
     assert!(
         !log.contains("ended the connection") && !log.contains("Protocol error"),
