@@ -406,8 +406,18 @@ impl Session {
             let _ = child.kill();
             let _ = child.wait();
         }
+        // A stub is a window or a layer surface (`--layer NAME=…`, whose
+        // namespace is its name): both gone from limen's state. Before, a
+        // layer stub was not waited for at all, and the window menu's test
+        // right-clicked while limen still had the closed exclusive layer
+        // (the grab refused, no menu: once under load, 2026-12-01).
         let id = name.to_owned();
-        self.wait_for(&format!("{name} to go"), move |s| window(s, &id).is_none());
+        self.wait_for(&format!("{name} to go"), move |s| {
+            window(s, &id).is_none()
+                && !s["layers"]
+                    .as_array()
+                    .is_some_and(|l| l.iter().any(|l| l["namespace"] == id.as_str()))
+        });
     }
 
     /// Super + drag with a button from one point to another.
