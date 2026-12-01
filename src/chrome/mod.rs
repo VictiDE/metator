@@ -58,7 +58,7 @@ pub mod switcher;
 mod bindings;
 mod input;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
@@ -152,9 +152,12 @@ impl std::fmt::Display for Part {
 }
 
 /// How long a new window is kept hidden at most while its frame's first
-/// picture is late: past it the window shows without its frame rather than
-/// not at all.
-pub const HOLD_FOR_FRAME: Duration = Duration::from_millis(1500);
+/// picture is late, from the window's first picture: past it the window
+/// shows without its frame rather than not at all. A safety net for a frame
+/// that never comes, not a bound on a slow renderer: first frames took up
+/// to 7 s on lavapipe at a load of 27 (in a soak run), and a window must not show
+/// bare for want of waiting (I-T4). Before, 1.5 s.
+pub const HOLD_FOR_FRAME: Duration = Duration::from_secs(10);
 /// How often a held window's frame is looked at.
 const HELD_CHECK: Duration = Duration::from_millis(40);
 
@@ -447,8 +450,21 @@ pub struct Chrome {
     /// picture until the new frame has drawn one.
     retired: Vec<(WindowId, WlSurface, LimenDecorationV1)>,
     /// New windows kept hidden until their frame's first picture, since
-    /// when.
+    /// when (their own first picture).
     held: BTreeMap<WindowId, Instant>,
+    /// Windows that came without a picture of their own and have not been
+    /// on screen with their frame yet: hidden from their first update until
+    /// their frame's first picture at their size is committed, in step with
+    /// the update that shows them or before it (I-T4). Showing such a
+    /// window's node before that would leave the window to limen's hold of
+    /// its first buffer, which ends 300 ms into the update that reports it:
+    /// an update longer than that (the frame wait and a loaded machine)
+    /// showed the window bare for a frame.
+    unseen: BTreeSet<WindowId>,
+    /// Windows hidden in this update for want of their frame that the
+    /// targets would show: shown at the end of the update if their frame
+    /// has committed by then.
+    to_show: BTreeSet<WindowId>,
     revival: revive::Revival<Part>,
     /// A wake-up asked for this time ([`ChromeMessage::Wake`]).
     timer: Option<Instant>,
@@ -628,6 +644,8 @@ impl Chrome {
             clips: BTreeMap::new(),
             retired: Vec::new(),
             held: BTreeMap::new(),
+            unseen: BTreeSet::new(),
+            to_show: BTreeSet::new(),
             revival: revive::Revival::default(),
             timer: None,
         }
@@ -1396,6 +1414,8 @@ impl Wm {
         self.release_held();
         self.pick_restyles(&targets);
         let active = self.chrome.active();
+        let now = Instant::now();
+        self.chrome.to_show.clear();
         let mut decided = BTreeMap::new();
         for (id, target) in targets.windows.iter_mut() {
             let info = self.model.window(*id).map(|w| &w.info);
@@ -1439,8 +1459,31 @@ impl Wm {
             if let Some(rect) = &mut target.rect {
                 *rect = insets.inner_rect(*rect);
             }
+            // A window first met without a picture of its own is new: it
+            // waits for its frame's first picture (I-T4). One met with a
+            // picture (taken over from a metator before) is on screen
+            // already. With nothing of ours round it, it waits for nothing.
+            let has_picture = self
+                .mirror
+                .windows
+                .get(id)
+                .and_then(|w| w.dimensions)
+                .is_some_and(|d| d.w > 0 && d.h > 0);
+            if look.is_none() {
+                self.chrome.unseen.remove(id);
+            } else if !self.chrome.sent_insets.contains_key(id) && !has_picture {
+                self.chrome.unseen.insert(*id);
+            }
+            // Its own picture is there and the frame's is not yet: the hold's
+            // time runs from now (`release_held`).
+            if self.chrome.unseen.contains(id) && has_picture {
+                self.chrome.held.entry(*id).or_insert(now);
+            }
             // Kept hidden until its frame has drawn (see `chrome_sync`).
-            if self.chrome.held.contains_key(id) {
+            if look.is_some() && (self.chrome.held.contains_key(id) || self.chrome.unseen.contains(id)) {
+                if target.visible {
+                    self.chrome.to_show.insert(*id);
+                }
                 target.visible = false;
             }
             decided.insert(*id, Decision { framed, look, insets });
@@ -1523,6 +1566,7 @@ impl Wm {
         for id in late {
             tracing::warn!("window {}: shown without its frame, which has not drawn in time", id.0);
             self.chrome.held.remove(&id);
+            self.chrome.unseen.remove(&id);
             if let Some(f) = self.chrome.frames.get_mut(&id) {
                 f.fresh = false;
             }
@@ -1603,6 +1647,10 @@ impl Wm {
                 if in_step {
                     f.shown = true;
                     f.fresh = false;
+                    // Its frame's picture is committed with this update: the
+                    // window shows with it (below).
+                    self.chrome.unseen.remove(&id);
+                    self.chrome.held.remove(&id);
                 } else if f.fresh {
                     // A window that has never been on screen waits for its
                     // frame's first picture: limen would show its first
@@ -1637,6 +1685,20 @@ impl Wm {
             }
             if !in_step {
                 tracing::debug!("frame of window {}: {outcome:?}", id.0);
+            }
+        }
+        // Windows hidden at the start of this update for want of their
+        // frame whose frame has committed now: shown with it, in this update.
+        for id in std::mem::take(&mut self.chrome.to_show) {
+            if self.chrome.held.contains_key(&id) || self.chrome.unseen.contains(&id) {
+                continue;
+            }
+            if let Some(w) = self.mirror.windows.get_mut(&id)
+                && let Some(node) = &w.node
+                && !w.sent.visible
+            {
+                node.show();
+                w.sent.visible = true;
             }
         }
         // The decorations of stopped frames go once the new frame has drawn
@@ -1764,6 +1826,7 @@ impl Wm {
                 f.shown = true;
                 f.fresh = false;
                 self.chrome.held.remove(&id);
+                self.chrome.unseen.remove(&id);
             }
         }
     }
@@ -1823,7 +1886,7 @@ impl Wm {
                 }
                 // A window that has not been on screen yet (or is held for
                 // its frame already) shows with the frame's first picture.
-                let fresh = dims.is_none() || self.chrome.held.contains_key(&id);
+                let fresh = dims.is_none() || self.chrome.held.contains_key(&id) || self.chrome.unseen.contains(&id);
                 self.make_frame(id, fresh, qh);
             }
             let scale = self.window_scale(id);
@@ -2118,6 +2181,7 @@ impl Wm {
         self.chrome.clip_instant.remove(&id);
         self.chrome.clips.remove(&id);
         self.chrome.held.remove(&id);
+        self.chrome.unseen.remove(&id);
         if let Some((_, path)) = self.chrome.icon_files.remove(&id) {
             let _ = std::fs::remove_file(path);
         }
