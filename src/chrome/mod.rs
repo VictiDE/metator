@@ -28,9 +28,13 @@
 //! 3. [`Wm::chrome_sync`], after focus: decoration mode, frames created,
 //!    offset, clip, the frames redrawn at the size the windows committed
 //!    with `sync_next_commit` in this same update, the shell surfaces
-//!    placed and focused. It waits for the redrawn frames (200 ms at most)
-//!    before `update_finish`, so a window and its frame change size in the
-//!    same frame on screen.
+//!    placed and focused. It waits for the redrawn frames (the frame wait,
+//!    250 ms, for all of them together) before `update_finish`, so a window
+//!    and its frame change size in the same frame on screen; a redraw not
+//!    done by then is given up, unless its `sync_next_commit` went out, whose
+//!    commit is then waited for (`Wm::wait_for_frames`). A new theme
+//!    restyles a few frames an update (`Wm::pick_restyles`). Nothing in an
+//!    update waits for a scene's thread (found in a soak run).
 //!
 //! What windows report goes the other way: a committed size becomes an
 //! outer size (plus the insets sent), size hints likewise, direct positions
@@ -185,6 +189,83 @@ struct Frame {
     a11y_name: String,
     /// Where its surface is on the screen, as last said to them.
     a11y_at: Option<(i32, i32)>,
+    /// The sizes it is drawn with: the chrome's, or until its turn to be
+    /// drawn again after the theme or `[frames]` changed, the ones before
+    /// ([`Wm::pick_restyles`]). Its window's insets follow them, so the
+    /// window and its old frame keep fitting meanwhile.
+    metrics: Metrics,
+    /// The theme or `[frames]` changed since it was drawn: drawn again at
+    /// its turn ([`RESTYLES_PER_UPDATE`] an update).
+    stale: bool,
+    /// Its turn has come: drawn again in this update with the theme.
+    restyle: bool,
+}
+
+/// How many frames are drawn again for a new theme or `[frames]` in one
+/// update; the others keep their look (and their window its insets) until a
+/// later update. Fifty frames redrawn at once on a software renderer took
+/// seconds, inside one update (found in a soak run).
+pub const RESTYLES_PER_UPDATE: usize = 8;
+
+/// Whether a redraw paired with an update sent its `sync_next_commit`.
+///
+/// scaena runs the closure a redraw in step is given right before that
+/// frame's commit, on the scene's render thread. Once the closure has sent
+/// `sync_next_commit`, the update must not finish before that commit (limen
+/// ends the window manager otherwise); a closure that has not run yet when
+/// the update stops waiting must send nothing. The claim decides it once,
+/// whichever comes first: [`Claim::sync`] in the closure, [`Claim::abandon`]
+/// in the update.
+#[derive(Default)]
+struct Claim(std::sync::atomic::AtomicU8);
+
+impl Claim {
+    const OPEN: u8 = 0;
+    const SYNCED: u8 = 1;
+    const ABANDONED: u8 = 2;
+
+    /// The closure: whether it may send `sync_next_commit`.
+    fn sync(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        self.0
+            .compare_exchange(Self::OPEN, Self::SYNCED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+
+    /// The update: whether the closure will send nothing (it had not run).
+    fn abandon(&self) -> bool {
+        use std::sync::atomic::Ordering;
+        self.0
+            .compare_exchange(Self::OPEN, Self::ABANDONED, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+            || self.0.load(Ordering::Acquire) == Self::ABANDONED
+    }
+}
+
+/// A redraw in step with an update: its window, the ticket, the claim.
+type InStep = (WindowId, Box<dyn Ticket>, std::sync::Arc<Claim>);
+
+/// How often the update looks at the redraws it waits for.
+const POLL: Duration = Duration::from_millis(1);
+
+/// `METATOR_TEST_SLOW_RENDER_MS=N` (tests): every redraw paired with an
+/// update takes N ms longer to paint, one at a time in the whole process,
+/// before its commit is decided: a software renderer on a loaded machine,
+/// where frames queue up behind one another (found in a soak run, first frames
+/// 6.5 to 7 s late on lavapipe at a load of 15 to 27).
+fn slow_render() {
+    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    static RENDERER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let ms = *MS.get_or_init(|| {
+        std::env::var("METATOR_TEST_SLOW_RENDER_MS")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(0)
+    });
+    if ms > 0 {
+        let _one_at_a_time = RENDERER.lock().unwrap_or_else(|p| p.into_inner());
+        std::thread::sleep(Duration::from_millis(ms));
+    }
 }
 
 /// The names the window manager's other scenes have for assistive
@@ -327,7 +408,7 @@ pub struct Chrome {
     pending_settings: Option<ChromeSettings>,
     pending_appearance: Option<Appearance>,
     theme_changed: bool,
-    tickets: Vec<(WindowId, Box<dyn Ticket>)>,
+    tickets: Vec<InStep>,
     /// Redraws that do not wait (catching up), kept until they are done.
     catching_up: Vec<(WindowId, Box<dyn Ticket>)>,
     pub(crate) input: input::Input,
@@ -986,7 +1067,13 @@ impl Wm {
                     self.close_menu();
                 }
                 if let Some(frame) = self.chrome.frames.remove(&id) {
-                    self.chrome.tickets.retain(|(w, _)| *w != id);
+                    self.chrome.tickets.retain(|(w, _, claim)| {
+                        // Its decoration goes: nothing more is sent on it.
+                        *w != id || {
+                            claim.abandon();
+                            false
+                        }
+                    });
                     self.chrome.catching_up.retain(|(w, _)| *w != id);
                     self.chrome.input.forget_frame(id);
                     // A window waiting for this frame's first picture waits
@@ -1121,9 +1208,10 @@ impl Wm {
                 self.chrome.appearance.font_size,
             );
             self.chrome.settings = settings;
-            // Every frame is drawn again with the new metrics.
+            // Every frame is drawn again with the new metrics, a few at a
+            // time (`pick_restyles`).
             for f in self.chrome.frames.values_mut() {
-                f.drawn = None;
+                f.stale = true;
             }
         }
         if let Some(appearance) = self.chrome.pending_appearance.take() {
@@ -1135,7 +1223,7 @@ impl Wm {
             self.chrome.appearance = appearance;
             self.chrome.theme_changed = true;
             for f in self.chrome.frames.values_mut() {
-                f.drawn = None;
+                f.stale = true;
             }
         }
         if !self.chrome.active() {
@@ -1281,6 +1369,7 @@ impl Wm {
     pub(crate) fn chrome_prepare(&mut self, mut targets: Targets) -> Targets {
         self.poll_frames();
         self.release_held();
+        self.pick_restyles(&targets);
         let active = self.chrome.active();
         let mut decided = BTreeMap::new();
         for (id, target) in targets.windows.iter_mut() {
@@ -1318,7 +1407,10 @@ impl Wm {
             } else {
                 None
             };
-            let insets = look.map_or(Insets::NONE, |l| Insets::of(l, &self.chrome.metrics));
+            // The sizes its frame is drawn with (the old ones until its
+            // turn to be drawn again comes).
+            let metrics = self.chrome.frames.get(id).map_or(self.chrome.metrics, |f| f.metrics);
+            let insets = look.map_or(Insets::NONE, |l| Insets::of(l, &metrics));
             if let Some(rect) = &mut target.rect {
                 *rect = insets.inner_rect(*rect);
             }
@@ -1353,6 +1445,43 @@ impl Wm {
     /// The output the overview is open on, if it is.
     pub(crate) fn chrome_overview_output(&self) -> Option<crate::model::OutputId> {
         self.chrome.overview_output.filter(|_| self.chrome.overview.open)
+    }
+
+    /// After the theme or `[frames]` changed: the frames whose turn it is
+    /// to be drawn again with it, [`RESTYLES_PER_UPDATE`] at most, those of
+    /// windows shown first; the next update is asked for while some are left.
+    /// The others keep their look and their sizes (and their windows their
+    /// insets) meanwhile, so nothing is out of place, only not restyled yet.
+    fn pick_restyles(&mut self, targets: &Targets) {
+        let current = self.chrome.metrics;
+        let shown = |id: &WindowId| targets.windows.get(id).is_some_and(|t| t.visible);
+        let mut order: Vec<WindowId> = self
+            .chrome
+            .frames
+            .iter()
+            .filter(|(_, f)| f.stale || f.metrics != current)
+            .map(|(id, _)| *id)
+            .collect();
+        if order.is_empty() {
+            return;
+        }
+        order.sort_by_key(|id| !shown(id));
+        for id in order.iter().take(RESTYLES_PER_UPDATE) {
+            if let Some(f) = self.chrome.frames.get_mut(id) {
+                f.metrics = current;
+                f.stale = false;
+                f.restyle = true;
+                f.drawn = None;
+            }
+        }
+        if order.len() > RESTYLES_PER_UPDATE {
+            tracing::debug!(
+                "chrome: {} frames drawn again with the new theme in this update, {} left",
+                RESTYLES_PER_UPDATE,
+                order.len() - RESTYLES_PER_UPDATE
+            );
+            self.manager.update_dirty();
+        }
     }
 
     /// Windows held for their frame that waited long enough are shown
@@ -1435,17 +1564,7 @@ impl Wm {
             self.manager.update_dirty();
         }
         // Every redrawn frame is on the wire before the update finishes.
-        let deadline = Instant::now() + frame_wait();
-        for (id, mut ticket) in std::mem::take(&mut self.chrome.tickets) {
-            let left = deadline.saturating_duration_since(Instant::now());
-            self.watchdog
-                .step(format!("waiting for the frame of window {} at its new size", id.0));
-            let outcome = ticket.wait(left);
-            tracing::trace!(
-                "frame of window {}: {outcome:?} after {:.1} ms",
-                id.0,
-                (Instant::now() - (deadline - frame_wait())).as_secs_f64() * 1000.0
-            );
+        for (id, outcome) in self.wait_for_frames() {
             // Unchanged: nothing was committed for this redraw, so the
             // frame is drawn at its size only if its last picture has it
             // (a scene that has not drawn yet must not count, or the
@@ -1508,6 +1627,86 @@ impl Wm {
         }
     }
 
+    /// Waits for this update's redraws in step, together, for the frame wait
+    /// at most (250 ms): how each went.
+    ///
+    /// What is not done by then is either given up or waited for, and
+    /// nothing longer: a redraw whose closure has not run is given up (its
+    /// claim abandoned, it commits later as an ordinary frame and catches up
+    /// at the next update); one whose closure has sent `sync_next_commit`
+    /// owes limen its commit before `update_finish`, which scaena makes
+    /// within its own bound (2 s, without a new buffer if the frame is not
+    /// there by then). Those are waited for at the same time, each on a
+    /// thread of its own for the update's duration, so the update waits
+    /// for the slowest of them, not for their sum. Before, the redraws were
+    /// waited for one after the other, each past the frame wait for as long
+    /// as scaena's late path took: a theme change redrawing every frame
+    /// on a slow renderer kept the update open more than 10 s, and limen
+    /// ended metator (found in a soak run).
+    fn wait_for_frames(&mut self) -> Vec<(WindowId, Committed)> {
+        let tickets = std::mem::take(&mut self.chrome.tickets);
+        if tickets.is_empty() {
+            return Vec::new();
+        }
+        let started = Instant::now();
+        let deadline = started + frame_wait();
+        self.watchdog
+            .step(format!("waiting for {} frames at their new size", tickets.len()));
+        let mut waits: Vec<(InStep, Option<Committed>)> = tickets.into_iter().map(|t| (t, None)).collect();
+        loop {
+            let mut open = 0;
+            for ((_, ticket, _), outcome) in waits.iter_mut().filter(|(_, o)| o.is_none()) {
+                *outcome = ticket.poll();
+                open += usize::from(outcome.is_none());
+            }
+            if open == 0 || Instant::now() >= deadline {
+                break;
+            }
+            std::thread::sleep(POLL);
+        }
+        // Past the frame wait: given up, unless its closure ran first.
+        let mut owed = 0;
+        for ((_, _, claim), outcome) in waits.iter_mut().filter(|(_, o)| o.is_none()) {
+            if claim.abandon() {
+                *outcome = Some(Committed::TimedOut);
+            } else {
+                owed += 1;
+            }
+        }
+        if owed > 0 {
+            self.watchdog
+                .step(format!("waiting for the commits of {owed} late frames"));
+            std::thread::scope(|scope| {
+                for ((_, ticket, _), outcome) in waits.iter_mut().filter(|(_, o)| o.is_none()) {
+                    let late = move || *outcome = Some(ticket.wait(Duration::ZERO));
+                    let spawned = std::thread::Builder::new()
+                        .name("metator-late-frame".into())
+                        .stack_size(256 << 10)
+                        .spawn_scoped(scope, late);
+                    if let Err(e) = spawned {
+                        tracing::warn!("chrome: no thread to wait for a late frame ({e})");
+                    }
+                }
+            });
+            // A thread that could not be started: waited for here.
+            for ((_, ticket, _), outcome) in waits.iter_mut().filter(|(_, o)| o.is_none()) {
+                *outcome = Some(ticket.wait(Duration::ZERO));
+            }
+            tracing::debug!(
+                "chrome: {owed} late frames committed {:.0} ms into the update's wait",
+                started.elapsed().as_secs_f64() * 1000.0
+            );
+        }
+        waits
+            .into_iter()
+            .map(|((id, _, _), outcome)| {
+                let outcome = outcome.unwrap_or(Committed::TimedOut);
+                tracing::trace!("frame of window {}: {outcome:?}", id.0);
+                (id, outcome)
+            })
+            .collect()
+    }
+
     /// Redraws that missed their update and windows held for their frame:
     /// what has been drawn since. At the start of an update, before what is
     /// shown is decided.
@@ -1550,7 +1749,7 @@ impl Wm {
             return false;
         };
         let want = f.drawn.map(|(look, inner, _)| {
-            let p = geometry::placement(look, &self.chrome.metrics, inner);
+            let p = geometry::placement(look, &f.metrics, inner);
             (at_least_one(p.size.w), at_least_one(p.size.h))
         });
         want.is_some() && stage.presented(f.scene, 0) == want
@@ -1612,7 +1811,9 @@ impl Wm {
             } else {
                 Vec::new()
             };
-            let theme = if self.chrome.theme_changed {
+            // The theme goes with the frame's turn to be drawn again
+            // (`pick_restyles`).
+            let theme = if self.chrome.frames.get(&id).is_some_and(|f| f.restyle) {
                 self.chrome.theme_values()
             } else {
                 Vec::new()
@@ -1647,8 +1848,10 @@ impl Wm {
                     inner.h.min(c.h - i.vertical()).max(1),
                 );
             }
+            frame.restyle = false;
+            let metrics = frame.metrics;
             let mut values = frame_values(
-                &chrome.metrics,
+                &metrics,
                 &chrome.settings.buttons,
                 look,
                 inner,
@@ -1660,7 +1863,7 @@ impl Wm {
             );
             values.extend(theme);
             values.extend(tabs);
-            let p = geometry::placement(look, &chrome.metrics, inner);
+            let p = geometry::placement(look, &metrics, inner);
             if frame.offset != Some(p.offset) {
                 frame.decoration.set_offset(p.offset.x, p.offset.y);
                 frame.offset = Some(p.offset);
@@ -1695,15 +1898,23 @@ impl Wm {
                     chrome.catching_up.push((id, ticket));
                 } else {
                     let decoration = frame.decoration.clone();
+                    let claim = std::sync::Arc::new(Claim::default());
+                    let ours = claim.clone();
                     let ticket = stage.resize(
                         frame.scene,
                         0,
                         size,
                         scale,
                         &values,
-                        Some(Box::new(move || decoration.sync_next_commit())),
+                        Some(Box::new(move || {
+                            slow_render();
+                            // Only while the update still waits for it.
+                            if ours.sync() {
+                                decoration.sync_next_commit();
+                            }
+                        })),
                     );
-                    chrome.tickets.push((id, ticket));
+                    chrome.tickets.push((id, ticket, claim));
                 }
                 frame.drawn = Some(now);
             } else if !values.is_empty() {
@@ -1711,7 +1922,7 @@ impl Wm {
             }
             // The content's corners follow the frame's; without a frame
             // (maximized), only a window larger than its slot is clipped.
-            let clip = geometry::clip(look, &chrome.metrics, inner)
+            let clip = geometry::clip(look, &metrics, inner)
                 .map(|c| {
                     if target.maximized {
                         Clip { radii: [0.0; 4], ..c }
@@ -1826,6 +2037,10 @@ impl Wm {
                         shown: false,
                         a11y_name,
                         a11y_at: None,
+                        // Started with the theme and the sizes of now.
+                        metrics: self.chrome.metrics,
+                        stale: false,
+                        restyle: false,
                     },
                 );
             }
@@ -1882,7 +2097,13 @@ impl Wm {
             let _ = std::fs::remove_file(path);
         }
         self.chrome.revival.forget(Part::Frame(id));
-        self.chrome.tickets.retain(|(w, _)| *w != id);
+        self.chrome.tickets.retain(|(w, _, claim)| {
+            // Its decoration goes: nothing more is sent on it.
+            *w != id || {
+                claim.abandon();
+                false
+            }
+        });
         self.chrome.catching_up.retain(|(w, _)| *w != id);
         let (gone, kept): (Vec<_>, Vec<_>) = std::mem::take(&mut self.chrome.retired)
             .into_iter()
@@ -2550,15 +2771,22 @@ impl Wm {
         if let Some(stage) = self.chrome.stage.as_mut() {
             if resize {
                 let shell_proxy = shell.shell.clone();
+                let claim = std::sync::Arc::new(Claim::default());
+                let ours = claim.clone();
                 let t = stage.resize(
                     shell.scene,
                     0,
                     (at_least_one(rect.w), at_least_one(rect.h)),
                     scale,
                     &values,
-                    Some(Box::new(move || shell_proxy.sync_next_commit())),
+                    Some(Box::new(move || {
+                        // Only while the update still waits for it.
+                        if ours.sync() {
+                            shell_proxy.sync_next_commit();
+                        }
+                    })),
                 );
-                self.chrome.tickets.push((WindowId(0), t));
+                self.chrome.tickets.push((WindowId(0), t, claim));
             } else {
                 stage.set(shell.scene, &values);
             }
