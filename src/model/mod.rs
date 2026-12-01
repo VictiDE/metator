@@ -1065,6 +1065,8 @@ impl Model {
 
     /// Lays everything out and says where every window should be.
     pub fn targets(&mut self) -> Targets {
+        self.named_fresh.clear();
+        self.carry_grabbed();
         self.settle_sticky();
         self.note_shown();
         self.arrange();

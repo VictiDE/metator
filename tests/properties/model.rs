@@ -733,8 +733,10 @@ proptest! {
             return Ok(());
         }
         let window = world.model.window(id).expect("live").clone();
-        if window.maximized || window.snapped.is_some() || window.fullscreen {
-            // Grabbing those takes them out of their state at once.
+        if window.fullscreen {
+            // A fullscreen window is not grabbed. A maximized or snapped
+            // one is: it comes out of its state only once dragged, and a
+            // cancelled drag gives the state back.
             return Ok(());
         }
         let before = arrangement(&world.targets());
