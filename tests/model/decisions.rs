@@ -521,3 +521,45 @@ fn model_with_two() -> Model {
     });
     model
 }
+
+/// Found in a soak run: six windows in dwindle on 1536 × 864 at 1.25 made a
+/// tile 1 × 24 (`s11 [1525, 832, 1, 24]`), on 819 × 614 at 1.25 one 1 × 16,
+/// on 931 × 698 at 1.1 one 17 × 50: each split halved what was left, with
+/// no smallest size. With the minimum tile (I-L10) every tile of dwindle and
+/// spiral is at least the minimum each way, to the output's pixel grid (its
+/// snapped edges may take two grid steps), inside the output, however many
+/// windows the splits are asked for.
+#[test]
+fn dwindle_and_spiral_make_no_tile_below_the_minimum() {
+    for (width, height, scale) in [(1536, 864, 150), (819, 614, 150), (931, 698, 132)] {
+        for kind in [Kind::Dwindle, Kind::Spiral] {
+            for windows in [6, 9, 14] {
+                let mut model = Model::new(Mode::Tiling, LayoutParams::default());
+                model.apply(Input::OutputAdded {
+                    id: OutputId(1),
+                    key: "HEADLESS-1".into(),
+                    area: IRect::new(0, 0, width, height),
+                });
+                model.apply(Input::OutputScale { id: OutputId(1), scale });
+                command(&mut model, Command::SetLayout(kind));
+                for n in 1..=windows {
+                    add(&mut model, n);
+                }
+                let targets = model.targets();
+                let step = metator::grid::step_of(scale);
+                let least = metator::layout::MIN_TILE as i32 - 2 * step - 1;
+                for n in 1..=windows {
+                    let r = rect(&targets, n);
+                    assert!(
+                        r.w >= least && r.h >= least,
+                        "{kind:?}, {windows} windows on {width} × {height} at {scale}/120: window {n} at {r:?}"
+                    );
+                    assert!(
+                        IRect::new(0, 0, width, height).contains_rect(r),
+                        "{kind:?}, {windows} windows: window {n} at {r:?} leaves the output"
+                    );
+                }
+            }
+        }
+    }
+}
