@@ -1011,6 +1011,19 @@ fn a_new_window_is_never_shown_before_its_frames_first_picture() {
     check.update(&mut h, &stage);
     assert!(check.shown("w2"), "shown once its frame has drawn");
 
+    // Met with a picture of its own, after the first update (limen gave it
+    // its first configure itself, metator being late for it): new all the
+    // same, not a window taken over.
+    stage.make_late();
+    h.add_window("w4").dimensions(500, 400, 0);
+    check.update(&mut h, &stage);
+    check.update(&mut h, &stage);
+    assert!(!check.shown("w4"));
+    stage.finish_late();
+    h.settle_stage();
+    check.update(&mut h, &stage);
+    assert!(check.shown("w4"), "shown once its frame has drawn");
+
     // A renderer slower than the frame wait: given up in its update, shown
     // once it has committed.
     stage.make_slow(Duration::from_millis(600));

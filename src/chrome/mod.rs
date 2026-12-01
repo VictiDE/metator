@@ -1459,19 +1459,22 @@ impl Wm {
             if let Some(rect) = &mut target.rect {
                 *rect = insets.inner_rect(*rect);
             }
-            // A window first met without a picture of its own is new: it
-            // waits for its frame's first picture (I-T4). One met with a
-            // picture (taken over from a metator before) is on screen
-            // already. With nothing of ours round it, it waits for nothing.
+            // A window first met is new: it waits for its frame's first
+            // picture (I-T4), also when it comes with a picture of its own
+            // (limen configured it itself, this metator being late for it).
+            // One met in the first update with a picture was taken over from
+            // a metator before: it is on screen already. With nothing of
+            // ours round it, it waits for nothing.
             let has_picture = self
                 .mirror
                 .windows
                 .get(id)
                 .and_then(|w| w.dimensions)
                 .is_some_and(|d| d.w > 0 && d.h > 0);
+            let taken_over = self.updates == 0 && has_picture;
             if look.is_none() {
                 self.chrome.unseen.remove(id);
-            } else if !self.chrome.sent_insets.contains_key(id) && !has_picture {
+            } else if !self.chrome.sent_insets.contains_key(id) && !taken_over {
                 self.chrome.unseen.insert(*id);
             }
             // Its own picture is there and the frame's is not yet: the hold's

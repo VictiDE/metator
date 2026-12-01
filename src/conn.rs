@@ -263,7 +263,7 @@ pub struct Wm {
     /// one before it.
     spawn_after: Vec<Vec<String>>,
     /// Updates finished so far.
-    updates: u64,
+    pub(crate) updates: u64,
     /// Where the remembered sizes and places (and the scripts' stores) go,
     /// and the versions written.
     state_file: Option<(PathBuf, (u64, u64))>,
