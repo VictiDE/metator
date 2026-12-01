@@ -270,22 +270,23 @@ impl Corners {
             self.at = None;
             return;
         };
-        match &mut self.at {
-            Some(at) if at.output == output && at.corner == corner => {
-                at.block = block;
-                if block != 0 {
-                    at.spent = true;
-                }
+        let same = self
+            .at
+            .as_ref()
+            .is_some_and(|at| at.output == output && at.corner == corner);
+        if let Some(at) = self.at.as_mut().filter(|_| same) {
+            at.block = block;
+            if block != 0 {
+                at.spent = true;
             }
-            _ => {
-                self.at = Some(At {
-                    output,
-                    corner,
-                    since: now,
-                    spent: block != 0,
-                    block,
-                });
-            }
+        } else {
+            self.at = Some(At {
+                output,
+                corner,
+                since: now,
+                spent: block != 0,
+                block,
+            });
         }
     }
 

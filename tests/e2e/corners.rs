@@ -38,6 +38,10 @@ action = "toggle-mode"
 in_fullscreen = true
 "#;
 
+fn s(text: &str) -> String {
+    text.to_owned()
+}
+
 fn corners(s: &Session) -> Value {
     s.ipc().request("state")["state"]["corners"].clone()
 }
@@ -120,9 +124,9 @@ fn hot_corners_run_once_per_entry_and_not_across_monitors() {
     assert_eq!(
         rects,
         [
-            ("HEADLESS-1".into(), "top-left".into(), serde_json::json!([0, 0, 3, 3])),
-            ("HEADLESS-1".into(), "top-right".into(), serde_json::json!([1919, 0, 1, 3])),
-            ("HEADLESS-1".into(), "bottom-left".into(), serde_json::json!([0, 1077, 3, 3])),
+            (s("HEADLESS-1"), s("top-left"), serde_json::json!([0, 0, 3, 3])),
+            (s("HEADLESS-1"), s("top-right"), serde_json::json!([1919, 0, 1, 3])),
+            (s("HEADLESS-1"), s("bottom-left"), serde_json::json!([0, 1077, 3, 3])),
         ],
         "{c}"
     );
@@ -180,7 +184,9 @@ fn hot_corners_run_once_per_entry_and_not_across_monitors() {
     // its bottom-left corner (in_fullscreen = true) runs.
     s.open_window("game", "00ff00");
     s.ipc().request("action toggle-fullscreen");
-    s.wait_for("the game fullscreen", |st| super::rect(st, "game") == [0, 0, 1920, 1080]);
+    s.wait_for("the game fullscreen", |st| {
+        super::rect(st, "game") == [0, 0, 1920, 1080]
+    });
     let before = fired(&s);
     pointer(&mut s, 0.0, 0.0);
     still(&mut s, before, "a corner over the fullscreen game");
