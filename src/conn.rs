@@ -1099,31 +1099,44 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
     CONNECTION_FD.store(conn.backend().poll_fd().as_raw_fd(), Ordering::SeqCst);
     let mut serve = || -> Result<Exit, Error> {
         loop {
+            // Watched up to the wait for something to happen: everything
+            // else of the loop holds up the next update as much as an update
+            // does (preparing a read waits for another thread's read of the
+            // connection to be dispatched).
             wm.watchdog.begin("main loop", "the compositor's events");
             let dispatched = queue.dispatch_pending(&mut wm);
-            wm.watchdog.end();
             if let Err(e) = dispatched {
+                wm.watchdog.end();
                 return dispatch_error(e);
             }
             // A held binding's run, once the events read are dispatched: a
             // `session_locked` read with them is known first.
+            wm.watchdog.step("a held binding, the state file");
             wm.repeat_binding();
             wm.write_resume(false);
             if let Some(exit) = wm.exit {
+                wm.watchdog.end();
                 wm.write_resume(true);
                 wm.teardown();
                 let _ = conn.flush();
                 return Ok(exit);
             }
 
+            wm.watchdog.step("sending the requests");
             let mut want_write = false;
             match conn.flush() {
                 Ok(()) => {}
                 Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => want_write = true,
-                Err(e) => return closed_or_error(e),
+                Err(e) => {
+                    wm.watchdog.end();
+                    return closed_or_error(e);
+                }
             }
 
-            let Some(guard) = queue.prepare_read() else {
+            wm.watchdog.step("preparing to read the compositor's events");
+            let guard = queue.prepare_read();
+            wm.watchdog.end();
+            let Some(guard) = guard else {
                 continue;
             };
             let (wayland_ready, wake_ready, inbox_ready, chrome_ready) = {
