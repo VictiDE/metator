@@ -8,8 +8,9 @@
 //! all outputs, as Hyprland numbers them: each workspace lives on one output
 //! and keeps its number wherever it goes; empty ones stay. Each output's
 //! list holds the workspaces living there, by number. An output that
-//! appears takes the lowest-numbered workspace that no output shows (moved
-//! from where it was; with none free, an unnumbered empty one stands in);
+//! appears takes the lowest-numbered empty workspace that no output shows
+//! (moved from where it was; with none free, an unnumbered empty one
+//! stands in);
 //! an output that goes hands its workspaces to another output, which gives
 //! them back when it returns (the same as dynamic workspaces). At start,
 //! before any output, all N wait without one and the first output takes
@@ -137,9 +138,9 @@ impl Model {
         }
         // Every output shows one: an output without any takes the
         // lowest-numbered empty one that no output shows (Hyprland gives a
-        // new monitor the lowest workspace not in use), else the
-        // lowest-numbered one no output shows, its windows' free geometry
-        // carried along.
+        // new monitor the lowest workspace not in use); with none, an
+        // unnumbered empty one stands in (windows are never taken from
+        // another output for it).
         for o in 0..self.outputs.len() {
             if !self.outputs[o].workspaces.is_empty() {
                 continue;
@@ -155,17 +156,11 @@ impl Model {
                         .map(|(_, w)| w)
                 })
                 .chain(self.homeless.iter())
-                .filter_map(|w| w.number.map(|k| (!w.is_empty(), k, w.id)))
+                .filter(|w| w.is_empty())
+                .filter_map(|w| w.number.map(|k| (k, w.id)))
                 .min();
-            let from_area = free.and_then(|(_, _, id)| self.area_of(id));
-            let ws = match free.and_then(|(_, _, id)| self.take_workspace(id)) {
-                Some(ws) => {
-                    if let Some(from) = from_area {
-                        let to = self.outputs[o].area;
-                        self.carry_free(&ws.windows.clone(), from, to);
-                    }
-                    ws
-                }
+            let ws = match free.and_then(|(_, id)| self.take_workspace(id)) {
+                Some(ws) => ws,
                 None => self.new_workspace(),
             };
             let output = &mut self.outputs[o];
