@@ -156,6 +156,11 @@ impl Model {
         for ws in self.workspaces_mut() {
             ws.name = ws.number.and_then(|k| names.get(k - 1).cloned());
         }
+        // Numbers taken away above leave empty unnumbered ones to go.
+        for output in &mut self.outputs {
+            output.normalize_fixed();
+        }
+        self.homeless.retain(|w| !w.is_disposable());
         // Each list by number, the unnumbered last.
         for output in &mut self.outputs {
             let active = output.workspaces.get(output.active).map(|w| w.id);

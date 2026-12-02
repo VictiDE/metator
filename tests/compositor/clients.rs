@@ -154,7 +154,6 @@ fn the_socket_has_output_details_moves_by_id_struts_and_a_palette() {
         .collect();
     output.modes(modes);
     output.mode(1920, 1080, 60000);
-    h.manager().update_dirty();
     h.add_window("w1");
     h.add_window("w2");
     h.update();
