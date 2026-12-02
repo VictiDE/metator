@@ -508,15 +508,19 @@ pub fn reach_every_window(world: &mut World) -> Result<(), String> {
             return Err(format!("I-F7: focus keys never reached {missed:?} of {still:?}"));
         }
     }
-    // By name.
-    let all: Vec<WindowId> = world
+    // By name: every window on an output but one that places itself, which
+    // never takes focus (`model::placed`); the minimized ones last, which
+    // `focus-window` brings back (the dock, the scratchpad's windows,
+    // stacking mode's minimized windows).
+    let mut all: Vec<(bool, WindowId)> = world
         .model
         .windows()
-        .filter(|w| !w.minimized && world.model.output_of(w.workspace).is_some())
-        .map(|w| w.id)
+        .filter(|w| w.info.placed.is_none() && world.model.output_of(w.workspace).is_some())
+        .map(|w| (w.minimized, w.id))
         .collect();
-    for id in all {
-        if world.model.window(id).is_none_or(|w| w.minimized) {
+    all.sort();
+    for (minimized, id) in all {
+        if world.model.window(id).is_none_or(|w| w.minimized != minimized) {
             continue;
         }
         // An id, not an index: past the harness's resolving.
@@ -526,7 +530,13 @@ pub fn reach_every_window(world: &mut World) -> Result<(), String> {
         let focus = world.model.focus();
         let reached = focus.is_some_and(|f| super::invariants::descends(&world.model, f, id));
         if !reached && !world.config.quiet {
-            errors.push(format!("I-F7: focus-window {id:?} focused {focus:?}"));
+            errors.push(format!(
+                "I-F7: focus-window {id:?}{} focused {focus:?}",
+                if minimized { " (minimized)" } else { "" }
+            ));
+        }
+        if world.model.window(id).is_some_and(|w| w.minimized) {
+            errors.push(format!("I-F7: focus-window {id:?} left it minimized"));
         }
         if !errors.is_empty() {
             return Err(errors.join("\n"));
