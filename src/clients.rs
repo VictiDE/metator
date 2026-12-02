@@ -27,8 +27,9 @@
 //!   ([`taskbar_input`]), and windows tell taskbars they are minimized
 //!   (the `minimized` state bit, `wire::states`).
 //! - **Struts**: room kept free at each side of every output, from
-//!   `[layout.struts]` and from `set-struts` on the shell's socket, held by
-//!   a named owner while its connection stays open; they add up per side,
+//!   `[layout.struts]` and from `set-struts` on the shell's socket, held
+//!   under a name by the process that asked while it runs (`Owner`); they
+//!   add up per side,
 //!   and the usable area windows are laid out in is what limen says
 //!   (panels' exclusive zones) less them.
 
@@ -58,11 +59,19 @@ struct Published {
     sent: Facts,
 }
 
+/// Who holds struts: the process that asked, while it runs, or, where
+/// its process cannot be watched (no process id from the socket, or
+/// metator's own, in tests), the connection, while it stays open.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Owner {
+    Process(i32),
+    Connection(u64),
+}
+
 /// Struts a client asked for (`set-struts`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveStruts {
-    /// The connection of the shell's socket that asked; they go with it.
-    pub connection: u64,
+    pub owner: Owner,
     pub name: String,
     /// The output by connector name; `None` for every output.
     pub output: Option<String>,
@@ -97,15 +106,15 @@ impl Clients {
         sides.map(|s| s.min(MAX_STRUT) as i32)
     }
 
-    /// `set-struts NAME OUTPUT L T R B` from connection `connection`: it
-    /// replaces what that name held (also another connection's: the latest
-    /// owner keeps it). All zero drops it. Returns whether anything changed.
-    pub fn set_struts(&mut self, connection: u64, name: String, output: Option<String>, sides: [u32; 4]) -> bool {
+    /// `set-struts` from `owner`: it replaces what that name held for that
+    /// output (or for every output); the latest owner holds it. All zero
+    /// drops it. Returns whether anything changed.
+    pub fn set_struts(&mut self, owner: Owner, name: String, output: Option<String>, sides: [u32; 4]) -> bool {
         let before = self.live_struts.clone();
-        self.live_struts.retain(|s| s.name != name);
+        self.live_struts.retain(|s| !(s.name == name && s.output == output));
         if sides != [0; 4] {
             self.live_struts.push(LiveStruts {
-                connection,
+                owner,
                 name,
                 output,
                 sides,
@@ -114,17 +123,18 @@ impl Clients {
         before != self.live_struts
     }
 
-    /// `clear-struts NAME`.
+    /// `clear-struts NAME`: every output's.
     pub fn clear_struts(&mut self, name: &str) -> bool {
         let n = self.live_struts.len();
         self.live_struts.retain(|s| s.name != name);
         n != self.live_struts.len()
     }
 
-    /// A connection of the shell's socket closed: its struts go.
-    pub fn connection_gone(&mut self, connection: u64) -> bool {
+    /// An owner went (its process ended, its connection closed): its
+    /// struts go.
+    pub fn owner_gone(&mut self, owner: Owner) -> bool {
         let n = self.live_struts.len();
-        self.live_struts.retain(|s| s.connection != connection);
+        self.live_struts.retain(|s| s.owner != owner);
         n != self.live_struts.len()
     }
 }

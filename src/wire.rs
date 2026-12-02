@@ -1038,6 +1038,7 @@ impl Wm {
                     let preferred = mirror.modes.iter().any(|m| m[..3] == [w, h, r] && m[3] & 1 != 0);
                     state_out::ModeState::of(w, h, r, i32::from(preferred))
                 });
+                output.refresh = output.mode.as_ref().map_or(0.0, |m| m.refresh);
                 output.modes = mirror
                     .modes
                     .iter()
@@ -1142,7 +1143,7 @@ impl Wm {
                     dirty = true;
                 }
                 Inbound::Struts {
-                    connection,
+                    owner,
                     name,
                     output,
                     sides,
@@ -1151,12 +1152,12 @@ impl Wm {
                         "ipc: struts {name} on {}: {sides:?}",
                         output.as_deref().unwrap_or("every output")
                     );
-                    dirty |= self.wire.clients.set_struts(connection, name, output, sides);
+                    dirty |= self.wire.clients.set_struts(owner, name, output, sides);
                 }
                 Inbound::ClearStruts(name) => dirty |= self.wire.clients.clear_struts(&name),
-                Inbound::ConnectionGone(connection) => {
-                    if self.wire.clients.connection_gone(connection) {
-                        tracing::info!("ipc: a client that kept struts went; they go with it");
+                Inbound::OwnerGone(owner) => {
+                    if self.wire.clients.owner_gone(owner) {
+                        tracing::info!("ipc: a client that kept struts went ({owner:?}); they go with it");
                         dirty = true;
                     }
                 }

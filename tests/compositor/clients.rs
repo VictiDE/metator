@@ -212,3 +212,50 @@ fn the_socket_has_output_details_moves_by_id_struts_and_a_palette() {
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
     let _ = std::fs::remove_file(&path);
 }
+
+/// Struts asked for by another process (victi-hypr's form) are held while
+/// that process runs, also after its connection closed, and go when it
+/// ends.
+#[test]
+fn struts_go_with_the_process_that_asked() {
+    if std::process::Command::new("python3").arg("--version").output().is_err() {
+        eprintln!("python3 is not installed; skipping");
+        return;
+    }
+    let path = socket_path("clients-proc");
+    let (mut h, _) = with_clients(&path);
+    let mut ipc = Ipc::connect(&path);
+    let before = state(&mut ipc)["outputs"][0]["usable_area"].clone();
+    // Asks, closes its connection, waits for its stdin to close, ends.
+    let script = format!(
+        "import socket,sys\ns=socket.socket(socket.AF_UNIX)\ns.connect({:?})\n\
+         s.sendall(b'action set-struts 0 0 30 0\\n')\nprint(s.recv(100).decode().strip(), flush=True)\n\
+         s.close()\nsys.stdin.read()\n",
+        path.to_str().unwrap()
+    );
+    let mut child = std::process::Command::new("python3")
+        .args(["-c", &script])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let dirty = h.fake.dirty_requests;
+    let mut line = String::new();
+    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.as_mut().unwrap()), &mut line).unwrap();
+    assert!(line.contains("\"ok\":true"), "{line}");
+    h.pump_until("update_dirty", |f| f.dirty_requests > dirty);
+    h.update();
+    let area = state(&mut ipc)["outputs"][0]["usable_area"].clone();
+    assert_eq!(area[3], before[3].as_i64().unwrap() - 30, "{area}");
+    // Its connection is closed; it still runs: the struts stay.
+    h.update();
+    assert_eq!(state(&mut ipc)["outputs"][0]["usable_area"], area);
+    // It ends: they go.
+    let dirty = h.fake.dirty_requests;
+    drop(child.stdin.take());
+    child.wait().unwrap();
+    h.pump_until("update_dirty", |f| f.dirty_requests > dirty);
+    h.update();
+    assert_eq!(state(&mut ipc)["outputs"][0]["usable_area"], before);
+    let _ = std::fs::remove_file(&path);
+}

@@ -918,6 +918,12 @@ impl Model {
         self.primary.filter(|p| self.outputs.iter().any(|o| o.id == *p))
     }
 
+    /// Where the compositor last said the pointer is (with an update);
+    /// `None` before it said.
+    pub fn pointer(&self) -> Option<PointF> {
+        self.pointer
+    }
+
     /// The output the pointer is on (else the nearest), where the
     /// compositor last said the pointer is; `None` before it said.
     pub fn pointer_output(&self) -> Option<OutputId> {

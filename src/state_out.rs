@@ -47,6 +47,18 @@ pub struct State {
     /// Fixed workspaces: how many (`[fixed_workspaces] count`); 0 for
     /// dynamic workspaces.
     pub fixed_workspaces: usize,
+    /// Where the pointer was at the last update, and the output it was on.
+    pub pointer: Option<PointerState>,
+}
+
+/// The pointer as the compositor said it with the last update (global
+/// logical coordinates). Not followed between updates: a move alone starts
+/// none. A client that needs it live asks limen (`limen_pointer_position_v1`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PointerState {
+    pub x: f64,
+    pub y: f64,
+    pub output: Option<String>,
 }
 
 /// metator's own overlays: what the shell hides its dock for.
@@ -202,6 +214,8 @@ pub struct OutputState {
     pub mode: Option<ModeState>,
     /// Every mode the monitor offers (empty until the compositor says).
     pub modes: Vec<ModeState>,
+    /// The current mode's refresh rate in Hz (0 until the compositor says).
+    pub refresh: f64,
     pub workspaces: Vec<WorkspaceState>,
 }
 
@@ -342,6 +356,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
             transform: "normal",
             mode: None,
             modes: Vec::new(),
+            refresh: 0.0,
             workspaces: output
                 .workspaces
                 .iter()
@@ -483,6 +498,14 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
         overlays: OverlaysState::default(),
         corners: Default::default(),
         fixed_workspaces: model.fixed_count(),
+        pointer: model.pointer().map(|p| PointerState {
+            x: p.x,
+            y: p.y,
+            output: model
+                .pointer_output()
+                .and_then(|o| model.outputs().iter().find(|x| x.id == o))
+                .map(|o| o.key.clone()),
+        }),
     }
 }
 

@@ -33,17 +33,18 @@ pub enum Inbound {
     /// `corner trigger OUTPUT CORNER` from the IPC: that hot corner runs
     /// in the next update, if nothing keeps it; the reply says whether.
     Corner(String, victi_config::Corner, std::sync::mpsc::Sender<serde_json::Value>),
-    /// `set-struts` from connection `connection` of the shell's socket.
+    /// `set-struts`, held by `owner`.
     Struts {
-        connection: u64,
+        owner: crate::clients::Owner,
         name: String,
         output: Option<String>,
         sides: [u32; 4],
     },
     /// `clear-struts NAME`.
     ClearStruts(String),
-    /// A connection that set struts closed: they go.
-    ConnectionGone(u64),
+    /// What held struts went (a process ended, a connection closed): they
+    /// go.
+    OwnerGone(crate::clients::Owner),
     /// `set-palette`: the frames' colours over victi.toml's.
     Palette {
         reset: bool,
