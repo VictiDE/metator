@@ -2090,12 +2090,12 @@ impl Model {
         let (ws_id, tiled) = (window.workspace, !self.uses_free(window));
         if let Some(ws) = self.workspace_mut(ws_id) {
             if now && tiled {
-                ws.scroll_before_max.insert(id, ws.scroll);
+                ws.scroll_before_max.insert(id, workspace::ScrollBack::new(ws.scroll));
             } else if !now
-                && let Some(scroll) = ws.scroll_before_max.remove(&id)
+                && let Some(back) = ws.scroll_before_max.remove(&id)
                 && tiled
             {
-                ws.scroll = scroll;
+                ws.scroll = back.before;
             }
         }
     }
@@ -3855,6 +3855,10 @@ impl Model {
                 }
                 let arrangement = ws.layout.arrange(area, ws.scroll);
                 ws.scroll = arrangement.scroll;
+                // A full-width column gives the strip back only while the
+                // strip is where it put it (`ScrollBack::at`).
+                let at = arrangement.scroll;
+                ws.scroll_before_max.retain(|_, back| *back.at.get_or_insert(at) == at);
                 ws.hidden = arrangement.hidden;
                 ws.raised = arrangement.raised;
                 // A maximized or fullscreen column's neighbours touch it.

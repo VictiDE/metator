@@ -1581,8 +1581,20 @@ fn a_restart_with_fixed_workspaces_keeps_a_window_kept_from_focus_so() {
 /// an output of no size came, the window was snapped to the left half of
 /// nothing (a free geometry of 0 × 0 in place of the size it committed); a
 /// restart gave it its committed size back.
+///
+/// Not a restart's defect but the running metator's: the window committed
+/// 100 × 80 while there was no output to centre it on, so it is still "to
+/// be centred" (`centre_on_commit`), and `model::sized` leaves any such
+/// window's target of 0 × 0 as it is (meant for a floating window that has
+/// committed nothing yet, I-G9). Its tag keeps `centre` only for a window
+/// that has committed nothing, so the restarted metator's window is not
+/// to be centred and its zone of no size takes the committed size, as I-G9
+/// says of anything else of no size. The fix belongs in `sized` (leave
+/// 0 × 0 only to a window to be centred that has committed nothing real);
+/// left for its own change (2026-12-03: not one of the causes the leftovers work
+/// fixed).
 #[test]
-#[ignore = "pending: a free geometry of no size from an output of no size is not kept by a restart"]
+#[ignore = "pending: sized() leaves 0 x 0 to a window still to be centred though it committed a size; a restart does not"]
 fn a_restart_keeps_a_window_snapped_on_an_output_of_no_size() {
     use super::arb::{OpenSpec, Out, Step};
     let rule = metator::rules::Rule {
@@ -1609,11 +1621,19 @@ fn a_restart_keeps_a_window_snapped_on_an_output_of_no_size() {
 
 /// I-R3: two columns on an output 160 × 100 at scale 2 beside a larger
 /// one, the first resized by the pointer to the far edge, a third window,
-/// tiling mode, a restart: the first column's width came back a logical
-/// pixel wider (387 → 388; its width is kept as a share of the usable
-/// area).
+/// tiling mode, a restart: the first column's width in the stashed columns
+/// layout came back 0.3875 where it was 0.38749999999999996 (the property
+/// shows widths in thousandths: 387 → 388; not a pixel, one unit in the
+/// last place of the share, `0x1.8ccccccccccccp-2` → `…cdp-2`).
+///
+/// Not pixel rounding: the stash goes through the state file, JSON, and
+/// serde_json without its `float_roundtrip` feature reads a float to the
+/// nearest double only roughly (it writes it exactly). The fix is that
+/// feature on metator's serde_json (Cargo.toml; nothing in Cargo.lock);
+/// left for its own change (2026-12-03: not one of the causes the leftovers work
+/// fixed).
 #[test]
-#[ignore = "pending: a column width kept as a share comes back a pixel wider"]
+#[ignore = "pending: serde_json reads the state file's column share a unit in the last place off (no float_roundtrip)"]
 fn a_restart_keeps_a_resized_column_width_on_a_scaled_output() {
     use super::arb::{At, DragEnd, DragSpec, OpenSpec, Step};
     use metator::layout::Horizontal;
@@ -1786,9 +1806,12 @@ fn with_fixed_workspaces_another_monitor_takes_a_free_numbered_workspace() {
 /// 100 × 100, made fullscreen; a fifth opened after it), the fourth clicked
 /// (focused, fullscreen, its column the strip's whole width): fullscreen
 /// off and on again left the strip scrolled a column further (every column
-/// 316 pixels to the left).
+/// 316 pixels to the left). Leaving fullscreen gave back the scroll from
+/// before it (424), though the strip had moved since (to 740, the fifth
+/// window opened beside it and took focus, then the click came back),
+/// and taking it again kept 424. Now the strip is given back only while it
+/// is where the full-width column put it (`ScrollBack::at`).
 #[test]
-#[ignore = "pending: fullscreen off and on again scrolls the strip"]
 fn fullscreen_toggled_twice_on_a_clicked_column_keeps_the_strip() {
     use super::arb::{OpenSpec, Step};
     let mut world = super::model::run(

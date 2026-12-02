@@ -235,8 +235,8 @@ impl Model {
                 let before_max: Vec<(String, f64)> = ws
                     .scroll_before_max
                     .iter()
-                    .filter(|(_, s)| s.is_finite())
-                    .filter_map(|(w, s)| Some((ident(w)?, *s)))
+                    .filter(|(_, s)| s.before.is_finite())
+                    .filter_map(|(w, s)| Some((ident(w)?, s.before)))
                     .collect();
                 let findable = at.name.is_some() || at.shown || at.number.is_some() || !at.windows.is_empty();
                 if findable && (layout.is_some() || !ws.is_empty() || !stash.is_empty()) {
@@ -496,7 +496,8 @@ impl Model {
                         && ws.windows.contains(&id)
                         && scroll.is_finite()
                     {
-                        ws.scroll_before_max.insert(id, *scroll);
+                        ws.scroll_before_max
+                            .insert(id, super::workspace::ScrollBack::new(*scroll));
                     }
                 }
             }

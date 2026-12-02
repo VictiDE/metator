@@ -19,10 +19,11 @@ pub struct Workspace {
     pub windows: Vec<WindowId>,
     /// The scroll offset of the tiled layout's strip.
     pub scroll: f64,
-    /// The scroll offset before each tiled window was maximized (its
-    /// column takes the whole width, and the strip scrolls to it): given
-    /// back when it is not maximized any more.
-    pub(crate) scroll_before_max: std::collections::BTreeMap<WindowId, f64>,
+    /// The scroll offset before each tiled window was maximized or made
+    /// fullscreen (its column takes the whole width, and the strip scrolls
+    /// to it): given back when it is neither any more, if the strip is
+    /// still where that column put it ([`ScrollBack`]).
+    pub(crate) scroll_before_max: std::collections::BTreeMap<WindowId, ScrollBack>,
     /// The window that had focus here last, to give it back when the
     /// workspace is shown again.
     pub focus: Option<WindowId>,
@@ -130,6 +131,31 @@ impl Workspace {
     /// another (monocle, a tabbed column).
     pub fn covers(&self, id: WindowId) -> bool {
         self.hidden.contains(&id)
+    }
+}
+
+/// What a strip gives back when a maximized or fullscreen tiled window is
+/// neither any more.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ScrollBack {
+    /// The scroll before the window was.
+    pub(crate) before: f64,
+    /// The scroll its full-width column was first arranged at. The strip
+    /// is given back only while it is still there: one that moved since
+    /// (focus went to a column beside it, a window opened there and took
+    /// focus, and came back; a swipe) gives nothing back and stays where
+    /// it is, so that leaving the state and taking it again changes nothing
+    /// (I-M2). Before, the scroll from before the state was given back
+    /// whatever the strip had done since: fullscreen off and on again on a
+    /// column the strip had come back to after a window opened beside it
+    /// left the strip a column further than it was (the property tests,
+    /// 2026-12-03).
+    pub(crate) at: Option<f64>,
+}
+
+impl ScrollBack {
+    pub(crate) fn new(before: f64) -> ScrollBack {
+        ScrollBack { before, at: None }
     }
 }
 
