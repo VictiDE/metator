@@ -3551,11 +3551,19 @@ impl Model {
     // Helpers ----------------------------------------------------------------
 
     /// The modal dialog open for a window (the newest, on the same
-    /// workspace, not minimized), if any. A dialog on every workspace of
-    /// the window's output is on its workspace too (it is carried there
-    /// with the next update).
+    /// workspace, not minimized), if any. A window on every workspace of
+    /// its output is on the shown one, a dialog of that kind on the
+    /// window's (both are carried there with the next targets,
+    /// [`Model::carry_sticky`]): what a command decides between its input
+    /// and those targets is what holds after them. A window on all
+    /// workspaces whose modal dialog is not (it stayed on the workspace it
+    /// opened on) is focused itself where the dialog is not shown (I-F7).
     pub fn modal_dialog(&self, id: WindowId) -> Option<WindowId> {
-        let ws = self.windows.get(&id)?.workspace;
+        let window = self.windows.get(&id)?;
+        let ws = match self.output_of(window.workspace) {
+            Some(o) if window.sticky => o.active_workspace().map_or(window.workspace, |w| w.id),
+            _ => window.workspace,
+        };
         let output = self.output_of(ws).map(|o| o.id);
         let here = |d: &Window| {
             d.workspace == ws || (d.sticky && output.is_some() && self.output_of(d.workspace).map(|o| o.id) == output)
@@ -3714,6 +3722,15 @@ impl Model {
             return false;
         }
         matches!(self.locate(window.workspace), Some(Place::Output(o, w)) if self.outputs[o].active == w)
+    }
+
+    /// Whether a window is on all workspaces of an output and not
+    /// minimized: on its output's shown workspace, or carried there with the
+    /// next targets ([`Model::carry_sticky`]).
+    fn is_carried(&self, id: WindowId) -> bool {
+        self.windows
+            .get(&id)
+            .is_some_and(|w| w.sticky && !w.minimized && matches!(self.locate(w.workspace), Some(Place::Output(..))))
     }
 
     /// The focused output's strip of columns as a swipe moves it: `None`

@@ -587,7 +587,11 @@ impl Model {
         }
         let to = output.workspaces[output.active].id;
         self.move_window(id, to, None, false);
-        match self.focus.filter(|&f| self.is_visible(f)) {
+        // A focused window on all workspaces is shown too: it is carried to
+        // its output's shown workspace right after (`settle_sticky`). A
+        // modal dialog of a window `focus-window` showed is one: taken for
+        // nothing focused, it lost the focus to the dragged window (I-F7).
+        match self.focus.filter(|&f| self.is_visible(f) || self.is_carried(f)) {
             // A modal dialog that came along takes the focus from its
             // parent (I-F4).
             Some(f) if self.modal_dialog(f).is_some() => self.set_focus(f),

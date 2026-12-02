@@ -207,3 +207,94 @@ fn a_window_kept_from_focus_by_a_rule_has_not_lost_it() {
     assert_eq!(model.focus(), Some(w(1)));
     assert_eq!(model.focus_lost(), None);
 }
+
+/// `focus-window` on a window whose modal dialog is on all workspaces and
+/// shown on another workspace of its output, while a window there is being
+/// moved by its own request (a drag left running): the dialog is focused
+/// (I-F4, I-F7). The parent's workspace is shown and both the dialog and
+/// the dragged window are carried to it with the next targets; the dragged
+/// one was carried first, found the focus (the dialog) not yet on the shown
+/// workspace, took it for nothing focused and took the focus itself.
+/// Found by `every_invariant_holds_after_every_update` at 4096 cases
+/// ("focus-window WindowId(1) focused Some(WindowId(6))").
+#[test]
+fn focus_window_reaches_a_sticky_dialog_past_a_window_being_dragged() {
+    use metator::model::{Request, SeatId, Vertical, WindowInfo};
+    let mut model = model(Mode::Scrolling);
+    add(&mut model, 1);
+    model.apply(Input::WindowOpened {
+        id: w(2),
+        info: WindowInfo {
+            parent: Some(w(1)),
+            modal: true,
+            ..WindowInfo::default()
+        },
+    });
+    assert_eq!(model.focus(), Some(w(2)));
+    command(&mut model, Command::ToggleSticky);
+    command(&mut model, Command::MoveWindowToWorkspace(Vertical::Down));
+    add(&mut model, 3);
+    model.apply(Input::Request {
+        id: w(3),
+        request: Request::Move { seat: SeatId(1) },
+    });
+    assert!(model.grab().is_some_and(|g| g.window == w(3)));
+    model.targets();
+    let second = model.window(w(3)).unwrap().workspace;
+    assert_ne!(model.window(w(1)).unwrap().workspace, second);
+
+    command(&mut model, Command::FocusWindow(w(1)));
+    let targets = model.targets();
+    assert_eq!(targets.focus, Some(w(2)), "the parent's modal dialog has the focus");
+    let ws = model.window(w(1)).unwrap().workspace;
+    for n in [2, 3] {
+        assert_eq!(model.window(w(n)).unwrap().workspace, ws, "window {n} came along");
+        assert!(targets.windows[&w(n)].visible);
+    }
+}
+
+/// `focus-window` on a window whose modal dialog is on all workspaces, and
+/// that dialog has a modal dialog of its own which is not (it opened on
+/// another workspace, where the first had been carried): focus goes down
+/// the chain as far as what the shown workspace has, the first dialog
+/// (I-F4, I-F7). The chain was followed where the windows were before the
+/// targets carried the first dialog along: to the second dialog, on a
+/// workspace no longer shown, and the focus then fell to the workspace's
+/// own window. Found by `every_invariant_holds_after_every_update` at 4096
+/// cases ("focus-window WindowId(1) focused Some(WindowId(3))").
+#[test]
+fn focus_window_stops_at_a_sticky_dialog_whose_own_dialog_is_elsewhere() {
+    use metator::model::{Vertical, WindowInfo};
+    let modal = |parent: u64| WindowInfo {
+        parent: Some(w(parent)),
+        modal: true,
+        ..WindowInfo::default()
+    };
+    let mut model = model(Mode::Scrolling);
+    add(&mut model, 1);
+    model.apply(Input::WindowOpened {
+        id: w(2),
+        info: modal(1),
+    });
+    command(&mut model, Command::ToggleSticky);
+    add(&mut model, 3);
+    command(&mut model, Command::SwitchWorkspace(Vertical::Down));
+    model.targets();
+    model.apply(Input::WindowOpened {
+        id: w(4),
+        info: modal(2),
+    });
+    assert_eq!(model.targets().focus, Some(w(4)));
+    let second = model.window(w(4)).unwrap().workspace;
+
+    command(&mut model, Command::FocusWindow(w(1)));
+    let targets = model.targets();
+    assert_eq!(targets.focus, Some(w(2)), "the dialog the shown workspace has");
+    assert_ne!(model.window(w(2)).unwrap().workspace, second);
+    assert_eq!(model.modal_dialog(w(2)), None, "its own dialog is not shown");
+    // Where its own dialog is, focusing it focuses that one.
+    command(&mut model, Command::FocusWindow(w(4)));
+    assert_eq!(model.targets().focus, Some(w(4)));
+    command(&mut model, Command::FocusWindow(w(2)));
+    assert_eq!(model.targets().focus, Some(w(4)), "the second dialog is shown here");
+}
