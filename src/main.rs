@@ -4,6 +4,10 @@
 //! `metator msg REQUEST`: talk to a running metator through its socket
 //! (`docs/ipc.md`).
 
+// The same file in every VictiDE program: never reformatted here (see its head).
+#[rustfmt::skip]
+mod victi_version;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -80,7 +84,7 @@ fn parse_args() -> Result<Args, String> {
                 std::process::exit(0);
             }
             Some("-V" | "--version") => {
-                println!("metator {}", env!("CARGO_PKG_VERSION"));
+                println!("{}", victi_version::line("metator"));
                 std::process::exit(0);
             }
             _ => return Err(format!("unknown argument {}\n\n{USAGE}", arg.to_string_lossy())),
