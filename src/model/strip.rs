@@ -444,6 +444,10 @@ impl Model {
     /// Moves the shown workspace of output `o` to place `to` of its list:
     /// never the empty one at the end, nor past it.
     fn move_workspace_within(&mut self, o: usize, to: usize) {
+        // Fixed workspaces: their numbers are their order.
+        if self.fixed > 0 {
+            return;
+        }
         let output = &mut self.outputs[o];
         let a = output.active;
         let n = output.workspaces.len();
@@ -479,7 +483,16 @@ impl Model {
             return;
         };
         let list = &self.outputs[o].workspaces;
-        let to = list[n.max(1).min(list.len()) - 1].id;
+        // Fixed workspaces: N is the workspace numbered N, wherever it is.
+        let to = if self.fixed > 0 {
+            let Some(to) = self.workspace_numbered(n) else {
+                return;
+            };
+            to
+        } else {
+            list[n.max(1).min(list.len()) - 1].id
+        };
+        let other_output = self.output_of(to).map(|x| x.id) != Some(output);
         if self.windows[&focus].workspace == to {
             return;
         }
@@ -495,6 +508,9 @@ impl Model {
         }
         if let Some(Place::Output(o, w)) = self.locate(to) {
             self.outputs[o].active = w;
+            if other_output {
+                self.focused_output = Some(self.outputs[o].id);
+            }
         }
         self.normalize_all();
         self.set_focus(focus);

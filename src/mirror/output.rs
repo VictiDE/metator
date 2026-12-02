@@ -32,6 +32,19 @@ pub struct MirrorOutput {
     /// has not heard it yet.
     pub primary: bool,
     primary_changed: bool,
+    /// How the content is turned on the monitor (`limen_output_v1.transform`,
+    /// a `wl_output.transform` value; 0 until limen says, with capability
+    /// `output_details`).
+    pub transform: i32,
+    /// The current mode: width and height in physical pixels, refresh in
+    /// mHz (`limen_output_v1.mode`).
+    pub mode: Option<[i32; 3]>,
+    /// The modes the monitor offers: width, height, refresh (mHz), flags
+    /// (1: preferred) (`limen_output_v1.modes`).
+    pub modes: Vec<[i32; 4]>,
+    /// Room kept free at each side (left, top, right, bottom), taken from
+    /// the usable area (`crate::clients`, struts).
+    pub struts: [i32; 4],
     /// The model knows about this output.
     announced: bool,
     /// Geometry or usable area changed since the model last heard.
@@ -42,7 +55,18 @@ impl MirrorOutput {
     /// The area to lay windows out in: the usable area, or the whole output
     /// until the compositor says otherwise.
     pub fn area(&self) -> Option<IRect> {
-        self.usable_area.or(self.geometry)
+        self.usable_area.or(self.geometry).map(|a| shrink(a, self.struts))
+    }
+
+    /// Takes these struts; returns whether they changed (the area then
+    /// goes to the model with the next update).
+    pub fn set_struts(&mut self, struts: [i32; 4]) -> bool {
+        if self.struts == struts {
+            return false;
+        }
+        self.struts = struts;
+        self.changed = true;
+        true
     }
 
     /// What monitor this is, when the compositor said make, model and a
@@ -87,6 +111,10 @@ impl Mirror {
                 scale120: crate::grid::DEFAULT_SCALE,
                 scale: 1.0,
                 usable_area: None,
+                transform: 0,
+                mode: None,
+                modes: Vec::new(),
+                struts: [0; 4],
                 primary: false,
                 primary_changed: false,
                 announced: false,
@@ -189,7 +217,44 @@ impl Dispatch<LimenOutputV1, ()> for Wm {
                 output.usable_area = Some(IRect::new(x, y, width, height));
                 output.changed = true;
             }
+            Event::Transform { transform } => output.transform = transform,
+            Event::Mode { width, height, refresh } => output.mode = Some([width, height, refresh]),
+            Event::Modes { modes } => {
+                output.modes = modes
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .map(|m| {
+                        let int = |i: usize| i32::from_ne_bytes([m[i], m[i + 1], m[i + 2], m[i + 3]]);
+                        [int(0), int(4), int(8), int(12)]
+                    })
+                    .collect();
+            }
             other => tracing::debug!("output {}: ignored {other:?}", id.0),
         }
     }
+}
+
+/// An area less struts (left, top, right, bottom); never smaller than a
+/// quarter of each side of it (struts that would leave less are cut).
+pub fn shrink(area: IRect, struts: [i32; 4]) -> IRect {
+    if struts == [0; 4] {
+        return area;
+    }
+    let [l, t, r, b] = struts.map(|s| s.max(0));
+    let fit = |a: i32, b: i32, len: i32| {
+        let room = len - len / 4;
+        if a + b <= room {
+            (a, b)
+        } else if a + b == 0 {
+            (0, 0)
+        } else {
+            // Cut in proportion.
+            let a2 = (i64::from(a) * i64::from(room) / i64::from(a + b)) as i32;
+            (a2, room - a2)
+        }
+    };
+    let (l, r) = fit(l, r, area.w);
+    let (t, b) = fit(t, b, area.h);
+    IRect::new(area.x + l, area.y + t, area.w - l - r, area.h - t - b)
 }

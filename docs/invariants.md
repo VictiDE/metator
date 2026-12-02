@@ -19,7 +19,9 @@ Statements the design implies, each checked by `tests/properties` (the `properti
 
 - **I-W1** Every window is on exactly one workspace, and says so (`Window::workspace`); every window has a target and is in the stacking order once.
 - **I-W2** Every workspace is in one place: on one output, or without one.
-- **I-W3** An output shows one of its workspaces; the last one is empty and unnamed; an empty unnamed workspace elsewhere is the shown one.
+- **I-W3** An output shows one of its workspaces; with dynamic workspaces the last one is empty and unnamed, and an empty unnamed workspace elsewhere is the shown one.
+- **I-W6** Fixed workspaces (`[fixed_workspaces] count = N`): each number from 1 to N is on exactly one workspace (on an output or, before any output, on none), and none past N; with dynamic workspaces no workspace has a number.
+- **I-W7** Fixed workspaces: each output lists its numbered workspaces by number, and keeps no empty unnumbered one but the shown one (an output with no numbered workspace free to take, when there are more outputs than N).
 - **I-W5** A workspace name is on one workspace and is one the settings give. Names are compared as written ("Web" and "web" are two names, as victi-config takes them; niri takes them for one).
 - **I-L1** A workspace's layout holds exactly its tiled windows (not floating, not minimized), once each, and its active window is one of them.
 - **I-L11** The layouts are the mode's: in scrolling mode every workspace's layout is scrolling columns, in tiling mode every workspace's is a tiling layout (never columns); stacking keeps the layouts of the mode it came from (`Model::arrangement`, scrolling or tiling). Added 2026-12-01 with the third mode.

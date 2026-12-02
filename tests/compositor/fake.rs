@@ -16,7 +16,7 @@ use std::sync::Arc;
 use limen_protocols::window_management::server::{
     limen_decoration_v1, limen_gesture_binding_v1, limen_key_binding_v1, limen_layer_v1, limen_node_v1,
     limen_output_v1, limen_pointer_binding_v1, limen_seat_v1, limen_shell_surface_v1, limen_view_v1,
-    limen_window_manager_v1, limen_window_v1,
+    limen_window_manager_v1, limen_window_v1, limen_workspace_v1,
 };
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use wayland_server::protocol::wl_compositor::{self, WlCompositor};
@@ -118,6 +118,20 @@ pub enum Req {
     /// `set_pointer_regions`: x, y, width, height of each.
     PointerRegions(Vec<[i32; 4]>),
     Other(String),
+}
+
+/// A workspace as metator describes it (`limen_workspace_v1`).
+#[derive(Debug, Clone, Default)]
+pub struct FakeWorkspace {
+    pub resource: Option<limen_workspace_v1::LimenWorkspaceV1>,
+    pub id: String,
+    pub name: String,
+    pub coordinates: Vec<u32>,
+    pub state: u32,
+    pub capabilities: u32,
+    /// The output's limen object id.
+    pub output: Option<u32>,
+    pub destroyed: bool,
 }
 
 /// User data of a decoration: its window.
@@ -241,6 +255,13 @@ pub struct BindingState {
 pub struct Fake {
     /// Says it has `pointer_regions` (hot corners) when metator binds.
     pub pointer_regions: bool,
+    /// Says it has `workspaces`, `toplevel_management` and
+    /// `output_details` (limen serves bars and taskbars) when metator binds.
+    pub clients: bool,
+    /// The features metator enabled (`enable_features`).
+    pub features: u32,
+    /// The workspaces metator describes (`get_workspace`), by object id.
+    pub workspaces: BTreeMap<u32, FakeWorkspace>,
     /// Groups made so far, where each is, and the group each node is in:
     /// a member's `Position` is recorded where it is drawn (its own
     /// position plus its group's at the time).
@@ -468,11 +489,15 @@ impl GlobalDispatch<LimenWindowManagerV1, ()> for Fake {
             );
             return;
         }
-        manager.capabilities(if state.pointer_regions {
-            limen_window_manager_v1::Capabilities::NestedPopups | limen_window_manager_v1::Capabilities::PointerRegions
-        } else {
-            limen_window_manager_v1::Capabilities::NestedPopups
-        });
+        use limen_window_manager_v1::Capabilities as C;
+        let mut caps = C::NestedPopups;
+        if state.pointer_regions {
+            caps |= C::PointerRegions;
+        }
+        if state.clients {
+            caps |= C::Workspaces | C::ToplevelManagement | C::OutputDetails;
+        }
+        manager.capabilities(caps);
         state.manager = Some(manager);
         state.in_update = false;
     }
@@ -522,6 +547,30 @@ impl Dispatch<LimenWindowManagerV1, ()> for Fake {
                 state.record(Req::ShellSurface(number, surface));
             }
             Request::ExitSession => state.record(Req::Other("exit_session".into())),
+            Request::EnableFeatures { features } => {
+                let bits = match features {
+                    wayland_server::WEnum::Value(v) => v.bits(),
+                    wayland_server::WEnum::Unknown(v) => v,
+                };
+                if !state.clients {
+                    state.errors.push("enable_features without the capability".into());
+                }
+                state.features |= bits;
+            }
+            Request::GetWorkspace { id, workspace_id } => {
+                if !state.clients {
+                    state.errors.push("get_workspace without the capability".into());
+                }
+                let resource = init.init(id, ());
+                state.workspaces.insert(
+                    resource.id().protocol_id(),
+                    FakeWorkspace {
+                        resource: Some(resource),
+                        id: workspace_id,
+                        ..FakeWorkspace::default()
+                    },
+                );
+            }
             Request::GetGroup { id } => {
                 state.groups += 1;
                 let name = format!("group {}", state.groups);
@@ -1245,5 +1294,70 @@ impl Dispatch<WlKeyboard, ()> for Fake {
         _: &DisplayHandle,
         _: &mut DataInit<'_, Self>,
     ) {
+    }
+}
+
+impl Dispatch<limen_workspace_v1::LimenWorkspaceV1, ()> for Fake {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        resource: &limen_workspace_v1::LimenWorkspaceV1,
+        request: limen_workspace_v1::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        use limen_workspace_v1::Request;
+        let key = resource.id().protocol_id();
+        if !matches!(request, Request::Destroy) && !state.in_update {
+            state.sequence_error("a workspace request");
+            return;
+        }
+        let Some(ws) = state.workspaces.get_mut(&key) else {
+            return;
+        };
+        match request {
+            Request::Destroy => ws.destroyed = true,
+            Request::SetName { name } => ws.name = name,
+            Request::SetCoordinates { coordinates } => {
+                ws.coordinates = coordinates
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|b| u32::from_ne_bytes(*b))
+                    .collect()
+            }
+            Request::SetState { state: s } => {
+                ws.state = match s {
+                    wayland_server::WEnum::Value(v) => v.bits(),
+                    wayland_server::WEnum::Unknown(v) => v,
+                }
+            }
+            Request::SetCapabilities { capabilities } => {
+                ws.capabilities = match capabilities {
+                    wayland_server::WEnum::Value(v) => v.bits(),
+                    wayland_server::WEnum::Unknown(v) => v,
+                }
+            }
+            Request::SetOutput { output } => ws.output = output.map(|o| o.id().protocol_id()),
+            _ => {}
+        }
+    }
+}
+
+impl Fake {
+    /// The workspaces metator describes now, by name.
+    pub fn live_workspaces(&self) -> Vec<&FakeWorkspace> {
+        let mut list: Vec<&FakeWorkspace> = self.workspaces.values().filter(|w| !w.destroyed).collect();
+        list.sort_by_key(|w| (w.output, w.coordinates.clone()));
+        list
+    }
+
+    /// The live workspace named `name`.
+    pub fn workspace_named(&self, name: &str) -> &FakeWorkspace {
+        self.live_workspaces()
+            .into_iter()
+            .find(|w| w.name == name)
+            .unwrap_or_else(|| panic!("no workspace named {name}: {:?}", self.live_workspaces()))
     }
 }

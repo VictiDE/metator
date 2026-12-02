@@ -299,6 +299,7 @@ impl Wm {
         model.set_layouts(default_layout, &cycle);
         model.set_snap(config::snap_settings(&config.stacking));
         model.set_named_workspaces(config::named_workspaces(&config.workspaces));
+        model.set_fixed(config.fixed_workspaces.count as usize);
         model.set_remember(config.stacking.remember);
         // `[stacking] state_file`, else the one the environment names.
         let state_file = config::state_file(&config.stacking);
@@ -321,6 +322,7 @@ impl Wm {
         model.set_scripts(Some(scripts));
         let mut wire = wire(&mut model)?;
         wire.corners.set_config(config.hot_corners.clone());
+        wire.clients.config_struts = config::struts(&config);
         Ok(Wm {
             manager,
             mirror: Mirror::default(),
@@ -408,6 +410,7 @@ impl Wm {
         }) {
             self.wire.hint_pace.user_action();
         }
+        self.sync_struts();
         for input in self.mirror.output_inputs() {
             self.model.apply(input);
         }
@@ -668,6 +671,10 @@ impl Wm {
             self.model
                 .set_named_workspaces(config::named_workspaces(&config.workspaces));
         }
+        if config.fixed_workspaces != self.config.fixed_workspaces {
+            self.model.set_fixed(config.fixed_workspaces.count as usize);
+        }
+        self.wire.clients.config_struts = config::struts(&config);
         if config.bindings != self.config.bindings {
             let seats = self.mirror.seats.iter().map(|(&id, seat)| (id, &seat.proxy));
             self.bindings.replace(config.bindings.clone(), seats, qh);
@@ -829,7 +836,7 @@ impl Wm {
                     self.wire.proposals.entry(*id).or_default().proposed(serial);
                 }
             }
-            let states = wire::states(target);
+            let states = wire::states_for(target, self.mirror.capabilities);
             if window.sent.states != Some(states.bits()) {
                 window.proxy.set_states(states);
                 window.sent.states = Some(states.bits());
@@ -962,6 +969,14 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
                 wm.wire
                     .corners
                     .set_available(bits & limen_window_manager_v1::Capabilities::PointerRegions.bits() != 0);
+                // Each output's transform and modes for the shell's state,
+                // and taskbars' requests as such (`crate::clients`).
+                use limen_window_manager_v1::Capabilities as C;
+                let wanted = C::OutputDetails | C::ToplevelManagement;
+                let have = C::from_bits_truncate(bits) & wanted;
+                if !have.is_empty() {
+                    wm.manager.enable_features(have);
+                }
             }
             Event::Window { id } => {
                 let id = wm.mirror.add_window(id);

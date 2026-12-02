@@ -103,6 +103,8 @@ pub struct Wire {
     /// `corner trigger OUTPUT CORNER` from the socket, run in the next
     /// update, with where the reply goes.
     corner_requests: Vec<(String, victi_config::Corner, std::sync::mpsc::Sender<serde_json::Value>)>,
+    /// Workspaces for bars, taskbars' requests, struts (`crate::clients`).
+    pub(crate) clients: crate::clients::Clients,
 }
 
 /// What [`Wire::new`] needs from [`crate::Options`].
@@ -155,6 +157,7 @@ impl Wire {
             x11,
             corners: crate::corners::Corners::default(),
             corner_requests: Vec::new(),
+            clients: Default::default(),
         })
     }
 
@@ -326,6 +329,9 @@ pub fn write_tag(tag: &crate::model::Tag) -> String {
         if let Some(shown) = s.shown_empty {
             let _ = write!(out, " show={shown}");
         }
+        if let Some(number) = s.number {
+            let _ = write!(out, " num={number}");
+        }
     }
     if let Some(name) = &tag.name {
         let room = TAG_MAX.saturating_sub(out.len() + " name=".len());
@@ -419,6 +425,7 @@ pub fn read_tag(tag: &str) -> Option<crate::model::Tag> {
             "op" => saved.opacity = number(value).map(|o| o.clamp(0.0, 1.0)),
             "seen" => saved.seen = value.parse().ok(),
             "show" => saved.shown_empty = value.parse().ok(),
+            "num" => saved.number = value.parse().ok().filter(|n| *n > 0),
             _ => {}
         }
     }
@@ -431,6 +438,17 @@ pub fn read_tag(tag: &str) -> Option<crate::model::Tag> {
         name,
         saved: (version >= 2).then_some(saved),
     })
+}
+
+/// The states to tell a window: [`states`], with the minimized bit when the
+/// compositor takes it (capability `toplevel_management`: taskbars).
+pub fn states_for(target: &WindowTarget, capabilities: u32) -> States {
+    use limen_protocols::window_management::client::limen_window_manager_v1::Capabilities;
+    let mut s = states(target);
+    if target.minimized && capabilities & Capabilities::ToplevelManagement.bits() != 0 {
+        s |= States::Minimized;
+    }
+    s
 }
 
 /// The states to tell a window.
@@ -730,6 +748,8 @@ impl Wm {
             }
         }
         self.sync_corners();
+        self.watchdog.step("the workspaces for bars");
+        self.sync_workspaces(qh);
         for (&id, seat) in &self.mirror.seats {
             if !self.wire.pointer.has_seat(id) {
                 self.wire.pointer.register_seat(id, &seat.proxy, qh);
@@ -1007,6 +1027,23 @@ impl Wm {
             });
             state.overlays = self.chrome_overlays();
             state.corners = self.wire.corners.state();
+            // What limen says of each output beyond the model's (capability
+            // `output_details`).
+            for output in &mut state.outputs {
+                let Some(mirror) = self.mirror.outputs.values().find(|o| o.key() == output.name) else {
+                    continue;
+                };
+                output.transform = state_out::transform_name(mirror.transform);
+                output.mode = mirror.mode.map(|[w, h, r]| {
+                    let preferred = mirror.modes.iter().any(|m| m[..3] == [w, h, r] && m[3] & 1 != 0);
+                    state_out::ModeState::of(w, h, r, i32::from(preferred))
+                });
+                output.modes = mirror
+                    .modes
+                    .iter()
+                    .map(|&[w, h, r, f]| state_out::ModeState::of(w, h, r, f))
+                    .collect();
+            }
             server.publish(state);
             for window in bells {
                 server.bell(window);
@@ -1069,6 +1106,18 @@ impl Wm {
                             id,
                             request: crate::model::Request::Minimize,
                         }),
+                        OutputRequest::MoveWindow {
+                            window: w,
+                            workspace,
+                            follow,
+                        } => window(w).and_then(|id| {
+                            let to = self.workspace_target(id, workspace)?;
+                            Some(Input::Command(Command::MoveWindowToWorkspaceId {
+                                window: id,
+                                workspace: to,
+                                follow: *follow,
+                            }))
+                        }),
                     };
                     match input {
                         Some(input) => {
@@ -1092,6 +1141,26 @@ impl Wm {
                     self.wire.corner_requests.push((output, corner, reply));
                     dirty = true;
                 }
+                Inbound::Struts {
+                    connection,
+                    name,
+                    output,
+                    sides,
+                } => {
+                    tracing::info!(
+                        "ipc: struts {name} on {}: {sides:?}",
+                        output.as_deref().unwrap_or("every output")
+                    );
+                    dirty |= self.wire.clients.set_struts(connection, name, output, sides);
+                }
+                Inbound::ClearStruts(name) => dirty |= self.wire.clients.clear_struts(&name),
+                Inbound::ConnectionGone(connection) => {
+                    if self.wire.clients.connection_gone(connection) {
+                        tracing::info!("ipc: a client that kept struts went; they go with it");
+                        dirty = true;
+                    }
+                }
+                Inbound::Palette { reset, colors } => self.chrome_palette(reset, &colors),
                 message @ (Inbound::ScriptsChanged | Inbound::ScriptTimer | Inbound::Script(..)) => {
                     dirty |= self.scripts_inbound(message);
                 }
@@ -1102,8 +1171,38 @@ impl Wm {
         }
     }
 
+    /// The workspace a socket request names for window `id` (its place on
+    /// the window's output, or the number with fixed workspaces; past the
+    /// last, the last; a name; an id).
+    fn workspace_target(
+        &self,
+        id: WindowId,
+        target: &crate::ipc::WorkspaceTarget,
+    ) -> Option<crate::model::WorkspaceId> {
+        use crate::ipc::WorkspaceTarget;
+        match target {
+            WorkspaceTarget::Index(n) if self.model.fixed_count() > 0 => self.model.workspace_numbered(*n),
+            WorkspaceTarget::Index(n) => {
+                let ws = self.model.window(id)?.workspace;
+                let output = self.model.output_of(ws)?;
+                let list = &output.workspaces;
+                Some(list[(*n).max(1).min(list.len()) - 1].id)
+            }
+            WorkspaceTarget::Name(name) => {
+                let (output, i) = self.model.named_workspace(name)?;
+                let output = self.model.outputs().iter().find(|o| o.id == output)?;
+                Some(output.workspaces[i].id)
+            }
+            WorkspaceTarget::Id(k) => {
+                let ws = crate::model::WorkspaceId(*k);
+                self.model.workspace(ws).map(|_| ws)
+            }
+        }
+    }
+
     /// Destroys this part's objects, after `finished`.
     pub(crate) fn wire_teardown(&mut self) {
+        self.clients_teardown();
         self.wire.pointer.destroy_all();
         self.wire.gestures.destroy_all();
     }

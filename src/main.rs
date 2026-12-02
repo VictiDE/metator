@@ -209,7 +209,10 @@ fn main() -> ExitCode {
         Err(e) => tracing::warn!("frames: using the default settings: {e}"),
     }
     match victi_config::load_dir::<SharedConfig>(&dir) {
-        Ok(shared) => options.chrome.appearance = shared.appearance,
+        Ok(shared) => {
+            options.chrome.appearance = shared.appearance;
+            options.chrome.palette = shared.theme.palette;
+        }
         Err(e) => tracing::warn!("ignoring victi.toml: {e}"),
     }
     let _watch_theme = match victi_config::watch_channel::<SharedConfig>(&dir) {

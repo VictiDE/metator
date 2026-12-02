@@ -8,6 +8,7 @@ mod determinism;
 mod dock;
 mod dock_strip;
 mod fit;
+mod fixed;
 mod focus;
 mod fullscreen;
 mod grab;

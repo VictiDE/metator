@@ -21,6 +21,7 @@
 
 pub mod bindings;
 pub mod chrome;
+pub mod clients;
 pub mod config;
 pub mod conn;
 pub mod corners;

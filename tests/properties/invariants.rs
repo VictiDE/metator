@@ -165,6 +165,7 @@ pub fn check(model: &Model, targets: &Targets, config: &Config) -> Vec<String> {
     stacking(model, targets, &mut out);
     hit_test(model, targets, &mut out);
     workspaces(model, config, &mut out);
+    fixed_numbers(model, &mut out);
     strips(model, targets, &mut out);
     // I-D3: a window gets a bounded number of proposals after the last
     // external change, whatever it commits (`settle.rs` has the clients).
@@ -230,6 +231,26 @@ fn membership(model: &Model, targets: &Targets, out: &mut Vec<String>) {
         let n = output.workspaces.len();
         if n == 0 || output.active >= n {
             out.push(format!("I-W3: output {:?} shows {} of {n}", output.id, output.active));
+            continue;
+        }
+        // I-W7: fixed workspaces: by number on each output, no empty
+        // unnumbered one but a shown one (I-W6 below: the numbers).
+        if model.fixed_count() > 0 {
+            let numbers: Vec<usize> = output.workspaces.iter().filter_map(|w| w.number).collect();
+            if !numbers.is_sorted() {
+                out.push(format!(
+                    "I-W7: output {:?} lists its workspaces as {numbers:?}",
+                    output.id
+                ));
+            }
+            for (i, ws) in output.workspaces.iter().enumerate() {
+                if ws.is_disposable() && i != output.active {
+                    out.push(format!(
+                        "I-W7: output {:?} keeps an empty unnumbered workspace at {i}",
+                        output.id
+                    ));
+                }
+            }
             continue;
         }
         if !output.workspaces[n - 1].is_disposable() {
@@ -870,6 +891,47 @@ fn stacking(model: &Model, targets: &Targets, out: &mut Vec<String>) {
             if model.mode().tiled() && a.on_top == b.on_top && a.floating && !b.floating && pos[&a.id] < pos[&b.id] {
                 out.push(format!("I-S4: floating {:?} is below tiled {:?}", a.id, b.id));
             }
+        }
+    }
+}
+
+/// I-W6: fixed workspaces: each number from 1 to N on exactly one
+/// workspace (on an output or without one), and none past N on a
+/// workspace without windows.
+fn fixed_numbers(model: &Model, out: &mut Vec<String>) {
+    let n = model.fixed_count();
+    if n == 0 {
+        for ws in model
+            .outputs()
+            .iter()
+            .flat_map(|o| o.workspaces.iter())
+            .chain(model.homeless())
+        {
+            if ws.number.is_some() {
+                out.push(format!(
+                    "I-W6: {:?} keeps number {:?} with dynamic workspaces",
+                    ws.id, ws.number
+                ));
+            }
+        }
+        return;
+    }
+    let mut seen = vec![0usize; n + 1];
+    for ws in model
+        .outputs()
+        .iter()
+        .flat_map(|o| o.workspaces.iter())
+        .chain(model.homeless())
+    {
+        match ws.number {
+            Some(k) if (1..=n).contains(&k) => seen[k] += 1,
+            Some(k) => out.push(format!("I-W6: {:?} is numbered {k}, past {n}", ws.id)),
+            None => {}
+        }
+    }
+    for (k, count) in seen.iter().enumerate().skip(1) {
+        if *count != 1 {
+            out.push(format!("I-W6: workspace {k} of {n} is on {count} workspaces"));
         }
     }
 }

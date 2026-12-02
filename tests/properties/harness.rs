@@ -88,6 +88,8 @@ pub struct Config {
     pub snap: SnapSettings,
     pub named: Vec<NamedWorkspace>,
     pub remember: bool,
+    /// `[fixed_workspaces] count` (0: dynamic workspaces).
+    pub fixed: usize,
     /// Dialogs that became modal after they opened (not configuration,
     /// but what the checks need to know: their parent may keep focus).
     pub late_modal: std::collections::BTreeSet<WindowId>,
@@ -111,6 +113,7 @@ impl Default for Config {
             snap: SnapSettings::default(),
             named: Vec::new(),
             remember: true,
+            fixed: 0,
             late_modal: Default::default(),
             quiet: false,
             moved: false,
@@ -129,6 +132,7 @@ impl Config {
         model.set_snap(self.snap);
         model.set_named_workspaces(self.named.clone());
         model.set_remember(self.remember);
+        model.set_fixed(self.fixed);
         model
     }
 }
@@ -567,8 +571,38 @@ impl World {
                 workspace,
                 column,
             },
+            // By id: the n-th workspace of all (outputs in order, then
+            // those without one), wherever it is.
+            Command::FocusWorkspaceId(ws) => Command::FocusWorkspaceId(self.workspace(ws)?),
+            Command::MoveWorkspaceIdToOutput(ws, OutputId(o)) => {
+                Command::MoveWorkspaceIdToOutput(self.workspace(ws)?, self.slot_id(o as usize))
+            }
+            Command::MoveWindowToWorkspaceId {
+                window: WindowId(i),
+                workspace,
+                follow,
+            } => Command::MoveWindowToWorkspaceId {
+                window: self.window(i as usize)?,
+                workspace: self.workspace(workspace)?,
+                follow,
+            },
+            Command::SetMaximizedId(WindowId(i), on) => Command::SetMaximizedId(self.window(i as usize)?, on),
+            Command::SetFullscreenId(WindowId(i), on) => Command::SetFullscreenId(self.window(i as usize)?, on),
             other => other,
         })
+    }
+
+    /// The workspace an index names: the n-th of all of them.
+    fn workspace(&self, ws: metator::model::WorkspaceId) -> Option<metator::model::WorkspaceId> {
+        let all: Vec<metator::model::WorkspaceId> = self
+            .model
+            .outputs()
+            .iter()
+            .flat_map(|o| o.workspaces.iter())
+            .chain(self.model.homeless().iter())
+            .map(|w| w.id)
+            .collect();
+        (!all.is_empty()).then(|| all[ws.0 as usize % all.len()])
     }
 
     fn pointer(&mut self, ptr: Ptr) {
@@ -952,6 +986,10 @@ impl World {
             Cfg::Remember(r) => {
                 self.model.set_remember(r);
                 self.config.remember = r;
+            }
+            Cfg::Fixed(n) => {
+                self.model.set_fixed(n);
+                self.config.fixed = n;
             }
         }
     }
