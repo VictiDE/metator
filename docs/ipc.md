@@ -19,7 +19,7 @@ Text, one request per line. Words are separated by spaces; double quotes group w
 | Request | Reply |
 |---|---|
 | `state` | `{"ok":true,"state":STATE}` — the state after the last update |
-| `version` | `{"ok":true,"version":1,"metator":"0.1.0"}` |
+| `version` | `{"ok":true,"version":1,"metator":"0.3.0"}`: `version` is the IPC version (it is raised only for a change older clients cannot read; fields are added without it), `metator` the program's, which is VictiDE's (`metator --version`) |
 | `subscribe` | `{"ok":true}`, then the connection is an event stream (below); further requests on it are ignored |
 | `action NAME [ARGS...]` | `{"ok":true}` once the action is queued; it is applied in the next update (metator asks limen for one). An unknown name or wrong arguments: `{"ok":false,"error":...}`. A name only a script defines (`metator.action`) runs that script's action, answered after the update that runs it; `set-layout NAME` takes scripted layouts too. `action overview ...` answers with what it does (below) |
 | `script list` | `{"ok":true,"scripts":[...]}`: every script, its status, what it defines, its errors (`docs/scripting.md`, "The socket") |
