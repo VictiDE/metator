@@ -932,7 +932,18 @@ proptest! {
                 prop_assert_eq!(window.free, *free, "{:?}", w);
             }
         } else {
-            prop_assert!(now.iter().all(|w| !gone.contains(w)), "{:?} came back to another monitor", now);
+            // With fixed workspaces, an output that appears takes the
+            // lowest-numbered empty workspace that no output shows, wherever
+            // it lives (`model::fixed`): one that was this output's is no
+            // exception (found at 4096 cases, 2026-12-03).
+            let free_numbered = |w: &metator::model::WorkspaceId| {
+                world.model.workspace(*w).is_some_and(|w| w.number.is_some() && w.windows.is_empty())
+            };
+            prop_assert!(
+                now.iter().all(|w| !gone.contains(w) || free_numbered(w)),
+                "{:?} came back to another monitor",
+                now
+            );
         }
     }
 

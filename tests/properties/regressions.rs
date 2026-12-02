@@ -1524,3 +1524,284 @@ fn an_expanded_column_counts_a_column_half_a_pixel_off_the_view_as_shown() {
     assert!(near(second.x, 0.0) && near(second.w, 7542.0), "{second:?}");
     assert!(first.x + first.w <= 1e-6, "{first:?}");
 }
+
+// Found at 4096 cases, 2026-12-03 ------------------------------------------
+//
+// While I-F7 was looked for (`METATOR_PROPTEST_CASES=4096`, `model::`), the
+// runs found these as well; each is the shrunk case, as it failed.
+
+/// An output of the alphabet: a mode at a scale, beside another or at the
+/// origin.
+fn out_at(
+    slot: usize,
+    mode: (i32, i32),
+    scale: f64,
+    beside: Option<usize>,
+    key: usize,
+    identity: Option<usize>,
+) -> super::arb::Step {
+    let mut geom = super::arb::GeomSpec::moded(0, 0, mode, scale, 0, 0);
+    geom.beside = beside;
+    super::arb::Step::Output(super::arb::Out::Add {
+        slot,
+        geom,
+        key,
+        identity,
+    })
+}
+
+fn fixed(n: usize) -> super::arb::Step {
+    super::arb::Step::Config(super::arb::Cfg::Fixed(n))
+}
+
+/// I-F5 after a restart with fixed workspaces: a window a rule kept from
+/// focus, nothing focused, a restart. The restart's state file says nothing
+/// had focus, and the windows it brings back on the focused output's shown
+/// workspace count as kept from focus then (`Model::resume`): but only on
+/// a workspace made again for them, and a numbered workspace is not made
+/// again (it is there from the start, `Model::restore_numbered`), so the
+/// window counted as one that lost the focus.
+#[test]
+fn a_restart_with_fixed_workspaces_keeps_a_window_kept_from_focus_so() {
+    let rule = metator::rules::Rule {
+        app_id: Some(metator::rules::Pattern::parse("*").unwrap()),
+        focus: Some(false),
+        ..metator::rules::Rule::default()
+    };
+    holds(&[
+        out_at(0, (640, 480), 1.0, None, 0, Some(0)),
+        fixed(3),
+        super::arb::Step::Config(super::arb::Cfg::Rules(vec![rule])),
+        plain_open(),
+        super::arb::Step::Restart,
+    ]);
+}
+
+/// I-R3: a window that floats (a rule) opened while there was no output,
+/// an output of no size came, the window was snapped to the left half of
+/// nothing (a free geometry of 0 × 0 in place of the size it committed); a
+/// restart gave it its committed size back.
+#[test]
+#[ignore = "pending: a free geometry of no size from an output of no size is not kept by a restart"]
+fn a_restart_keeps_a_window_snapped_on_an_output_of_no_size() {
+    use super::arb::{OpenSpec, Out, Step};
+    let rule = metator::rules::Rule {
+        app_id: Some(metator::rules::Pattern::parse("*").unwrap()),
+        floating: Some(true),
+        ..metator::rules::Rule::default()
+    };
+    holds(&[
+        out_at(0, (640, 480), 1.0, None, 0, Some(0)),
+        Step::Output(Out::Remove(0)),
+        Step::Config(super::arb::Cfg::Rules(vec![rule])),
+        Step::Open(OpenSpec {
+            commit: Some(Size::new(100, 80)),
+            ..plain_spec()
+        }),
+        plain_open(),
+        out_at(0, (0, 0), 1.0, None, 0, None),
+        Step::Close(1),
+        Step::Command(Command::Snap(Direction::Left)),
+        plain_open(),
+        Step::Restart,
+    ]);
+}
+
+/// I-R3: two columns on an output 160 × 100 at scale 2 beside a larger
+/// one, the first resized by the pointer to the far edge, a third window,
+/// tiling mode, a restart: the first column's width came back a logical
+/// pixel wider (387 → 388; its width is kept as a share of the usable
+/// area).
+#[test]
+#[ignore = "pending: a column width kept as a share comes back a pixel wider"]
+fn a_restart_keeps_a_resized_column_width_on_a_scaled_output() {
+    use super::arb::{At, DragEnd, DragSpec, OpenSpec, Step};
+    use metator::layout::Horizontal;
+    holds(&[
+        out_at(0, (640, 480), 1.0, None, 0, Some(0)),
+        out_at(1, (320, 200), 2.0, Some(0), 1, Some(1)),
+        plain_open(),
+        Step::Command(Command::FocusOutput(Horizontal::Right)),
+        Step::Open(OpenSpec {
+            min: Size::new(144, 100),
+            ..plain_spec()
+        }),
+        Step::Commit(0, Size::new(100, 80)),
+        Step::Drag(DragSpec {
+            window: 13,
+            action: PointerAction::Resize,
+            grab: (0.3635931490971153, 0.40296491495253106),
+            request: false,
+            path: vec![At {
+                slot: 1,
+                fx: 0.999,
+                fy: 0.0,
+            }],
+            end: DragEnd::Release,
+        }),
+        plain_open(),
+        Step::Command(Command::ToggleMode),
+        Step::Restart,
+    ]);
+}
+
+/// I-R3 with fixed workspaces: two outputs, three fixed workspaces, the
+/// first output replaced twice by outputs of no size (the first with the
+/// second's monitor), a window dragged meanwhile, `focus-workspace 1`, a
+/// restart: the state file's place of the second output's shown empty
+/// workspace was lost.
+#[test]
+#[ignore = "pending: a restart with fixed workspaces does not show an empty unnumbered workspace again"]
+fn a_restart_with_fixed_workspaces_keeps_the_shown_empty_workspace_of_a_replaced_output() {
+    use super::arb::{At, DragEnd, DragSpec, Step};
+    holds(&[
+        out_at(0, (640, 480), 1.0, None, 0, Some(0)),
+        out_at(1, (320, 200), 1.1, Some(0), 1, Some(1)),
+        plain_open(),
+        fixed(3),
+        out_at(0, (0, 0), 1.0, None, 0, Some(1)),
+        plain_open(),
+        Step::Drag(DragSpec {
+            window: 0,
+            action: PointerAction::Move,
+            grab: (0.02, 0.02),
+            request: false,
+            path: vec![At {
+                slot: 0,
+                fx: 0.0,
+                fy: 0.0,
+            }],
+            end: DragEnd::Release,
+        }),
+        out_at(0, (0, 0), 1.0, None, 1, None),
+        Step::Command(Command::FocusWorkspace(1)),
+        Step::Restart,
+    ]);
+}
+
+/// I-W5 and I-W6 with fixed workspaces: an output, a second of no size on
+/// the same connector, a named workspace, three fixed workspaces, the
+/// first replaced by one of no size, a restart: two workspaces named
+/// "web", and number 1 on two workspaces.
+#[test]
+#[ignore = "pending: a restart with fixed workspaces and outputs of no size names and numbers two workspaces alike"]
+fn a_restart_with_fixed_workspaces_keeps_names_and_numbers_once_each() {
+    holds(&[
+        out_at(0, (640, 480), 1.0, None, 0, Some(0)),
+        out_at(1, (0, 0), 1.0, None, 0, None),
+        named(&[("web", None)]),
+        fixed(3),
+        out_at(0, (0, 0), 1.0, None, 0, None),
+        super::arb::Step::Restart,
+    ]);
+}
+
+/// I-R3 with fixed workspaces: ten fixed workspaces, number 4 shown, the
+/// count lowered to three (4 is no longer numbered and, empty, goes), a
+/// restart: the state file's place of the shown empty workspace was lost.
+#[test]
+#[ignore = "pending: a restart with fixed workspaces does not show an empty unnumbered workspace again"]
+fn a_restart_after_the_fixed_count_fell_keeps_the_shown_empty_workspace() {
+    holds(&[
+        out_at(0, (640, 480), 1.0, None, 0, Some(0)),
+        fixed(10),
+        super::arb::Step::Command(Command::FocusWorkspace(4)),
+        fixed(3),
+        super::arb::Step::Restart,
+    ]);
+}
+
+fn plain_spec() -> super::arb::OpenSpec {
+    match plain_open() {
+        super::arb::Step::Open(spec) => spec,
+        _ => unreachable!(),
+    }
+}
+
+/// Fixed workspaces: an output that goes and another monitor that comes on
+/// its connector. The second takes the lowest-numbered empty workspace no
+/// output shows (`model::fixed`), which may be one the first output had:
+/// by design, not a workspace "coming back to another monitor", which
+/// `workspaces_come_back_with_their_output` asked of every workspace and
+/// now asks of the others (found at 4096 cases).
+#[test]
+fn with_fixed_workspaces_another_monitor_takes_a_free_numbered_workspace() {
+    use super::arb::{GeomSpec, Out, Step};
+    let mut world = super::model::run(
+        Mode::Scrolling,
+        &[
+            out_at(0, (640, 480), 1.0, None, 0, Some(0)),
+            out_at(1, (320, 200), 1.1, Some(0), 1, Some(1)),
+            fixed(3),
+            named(&[("web", None), ("mail", None)]),
+        ],
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    let second = world.slots[1].clone().expect("added");
+    let had: Vec<usize> = world
+        .model
+        .outputs()
+        .iter()
+        .find(|o| o.id == second.id)
+        .expect("there")
+        .workspaces
+        .iter()
+        .filter_map(|w| w.number)
+        .collect();
+    assert!(!had.is_empty());
+    let geom: GeomSpec = second.spec();
+    for step in [
+        Step::Output(Out::Remove(1)),
+        Step::Output(Out::Add {
+            slot: 1,
+            geom,
+            key: 1,
+            identity: Some(2),
+        }),
+    ] {
+        super::model::play(&mut world, &step).unwrap_or_else(|e| panic!("{e}"));
+    }
+    let id = world.slots[1].as_ref().expect("added").id;
+    let now = world.model.outputs().iter().find(|o| o.id == id).expect("there");
+    let shown = now.active_workspace().expect("shows one");
+    assert!(shown.windows.is_empty());
+    let number = shown.number.expect("a numbered one");
+    assert!(had.contains(&number), "{number}: one the first output had ({had:?})");
+}
+
+/// I-M2: fullscreen toggled twice on a column of the strip. From stacking
+/// mode, scrolling mode, five windows (the fourth with a maximum of
+/// 100 × 100, made fullscreen; a fifth opened after it), the fourth clicked
+/// (focused, fullscreen, its column the strip's whole width): fullscreen
+/// off and on again left the strip scrolled a column further (every column
+/// 316 pixels to the left).
+#[test]
+#[ignore = "pending: fullscreen off and on again scrolls the strip"]
+fn fullscreen_toggled_twice_on_a_clicked_column_keeps_the_strip() {
+    use super::arb::{OpenSpec, Step};
+    let mut world = super::model::run(
+        Mode::Stacking,
+        &[
+            out_at(0, (640, 480), 1.0, None, 0, Some(0)),
+            Step::Command(Command::ToggleMode),
+            plain_open(),
+            plain_open(),
+            Step::Commit(0, Size::new(100, 80)),
+            plain_open(),
+            Step::Open(OpenSpec {
+                max: Size::new(100, 100),
+                ..plain_spec()
+            }),
+            Step::Command(Command::ToggleFullscreen),
+            plain_open(),
+            Step::Click(3),
+        ],
+    )
+    .unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!(world.model.focus(), Some(w(4)));
+    let before = super::model::arrangement(&world.targets());
+    for _ in 0..2 {
+        super::model::play(&mut world, &Step::Command(Command::ToggleFullscreen)).unwrap_or_else(|e| panic!("{e}"));
+    }
+    assert_eq!(before, super::model::arrangement(&world.targets()));
+}
