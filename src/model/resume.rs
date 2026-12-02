@@ -361,7 +361,11 @@ impl Model {
             .values()
             .filter_map(|w| Some((w.info.identifier.clone()?, w.id)))
             .collect();
-        self.place_named(state);
+        if self.fixed > 0 {
+            self.place_numbered(state);
+        } else {
+            self.place_named(state);
+        }
         // The tags said where an empty shown workspace was: shown again
         // there, the workspaces after it keeping their numbers.
         let shows: Vec<(String, usize)> = std::mem::take(&mut self.restored_show).into_iter().collect();
@@ -580,6 +584,56 @@ impl Model {
                 self.normalize_all();
             }
         }
+    }
+
+    /// Fixed workspaces: each output gets back the numbered workspaces
+    /// without windows the previous metator had on it (the tags put those
+    /// with windows), and one left with none the unnumbered stand-in it
+    /// showed (shown again where it was below). As the outputs came, the
+    /// numbered workspaces were dealt out again (the first output takes them
+    /// all, each further one the lowest-numbered empty one that no output
+    /// shows), which is not what the running metator had once an output had
+    /// found none free and shown a stand-in: the running metator never takes
+    /// a numbered workspace for such an output later (`fix_workspaces` deals
+    /// to outputs without any), and a restart is invisible (I-R3). Nothing
+    /// is tidied until every workspace is where it goes, so no output is
+    /// left without one in between, to be dealt one again.
+    fn place_numbered(&mut self, state: &Resume) {
+        let mut moved = false;
+        for out in &state.outputs {
+            let Some(o) = self.outputs.iter().position(|x| x.key == out.key) else {
+                continue;
+            };
+            for saved in &out.workspaces {
+                let Some(ws) = saved
+                    .at
+                    .number
+                    .filter(|&k| k <= self.fixed)
+                    .and_then(|k| self.workspace_numbered(k))
+                else {
+                    continue;
+                };
+                let here = self.outputs[o].workspaces.iter().any(|w| w.id == ws);
+                if here || self.workspace(ws).is_none_or(|w| !w.is_empty()) {
+                    continue;
+                }
+                if let Some(taken) = self.take_workspace(ws) {
+                    self.outputs[o].workspaces.push(taken);
+                    moved = true;
+                }
+            }
+        }
+        if !moved {
+            return;
+        }
+        for o in 0..self.outputs.len() {
+            if self.outputs[o].workspaces.is_empty() {
+                let made = self.new_workspace();
+                self.outputs[o].workspaces.push(made);
+                self.outputs[o].active = 0;
+            }
+        }
+        self.normalize_all();
     }
 
     /// Shows the workspace at `at` of the output with key `key`, which the

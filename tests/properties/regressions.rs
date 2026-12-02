@@ -1653,11 +1653,11 @@ fn a_restart_keeps_a_resized_column_width_on_a_scaled_output() {
 /// and not shown; the restarted metator gives the output of no size that
 /// free numbered workspace as the outputs come (`model::fixed`: an output
 /// that appears takes the lowest-numbered empty workspace no output shows)
-/// and the stand-in after it. Which is right (the running metator taking
-/// a numbered workspace that becomes free for an output showing a stand-in,
-/// or the restart keeping the stand-in) is the maintainer's decision.
+/// and the stand-in after it. Decided 2026-12-03 (the rule for the
+/// stand-in): an output that found no numbered workspace free shows its
+/// stand-in until the user switches, and a restart puts back what the
+/// running metator had (`Model::place_numbered`).
 #[test]
-#[ignore = "pending: a restart deals free numbered workspaces out to the outputs again; the running metator had left one output a stand-in"]
 fn a_restart_with_fixed_workspaces_keeps_the_shown_empty_workspace_of_a_replaced_output() {
     use super::arb::{At, DragEnd, DragSpec, Step};
     holds(&[
@@ -1688,9 +1688,13 @@ fn a_restart_with_fixed_workspaces_keeps_the_shown_empty_workspace_of_a_replaced
 /// I-W5 and I-W6 with fixed workspaces: an output, a second of no size on
 /// the same connector, a named workspace, three fixed workspaces, the
 /// first replaced by one of no size, a restart: two workspaces named
-/// "web", and number 1 on two workspaces.
+/// "web", and number 1 on two workspaces. The restart's `place_named`
+/// took workspace 1 ("web") out of the output it had been dealt to put it
+/// on the output the state file named, and tidied the model in between,
+/// which made a new workspace 1 for the number it no longer saw. Numbers
+/// are held by `Numbers` now, wherever the workspace is (no new one is made
+/// for a number held), and fixed workspaces are put back by number.
 #[test]
-#[ignore = "pending: a restart with fixed workspaces and outputs of no size names and numbers two workspaces alike"]
 fn a_restart_with_fixed_workspaces_keeps_names_and_numbers_once_each() {
     holds(&[
         out_at(0, (640, 480), 1.0, None, 0, Some(0)),
