@@ -193,7 +193,7 @@ impl Model {
                     last: i == last && ws.is_disposable(),
                     shown: i == output.active && ws.is_disposable(),
                     windows: ws.windows.iter().filter_map(ident).collect(),
-                    number: ws.number.filter(|_| self.fixed > 0),
+                    number: ws.number().filter(|_| self.fixed > 0),
                 }
             };
             let previous = output
@@ -226,7 +226,7 @@ impl Model {
                 // Its layout when no window's tag says it: a named one, or
                 // the shown one (the empty one at the end, not shown, has
                 // the default layout).
-                let own = ws.is_empty() && (ws.name.is_some() || ws.number.is_some() || i == output.active);
+                let own = ws.is_empty() && (ws.name.is_some() || ws.number().is_some() || i == output.active);
                 let (layout, shape) = if own {
                     (Some(ws.layout.name().to_owned()), ws.layout.shape())
                 } else {
@@ -259,7 +259,7 @@ impl Model {
                 .workspaces
                 .get(output.active)
                 .filter(|w| w.windows.is_empty() && self.fixed > 0)
-                .and_then(|w| w.number);
+                .and_then(|w| w.number());
             outputs.push(OutputResume {
                 key: output.key.clone(),
                 previous,

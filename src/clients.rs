@@ -274,7 +274,7 @@ impl Wm {
 
 /// The id a workspace has for bars (see the module documentation).
 fn workspace_id(ws: &crate::model::Workspace, fixed: bool) -> String {
-    match (ws.number, &ws.name) {
+    match (ws.number(), &ws.name) {
         (Some(n), _) if fixed => format!("number-{n}"),
         (_, Some(name)) => format!("named-{name}"),
         _ => String::new(),

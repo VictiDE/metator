@@ -236,7 +236,7 @@ fn membership(model: &Model, targets: &Targets, out: &mut Vec<String>) {
         // I-W7: fixed workspaces: by number on each output, no empty
         // unnumbered one but a shown one (I-W6 below: the numbers).
         if model.fixed_count() > 0 {
-            let numbers: Vec<usize> = output.workspaces.iter().filter_map(|w| w.number).collect();
+            let numbers: Vec<usize> = output.workspaces.iter().filter_map(|w| w.number()).collect();
             if !numbers.is_sorted() {
                 out.push(format!(
                     "I-W7: output {:?} lists its workspaces as {numbers:?}",
@@ -907,10 +907,11 @@ fn fixed_numbers(model: &Model, out: &mut Vec<String>) {
             .flat_map(|o| o.workspaces.iter())
             .chain(model.homeless())
         {
-            if ws.number.is_some() {
+            if ws.number().is_some() {
                 out.push(format!(
                     "I-W6: {:?} keeps number {:?} with dynamic workspaces",
-                    ws.id, ws.number
+                    ws.id,
+                    ws.number()
                 ));
             }
         }
@@ -923,7 +924,7 @@ fn fixed_numbers(model: &Model, out: &mut Vec<String>) {
         .flat_map(|o| o.workspaces.iter())
         .chain(model.homeless())
     {
-        match ws.number {
+        match ws.number() {
             Some(k) if (1..=n).contains(&k) => seen[k] += 1,
             Some(k) => out.push(format!("I-W6: {:?} is numbered {k}, past {n}", ws.id)),
             None => {}

@@ -144,7 +144,7 @@ impl Model {
                     .get(output.active)
                     .filter(|w| w.is_empty())
                     .map(|_| output.active),
-                number: ws.number.filter(|_| self.fixed > 0),
+                number: ws.number().filter(|_| self.fixed > 0),
             }),
         })
     }

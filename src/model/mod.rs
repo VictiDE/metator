@@ -724,6 +724,8 @@ pub struct Model {
     kept_from_focus: BTreeSet<WindowId>,
     /// Fixed workspaces: how many (0: dynamic workspaces; `fixed.rs`).
     fixed: usize,
+    /// Which workspace holds each number of the fixed workspaces.
+    numbers: workspace::Numbers,
 }
 
 /// Where a window on all workspaces was when its output went.
@@ -794,6 +796,7 @@ impl Model {
             settle: BTreeMap::new(),
             kept_from_focus: BTreeSet::new(),
             fixed: 0,
+            numbers: workspace::Numbers::default(),
         }
     }
 

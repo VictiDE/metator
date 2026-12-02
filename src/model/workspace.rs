@@ -50,10 +50,9 @@ pub struct Workspace {
     pub(crate) raised: Vec<WindowId>,
     /// A workspace named in the settings: it stays when empty.
     pub name: Option<String>,
-    /// Its number, with fixed workspaces (`[fixed_workspaces]`, 1 to N
-    /// across all outputs): it stays when empty, and keeps the number
-    /// wherever it goes. `None` with dynamic workspaces.
-    pub number: Option<usize>,
+    /// Its number, with fixed workspaces: given and taken back by
+    /// [`Numbers`] only ([`Workspace::number`]).
+    number: Option<usize>,
 }
 
 impl Workspace {
@@ -75,6 +74,13 @@ impl Workspace {
             name: None,
             number: None,
         }
+    }
+
+    /// Its number, with fixed workspaces (`[fixed_workspaces]`, 1 to N
+    /// across all outputs): it stays when empty, and keeps the number
+    /// wherever it goes. `None` with dynamic workspaces.
+    pub fn number(&self) -> Option<usize> {
+        self.number
     }
 
     /// Records that a window of this workspace got focus.
@@ -124,6 +130,51 @@ impl Workspace {
     /// another (monocle, a tabbed column).
     pub fn covers(&self, id: WindowId) -> bool {
         self.hidden.contains(&id)
+    }
+}
+
+/// The numbers of fixed workspaces and the workspace that holds each: the
+/// one place a workspace gets or loses its number. A number is given only
+/// while no workspace holds it, wherever that workspace is (on an output,
+/// without one, or taken out of its list for a moment to be put elsewhere),
+/// so no number is ever on two workspaces (I-W6), nor, as fixed workspaces
+/// take the settings' names by their numbers, a name (I-W5). Before, the
+/// free numbers were whatever the workspaces in the lists did not hold: a
+/// restart that took a numbered workspace out of its output to put it on
+/// another (by its name, `place_named`) tidied the model in between, which
+/// made a new workspace for the number it no longer saw, and the one taken
+/// out came back with it (found at 4096 cases: two workspaces numbered 1,
+/// both named "web"). A number goes back only when it is taken away (a
+/// lower count, dynamic workspaces); numbered workspaces are never dropped.
+#[derive(Debug, Default)]
+pub(crate) struct Numbers(std::collections::BTreeMap<usize, WorkspaceId>);
+
+impl Numbers {
+    /// Gives `ws` number `k` unless another workspace holds it (then
+    /// nothing changes); whether `ws` has it now. A number `ws` had before
+    /// goes back.
+    pub(crate) fn give(&mut self, ws: &mut Workspace, k: usize) -> bool {
+        if self.0.get(&k).is_some_and(|&holder| holder != ws.id) {
+            return false;
+        }
+        self.take(ws);
+        self.0.insert(k, ws.id);
+        ws.number = Some(k);
+        true
+    }
+
+    /// Takes `ws`'s number back, if it has one.
+    pub(crate) fn take(&mut self, ws: &mut Workspace) {
+        if let Some(k) = ws.number.take()
+            && self.0.get(&k) == Some(&ws.id)
+        {
+            self.0.remove(&k);
+        }
+    }
+
+    /// Whether a workspace holds number `k`.
+    pub(crate) fn held(&self, k: usize) -> bool {
+        self.0.contains_key(&k)
     }
 }
 
@@ -219,5 +270,36 @@ impl Output {
         self.active = active
             .and_then(|id| self.workspaces.iter().position(|w| w.id == id))
             .unwrap_or(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Numbers, Workspace};
+    use crate::layout::{self, Kind, LayoutParams};
+    use crate::model::WorkspaceId;
+
+    fn ws(id: u64) -> Workspace {
+        Workspace::new(WorkspaceId(id), layout::make(Kind::Columns, &LayoutParams::default()))
+    }
+
+    /// A number is on one workspace however the workspaces come and go
+    /// from the lists: held by one, it is not given to another until it is
+    /// taken back.
+    #[test]
+    fn a_number_is_given_to_one_workspace_only() {
+        let mut numbers = Numbers::default();
+        let (mut a, mut b) = (ws(1), ws(2));
+        assert!(numbers.give(&mut a, 1));
+        assert!(!numbers.give(&mut b, 1), "held by the first");
+        assert_eq!((a.number(), b.number()), (Some(1), None));
+        assert!(numbers.give(&mut a, 1), "its own again");
+        // Another number for the first: its old one goes back.
+        assert!(numbers.give(&mut a, 2));
+        assert!(!numbers.held(1));
+        assert!(numbers.give(&mut b, 1));
+        numbers.take(&mut a);
+        assert_eq!(a.number(), None);
+        assert!(!numbers.held(2) && numbers.held(1));
     }
 }

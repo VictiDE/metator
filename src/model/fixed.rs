@@ -10,8 +10,10 @@
 //! list holds the workspaces living there, by number. An output that
 //! appears takes the lowest-numbered empty workspace that no output shows
 //! (moved from where it was; with none free, an unnumbered empty one
-//! stands in);
-//! an output that goes hands its workspaces to another output, which gives
+//! stands in, shown until the user switches: a numbered workspace that
+//! becomes free later is not taken for it, decided 2026-12-03, and a
+//! restart shows the stand-in again rather than dealing the numbered ones
+//! out anew, `Model::place_numbered`); an output that goes hands its workspaces to another output, which gives
 //! them back when it returns (the same as dynamic workspaces). At start,
 //! before any output, all N wait without one and the first output takes
 //! them all.
@@ -28,8 +30,10 @@
 //! workspaces with windows stay, unnumbered, until they are empty; one
 //! raised adds the missing ones on the primary output. `count = 0` takes
 //! every number away: dynamic workspaces again.
-
-use std::collections::BTreeSet;
+//!
+//! Numbers are given and taken back by [`super::workspace::Numbers`] only,
+//! which gives one only while no workspace holds it: no number is ever on
+//! two workspaces (I-W6), nor a name (I-W5).
 
 use super::{Model, OutputId, Place, WindowId, Workspace, WorkspaceId};
 
@@ -47,8 +51,14 @@ impl Model {
         }
         self.fixed = n;
         if n == 0 {
-            for ws in self.workspaces_mut() {
-                ws.number = None;
+            let numbers = &mut self.numbers;
+            for ws in self
+                .outputs
+                .iter_mut()
+                .flat_map(|o| o.workspaces.iter_mut())
+                .chain(self.homeless.iter_mut())
+            {
+                numbers.take(ws);
             }
             // The names of the settings again where they were made.
             for ws in self.workspaces_mut() {
@@ -69,7 +79,7 @@ impl Model {
             .iter()
             .flat_map(|o| o.workspaces.iter())
             .chain(self.homeless.iter())
-            .find(|w| w.number == Some(n))
+            .find(|w| w.number() == Some(n))
             .map(|w| w.id)
     }
 
@@ -77,7 +87,7 @@ impl Model {
     /// people and the socket: its number with fixed workspaces, else its
     /// place from 1.
     pub fn workspace_label(&self, ws: &Workspace, i: usize) -> usize {
-        match (self.fixed, ws.number) {
+        match (self.fixed, ws.number()) {
             (n, Some(k)) if n > 0 => k,
             _ => i + 1,
         }
@@ -92,31 +102,41 @@ impl Model {
         if n == 0 {
             return;
         }
-        for ws in self.workspaces_mut() {
-            if ws.number.is_some_and(|k| k > n) {
-                ws.number = None;
+        let numbers = &mut self.numbers;
+        for ws in self
+            .outputs
+            .iter_mut()
+            .flat_map(|o| o.workspaces.iter_mut())
+            .chain(self.homeless.iter_mut())
+        {
+            if ws.number().is_some_and(|k| k > n) {
+                numbers.take(ws);
             }
         }
-        let have: BTreeSet<usize> = self.workspaces_all().filter_map(|w| w.number).collect();
-        let mut missing = (1..=n).filter(|k| !have.contains(k)).collect::<Vec<_>>().into_iter();
+        // The numbers no workspace holds, wherever it is (`Numbers`).
+        let mut missing = (1..=n).filter(|&k| !numbers.held(k)).collect::<Vec<_>>().into_iter();
         // Workspaces with windows, or shown, but no number take the free
         // numbers first (dynamic workspaces turned fixed keep their order
         // and what is shown), then new ones are made.
         for output in &mut self.outputs {
             let active = output.active;
             for (i, ws) in output.workspaces.iter_mut().enumerate() {
-                if ws.number.is_none() && (!ws.windows.is_empty() || i == active) {
+                if ws.number().is_none() && (!ws.windows.is_empty() || i == active) {
                     match missing.next() {
-                        Some(k) => ws.number = Some(k),
+                        Some(k) => {
+                            numbers.give(ws, k);
+                        }
                         None => break,
                     }
                 }
             }
         }
         for ws in &mut self.homeless {
-            if ws.number.is_none() && !ws.windows.is_empty() {
+            if ws.number().is_none() && !ws.windows.is_empty() {
                 match missing.next() {
-                    Some(k) => ws.number = Some(k),
+                    Some(k) => {
+                        numbers.give(ws, k);
+                    }
                     None => break,
                 }
             }
@@ -129,7 +149,7 @@ impl Model {
                 .or((!self.outputs.is_empty()).then_some(0));
             for k in made {
                 let mut ws = self.new_workspace();
-                ws.number = Some(k);
+                self.numbers.give(&mut ws, k);
                 match home {
                     Some(o) => self.outputs[o].workspaces.push(ws),
                     None => self.homeless.push(ws),
@@ -157,7 +177,7 @@ impl Model {
                 })
                 .chain(self.homeless.iter())
                 .filter(|w| w.is_empty())
-                .filter_map(|w| w.number.map(|k| (k, w.id)))
+                .filter_map(|w| w.number().map(|k| (k, w.id)))
                 .min();
             let ws = match free.and_then(|(_, id)| self.take_workspace(id)) {
                 Some(ws) => ws,
@@ -170,7 +190,7 @@ impl Model {
         // The settings' names, in order, on the numbered ones.
         let names: Vec<String> = self.named.iter().map(|e| e.name.clone()).collect();
         for ws in self.workspaces_mut() {
-            ws.name = ws.number.and_then(|k| names.get(k - 1).cloned());
+            ws.name = ws.number().and_then(|k| names.get(k - 1).cloned());
         }
         // Numbers taken away above leave empty unnumbered ones to go.
         for output in &mut self.outputs {
@@ -182,26 +202,18 @@ impl Model {
             let active = output.workspaces.get(output.active).map(|w| w.id);
             output
                 .workspaces
-                .sort_by_key(|w| (w.number.is_none(), w.number.unwrap_or(0)));
+                .sort_by_key(|w| (w.number().is_none(), w.number().unwrap_or(0)));
             output.active = active
                 .and_then(|id| output.workspaces.iter().position(|w| w.id == id))
                 .unwrap_or(0);
         }
         self.homeless
-            .sort_by_key(|w| (w.number.is_none(), w.number.unwrap_or(0)));
-    }
-
-    /// Every workspace, on an output or not.
-    fn workspaces_all(&self) -> impl Iterator<Item = &Workspace> {
-        self.outputs
-            .iter()
-            .flat_map(|o| o.workspaces.iter())
-            .chain(self.homeless.iter())
+            .sort_by_key(|w| (w.number().is_none(), w.number().unwrap_or(0)));
     }
 
     /// Takes a workspace out of where it is, keeping its output's shown
     /// workspace (no normalizing: the caller puts it somewhere).
-    fn take_workspace(&mut self, id: WorkspaceId) -> Option<Workspace> {
+    pub(super) fn take_workspace(&mut self, id: WorkspaceId) -> Option<Workspace> {
         match self.locate(id)? {
             Place::Output(o, w) => {
                 let output = &mut self.outputs[o];

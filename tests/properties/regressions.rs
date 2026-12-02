@@ -1754,7 +1754,7 @@ fn with_fixed_workspaces_another_monitor_takes_a_free_numbered_workspace() {
         .expect("there")
         .workspaces
         .iter()
-        .filter_map(|w| w.number)
+        .filter_map(|w| w.number())
         .collect();
     assert!(!had.is_empty());
     let geom: GeomSpec = second.spec();
@@ -1773,7 +1773,7 @@ fn with_fixed_workspaces_another_monitor_takes_a_free_numbered_workspace() {
     let now = world.model.outputs().iter().find(|o| o.id == id).expect("there");
     let shown = now.active_workspace().expect("shows one");
     assert!(shown.windows.is_empty());
-    let number = shown.number.expect("a numbered one");
+    let number = shown.number().expect("a numbered one");
     assert!(had.contains(&number), "{number}: one the first output had ({had:?})");
 }
 
