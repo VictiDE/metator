@@ -1321,10 +1321,8 @@ impl Dispatch<limen_workspace_v1::LimenWorkspaceV1, ()> for Fake {
             Request::SetName { name } => ws.name = name,
             Request::SetCoordinates { coordinates } => {
                 ws.coordinates = coordinates
-                    .as_chunks::<4>()
-                    .0
-                    .iter()
-                    .map(|b| u32::from_ne_bytes(*b))
+                    .chunks_exact(4)
+                    .map(|b| u32::from_ne_bytes([b[0], b[1], b[2], b[3]]))
                     .collect()
             }
             Request::SetState { state: s } => {

@@ -221,9 +221,7 @@ impl Dispatch<LimenOutputV1, ()> for Wm {
             Event::Mode { width, height, refresh } => output.mode = Some([width, height, refresh]),
             Event::Modes { modes } => {
                 output.modes = modes
-                    .as_chunks::<16>()
-                    .0
-                    .iter()
+                    .chunks_exact(16)
                     .map(|m| {
                         let int = |i: usize| i32::from_ne_bytes([m[i], m[i + 1], m[i + 2], m[i + 3]]);
                         [int(0), int(4), int(8), int(12)]
