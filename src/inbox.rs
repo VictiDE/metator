@@ -33,6 +33,23 @@ pub enum Inbound {
     /// `corner trigger OUTPUT CORNER` from the IPC: that hot corner runs
     /// in the next update, if nothing keeps it; the reply says whether.
     Corner(String, victi_config::Corner, std::sync::mpsc::Sender<serde_json::Value>),
+    /// `set-struts`, held by `owner`.
+    Struts {
+        owner: crate::clients::Owner,
+        name: String,
+        output: Option<String>,
+        sides: [u32; 4],
+    },
+    /// `clear-struts NAME`.
+    ClearStruts(String),
+    /// What held struts went (a process ended, a connection closed): they
+    /// go.
+    OwnerGone(crate::clients::Owner),
+    /// `set-palette`: the frames' colours over victi.toml's.
+    Palette {
+        reset: bool,
+        colors: Vec<(String, Option<victi_config::Color>)>,
+    },
 }
 
 /// What the IPC asks of the scripts (`metator msg script ...`).
@@ -79,6 +96,13 @@ pub enum OutputRequest {
     /// `minimize-window ID`: hide it until it is focused again, as its own
     /// request to be minimized would.
     MinimizeWindow(String),
+    /// `move-window-to-workspace WORKSPACE --window ID [--follow]`: that
+    /// window to that workspace, the view following it or not.
+    MoveWindow {
+        window: String,
+        workspace: crate::ipc::WorkspaceTarget,
+        follow: bool,
+    },
 }
 
 /// Which keyboard layout `switch-layout` asks for (N from 0, as the

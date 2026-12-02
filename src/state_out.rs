@@ -44,6 +44,21 @@ pub struct State {
     /// The hot corners: where they are, the one the pointer is in, how many
     /// ran (`crate::corners`). Not sent as an event.
     pub corners: crate::corners::CornersState,
+    /// Fixed workspaces: how many (`[fixed_workspaces] count`); 0 for
+    /// dynamic workspaces.
+    pub fixed_workspaces: usize,
+    /// Where the pointer was at the last update, and the output it was on.
+    pub pointer: Option<PointerState>,
+}
+
+/// The pointer as the compositor said it with the last update (global
+/// logical coordinates). Not followed between updates: a move alone starts
+/// none. A client that needs it live asks limen (`limen_pointer_position_v1`).
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct PointerState {
+    pub x: f64,
+    pub y: f64,
+    pub output: Option<String>,
 }
 
 /// metator's own overlays: what the shell hides its dock for.
@@ -189,12 +204,62 @@ pub struct OutputState {
     /// x, y, width, height in global logical pixels.
     pub rect: [i32; 4],
     pub usable_area: [i32; 4],
+    /// Physical pixels per logical pixel (fractional: 1.25).
+    pub scale: f64,
+    /// How the content is turned on the monitor: `normal`, `90`, `180`,
+    /// `270`, `flipped`, `flipped-90`, `flipped-180`, `flipped-270`.
+    pub transform: &'static str,
+    /// The current mode, once the compositor says it (limen: capability
+    /// `output_details`), else null.
+    pub mode: Option<ModeState>,
+    /// Every mode the monitor offers (empty until the compositor says).
+    pub modes: Vec<ModeState>,
+    /// The current mode's refresh rate in Hz (0 until the compositor says).
+    pub refresh: f64,
     pub workspaces: Vec<WorkspaceState>,
+}
+
+/// A mode of an output: its size in physical pixels (before the
+/// transform), its refresh rate in Hz (0 for none) and whether it is the
+/// monitor's preferred one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ModeState {
+    pub width: i32,
+    pub height: i32,
+    pub refresh: f64,
+    pub preferred: bool,
+}
+
+impl ModeState {
+    /// From limen's numbers: refresh in mHz, flags (1: preferred).
+    pub fn of(width: i32, height: i32, refresh_mhz: i32, flags: i32) -> ModeState {
+        ModeState {
+            width,
+            height,
+            refresh: f64::from(refresh_mhz) / 1000.0,
+            preferred: flags & 1 != 0,
+        }
+    }
+}
+
+/// A `wl_output.transform` value as the state names it.
+pub fn transform_name(transform: i32) -> &'static str {
+    match transform {
+        1 => "90",
+        2 => "180",
+        3 => "270",
+        4 => "flipped",
+        5 => "flipped-90",
+        6 => "flipped-180",
+        7 => "flipped-270",
+        _ => "normal",
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct WorkspaceState {
-    /// From 1, top to bottom; what `focus-workspace N` takes.
+    /// From 1, top to bottom; what `focus-workspace N` takes. With fixed
+    /// workspaces, the workspace's number (1 to N across all outputs).
     pub index: usize,
     /// Stable while the workspace exists (it is not reused).
     pub id: u64,
@@ -287,12 +352,17 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
             pointer: model.pointer_output() == Some(output.id),
             rect: rect(output.geometry),
             usable_area: rect(output.area),
+            scale: f64::from(output.scale) / 120.0,
+            transform: "normal",
+            mode: None,
+            modes: Vec::new(),
+            refresh: 0.0,
             workspaces: output
                 .workspaces
                 .iter()
                 .enumerate()
                 .map(|(i, ws)| WorkspaceState {
-                    index: i + 1,
+                    index: model.workspace_label(ws, i),
                     id: ws.id.0,
                     active: i == output.active,
                     // Windows that place themselves (X11 notifications) are
@@ -325,7 +395,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
                 o.workspaces
                     .iter()
                     .position(|w| w.id == window.workspace)
-                    .map(|i| i + 1)
+                    .map(|i| model.workspace_label(&o.workspaces[i], i))
             }),
             floating: window.floating,
             maximized: window.maximized,
@@ -346,7 +416,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
                     o.workspaces
                         .iter()
                         .position(|w| w.id == window.workspace)
-                        .map(|i| i + 1)
+                        .map(|i| model.workspace_label(&o.workspaces[i], i))
                 }),
             }
         })
@@ -365,7 +435,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
                     app_id: window.info.app_id.clone(),
                     title: window.info.title.clone(),
                     output: Some(output.key.clone()),
-                    workspace: Some(i + 1),
+                    workspace: Some(model.workspace_label(ws, i)),
                     workspace_id: ws.id.0,
                     rect: rect.map(self::rect),
                     content: rect.map(|r| self::rect(content(id, r).unwrap_or(r))),
@@ -427,6 +497,15 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
         },
         overlays: OverlaysState::default(),
         corners: Default::default(),
+        fixed_workspaces: model.fixed_count(),
+        pointer: model.pointer().map(|p| PointerState {
+            x: p.x,
+            y: p.y,
+            output: model
+                .pointer_output()
+                .and_then(|o| model.outputs().iter().find(|x| x.id == o))
+                .map(|o| o.key.clone()),
+        }),
     }
 }
 

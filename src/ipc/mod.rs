@@ -92,6 +92,114 @@ pub enum Request {
     Corner(String, victi_config::Corner),
     /// `corners`: the hot corners as the state has them.
     Corners,
+    /// `set-struts NAME OUTPUT LEFT TOP RIGHT BOTTOM` (`*` for every
+    /// output), or `action set-struts TOP RIGHT BOTTOM LEFT [OUTPUT]`
+    /// (victi-hypr's, CSS order, named after the asking process): room kept
+    /// free, held by the process that asked.
+    SetStruts {
+        name: Option<String>,
+        output: Option<String>,
+        sides: [u32; 4],
+    },
+    /// `clear-struts NAME`.
+    ClearStruts(String),
+    /// `set-palette NAME=#rrggbb|NAME=default...` or `set-palette reset`:
+    /// the window frames' colours over victi.toml's `[theme.palette]`.
+    SetPalette {
+        reset: bool,
+        colors: Vec<(String, Option<victi_config::Color>)>,
+    },
+}
+
+/// What `set-struts` takes.
+const STRUTS_USAGE: &str = "set-struts NAME OUTPUT|* LEFT TOP RIGHT BOTTOM, or action set-struts TOP RIGHT BOTTOM LEFT [OUTPUT] (logical pixels, 0 to 2048)";
+
+/// A side of `set-struts`.
+fn strut(v: &str) -> Result<u32, String> {
+    match v.parse::<u32>() {
+        Ok(n) if n <= victi_config::MAX_STRUT => Ok(n),
+        _ => Err(format!(
+            "a strut is 0 to {}, got \"{v}\": {STRUTS_USAGE}",
+            victi_config::MAX_STRUT
+        )),
+    }
+}
+
+/// What `set-palette` takes.
+fn palette_usage() -> String {
+    format!(
+        "set-palette reset | set-palette NAME=#rrggbb|NAME=default... (NAME: {})",
+        victi_config::Palette::NAMES.join(", ")
+    )
+}
+
+/// What a socket request may name as a workspace: its place (or number,
+/// with fixed workspaces), its name, or its id (`id:K`, `outputs[].workspaces[].id`).
+#[derive(Debug, Clone, PartialEq)]
+pub enum WorkspaceTarget {
+    Index(usize),
+    Name(String),
+    Id(u64),
+}
+
+impl WorkspaceTarget {
+    fn parse(word: &str) -> Result<WorkspaceTarget, String> {
+        if let Some(id) = word.strip_prefix("id:") {
+            return id
+                .parse()
+                .map(WorkspaceTarget::Id)
+                .map_err(|_| format!("a workspace id is a number: id:K, got \"{word}\""));
+        }
+        match word.parse::<usize>() {
+            Ok(n) if n >= 1 => Ok(WorkspaceTarget::Index(n)),
+            Ok(_) => Err("workspaces count from 1".into()),
+            Err(_) if word.is_empty() => Err("an empty workspace name".into()),
+            Err(_) => Ok(WorkspaceTarget::Name(word.to_owned())),
+        }
+    }
+}
+
+/// `move-window-to-workspace WORKSPACE --window ID [--follow[=true|false]]`:
+/// a window by id; `None` when no `--window` is given (the focused window's
+/// action, victi-config's).
+fn parse_move_window(args: &[String]) -> Result<Option<crate::inbox::OutputRequest>, String> {
+    const USAGE: &str = "move-window-to-workspace N|NAME|id:K --window ID [--follow[=true|false]|--no-follow]";
+    let mut window = None;
+    let mut follow = false;
+    let mut target = None;
+    let mut words = args.iter();
+    while let Some(word) = words.next() {
+        if let Some(id) = word.strip_prefix("--window=") {
+            window = Some(id.to_owned());
+        } else if word == "--window" {
+            window = Some(words.next().ok_or(USAGE)?.clone());
+        } else if word == "--follow" {
+            follow = true;
+        } else if word == "--no-follow" {
+            follow = false;
+        } else if let Some(v) = word.strip_prefix("--follow=") {
+            follow = match v {
+                "true" => true,
+                "false" => false,
+                _ => return Err(format!("--follow is true or false, got \"{v}\"")),
+            };
+        } else if word.starts_with("--") {
+            return Err(format!("unknown option \"{word}\": {USAGE}"));
+        } else if target.is_none() {
+            target = Some(WorkspaceTarget::parse(word)?);
+        } else {
+            return Err(USAGE.into());
+        }
+    }
+    let Some(window) = window else {
+        return Ok(None);
+    };
+    let target = target.ok_or(USAGE)?;
+    Ok(Some(crate::inbox::OutputRequest::MoveWindow {
+        window,
+        workspace: target,
+        follow,
+    }))
 }
 
 /// What `script` takes.
@@ -187,6 +295,20 @@ pub fn parse(line: &str) -> Result<Request, String> {
                     return Err("action \"minimize-window\" needs a window's id: minimize-window ID".into());
                 }
                 ("overview", args) => return parse_overview(args).map(Request::Overview),
+                // victi-hypr's form: CSS order, the asking process's name.
+                ("set-struts", [t, r, b, l, output @ ..]) if output.len() <= 1 => {
+                    return Ok(Request::SetStruts {
+                        name: None,
+                        output: output.first().filter(|o| *o != "*").cloned(),
+                        sides: [strut(l)?, strut(t)?, strut(r)?, strut(b)?],
+                    });
+                }
+                ("set-struts", _) => return Err(format!("usage: {STRUTS_USAGE}")),
+                ("move-window-to-workspace", args) => {
+                    if let Some(request) = parse_move_window(args)? {
+                        return Ok(Request::OnOutput(request));
+                    }
+                }
                 _ => {}
             }
             // victi-config's actions; else perhaps a script's action or a
@@ -202,6 +324,42 @@ pub fn parse(line: &str) -> Result<Request, String> {
             }
         }
         "corners" => no_args(Request::Corners),
+        "set-struts" => match rest {
+            [name, output, l, t, r, b] => Ok(Request::SetStruts {
+                name: Some(name.clone()),
+                output: (output != "*").then(|| output.clone()),
+                sides: [strut(l)?, strut(t)?, strut(r)?, strut(b)?],
+            }),
+            _ => Err(format!("usage: {STRUTS_USAGE}")),
+        },
+        "clear-struts" => match rest {
+            [name] => Ok(Request::ClearStruts(name.clone())),
+            _ => Err("usage: clear-struts NAME".into()),
+        },
+        "set-palette" => match rest {
+            [word] if word == "reset" => Ok(Request::SetPalette {
+                reset: true,
+                colors: Vec::new(),
+            }),
+            [] => Err(format!("usage: {}", palette_usage())),
+            words => {
+                let mut colors = Vec::new();
+                for word in words {
+                    let Some((name, value)) = word.split_once('=') else {
+                        return Err(format!("usage: {}", palette_usage()));
+                    };
+                    if !victi_config::Palette::NAMES.contains(&name) {
+                        return Err(format!("unknown colour \"{name}\": {}", palette_usage()));
+                    }
+                    let color = match value {
+                        "default" => None,
+                        v => Some(v.parse::<victi_config::Color>()?),
+                    };
+                    colors.push((name.to_owned(), color));
+                }
+                Ok(Request::SetPalette { reset: false, colors })
+            }
+        },
         "corner" => match rest {
             [cmd, output, corner] if cmd == "trigger" => {
                 let corner = match corner.as_str() {
@@ -232,7 +390,7 @@ pub fn parse(line: &str) -> Result<Request, String> {
             Ok(Request::Script(request))
         }
         other => Err(format!(
-            "unknown request \"{other}\" (expected state, subscribe, version, action NAME [ARGS...], script ..., corners or corner trigger ...)"
+            "unknown request \"{other}\" (expected state, subscribe, version, action NAME [ARGS...], script ..., corners, corner trigger ..., set-struts ..., clear-struts NAME or set-palette ...)"
         )),
     }
 }
@@ -464,8 +622,72 @@ fn read_line(reader: &mut impl BufRead) -> io::Result<Option<Result<String, Stri
     ))
 }
 
-/// Serves one connection until it closes.
+/// Numbers the connections (struts are held by the one that asked).
+static NEXT_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Serves one connection until it closes; then what it held (struts held
+/// by the connection) goes.
 fn serve(stream: UnixStream, shared: &Shared) {
+    let connection = NEXT_CONNECTION.fetch_add(1, Ordering::SeqCst);
+    let owner = owner_of(&stream, connection);
+    let mut held = false;
+    serve_connection(stream, shared, owner, &mut held);
+    if held && let crate::clients::Owner::Connection(_) = owner {
+        shared.inbox.send(Inbound::OwnerGone(owner));
+    }
+}
+
+/// Who holds what a connection asks for: its process (from the socket's
+/// credentials) while it can be watched, else the connection.
+fn owner_of(stream: &UnixStream, connection: u64) -> crate::clients::Owner {
+    use crate::clients::Owner;
+    let pid = rustix::net::sockopt::socket_peercred(stream)
+        .ok()
+        .map(|c| c.pid.as_raw_nonzero().get())
+        .filter(|pid| *pid != std::process::id() as i32);
+    match pid {
+        Some(pid) => Owner::Process(pid),
+        None => Owner::Connection(connection),
+    }
+}
+
+/// The processes already watched for their end.
+static WATCHED: Mutex<Vec<i32>> = Mutex::new(Vec::new());
+
+/// Tells the main loop when process `pid` ends (`Inbound::OwnerGone`), from
+/// a thread that sleeps on its pidfd until then (nothing wakes before). A
+/// process watched already is not watched twice; one that cannot be (no
+/// pidfd) holds its struts until `clear-struts` or metator's end.
+fn watch_process(pid: i32, inbox: InboxSender) {
+    {
+        let mut watched = WATCHED.lock().expect("watched lock");
+        if watched.contains(&pid) {
+            return;
+        }
+        watched.push(pid);
+    }
+    let Some(raw) = rustix::process::Pid::from_raw(pid) else {
+        return;
+    };
+    let fd = match rustix::process::pidfd_open(raw, rustix::process::PidfdFlags::empty()) {
+        Ok(fd) => fd,
+        Err(e) => {
+            tracing::warn!("ipc: cannot watch process {pid} for its end ({e}): its struts stay until cleared");
+            return;
+        }
+    };
+    let spawned = thread::Builder::new().name("metator-owner".into()).spawn(move || {
+        let mut fds = [rustix::event::PollFd::new(&fd, rustix::event::PollFlags::IN)];
+        while rustix::event::poll(&mut fds, None).is_err() {}
+        WATCHED.lock().expect("watched lock").retain(|p| *p != pid);
+        inbox.send(Inbound::OwnerGone(crate::clients::Owner::Process(pid)));
+    });
+    if let Err(e) = spawned {
+        tracing::warn!("ipc: cannot watch process {pid}: {e}");
+    }
+}
+
+fn serve_connection(stream: UnixStream, shared: &Shared, owner: crate::clients::Owner, held: &mut bool) {
     // A client that does not read its answers is dropped, not waited for.
     let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
     let Ok(mut out) = stream.try_clone() else {
@@ -514,6 +736,42 @@ fn serve(stream: UnixStream, shared: &Shared) {
                 if shared.inbox.send(Inbound::Overview(request, tx)) {
                     rx.recv_timeout(std::time::Duration::from_secs(10))
                         .unwrap_or_else(|_| json!({ "ok": false, "error": "metator did not answer" }))
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
+            Ok(Request::SetStruts { name, output, sides }) => {
+                *held = true;
+                let name = name.unwrap_or_else(|| match owner {
+                    crate::clients::Owner::Process(pid) => format!("process {pid}"),
+                    crate::clients::Owner::Connection(c) => format!("connection {c}"),
+                });
+                if let crate::clients::Owner::Process(pid) = owner
+                    && let Some(sender) = shared.inbox.try_clone()
+                {
+                    watch_process(pid, sender);
+                }
+                if shared.inbox.send(Inbound::Struts {
+                    owner,
+                    name,
+                    output,
+                    sides,
+                }) {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
+            Ok(Request::ClearStruts(name)) => {
+                if shared.inbox.send(Inbound::ClearStruts(name)) {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
+            Ok(Request::SetPalette { reset, colors }) => {
+                if shared.inbox.send(Inbound::Palette { reset, colors }) {
+                    json!({ "ok": true })
                 } else {
                     json!({ "ok": false, "error": "metator is shutting down" })
                 }
@@ -586,6 +844,67 @@ mod tests {
         );
         assert_eq!(split_words(r#"a "" b"#).unwrap(), ["a", "", "b"]);
         assert!(split_words(r#"a "b"#).is_err());
+    }
+
+    #[test]
+    fn struts_moves_by_id_and_palettes_parse() {
+        use crate::inbox::OutputRequest;
+        assert_eq!(
+            parse("set-struts frame * 40 0 0 20").unwrap(),
+            Request::SetStruts {
+                name: Some("frame".into()),
+                output: None,
+                sides: [40, 0, 0, 20]
+            }
+        );
+        // victi-hypr's: top right bottom left, an output last.
+        assert_eq!(
+            parse("action set-struts 67 24 24 12 DP-1").unwrap(),
+            Request::SetStruts {
+                name: None,
+                output: Some("DP-1".into()),
+                sides: [12, 67, 24, 24]
+            }
+        );
+        assert!(parse("action set-struts 1 2 3").is_err());
+        assert!(parse("set-struts frame * 1 2 3 9999").is_err());
+        assert_eq!(
+            parse("clear-struts frame").unwrap(),
+            Request::ClearStruts("frame".into())
+        );
+        assert_eq!(
+            parse("action move-window-to-workspace 2 --window limen-window-3 --no-follow").unwrap(),
+            Request::OnOutput(OutputRequest::MoveWindow {
+                window: "limen-window-3".into(),
+                workspace: WorkspaceTarget::Index(2),
+                follow: false
+            })
+        );
+        assert_eq!(
+            parse("action move-window-to-workspace id:7 --window=w --follow").unwrap(),
+            Request::OnOutput(OutputRequest::MoveWindow {
+                window: "w".into(),
+                workspace: WorkspaceTarget::Id(7),
+                follow: true
+            })
+        );
+        // Without --window: the focused window's action, as before.
+        assert!(matches!(
+            parse("action move-window-to-workspace 2").unwrap(),
+            Request::Action(_)
+        ));
+        assert_eq!(
+            parse("set-palette text=#ffffff urgent=default").unwrap(),
+            Request::SetPalette {
+                reset: false,
+                colors: vec![
+                    ("text".into(), Some(victi_config::Color::rgb(255, 255, 255))),
+                    ("urgent".into(), None)
+                ]
+            }
+        );
+        assert!(parse("set-palette glow=#ffffff").is_err());
+        assert!(parse("set-palette text=white").is_err());
     }
 
     #[test]

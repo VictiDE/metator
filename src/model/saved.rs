@@ -77,6 +77,9 @@ pub struct Saved {
     /// where it was, and the workspaces after it keep their numbers (found
     /// in a soak run), even when the state file is older than the tags.
     pub shown_empty: Option<usize>,
+    /// Its workspace's number, with fixed workspaces: a restart puts it
+    /// back on that workspace, on the output the tag names.
+    pub number: Option<usize>,
 }
 
 impl Saved {
@@ -141,6 +144,7 @@ impl Model {
                     .get(output.active)
                     .filter(|w| w.is_empty())
                     .map(|_| output.active),
+                number: ws.number.filter(|_| self.fixed > 0),
             }),
         })
     }

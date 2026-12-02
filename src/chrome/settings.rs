@@ -192,6 +192,66 @@ pub fn theme_facts(a: &Appearance) -> Vec<(&'static str, String, bool)> {
     ]
 }
 
+/// The palette facts of `lib/theme.scn`, as (name, value, is_text): for
+/// each colour (`victi_config::Palette::NAMES`) `palette_NAME_set` and its
+/// channels `palette_NAME_r`, `_g`, `_b` from 0 to 1 (0 while not set: the
+/// scene keeps the scheme's colour).
+pub fn palette_facts(p: &victi_config::Palette) -> Vec<(&'static str, String, bool)> {
+    let channel = |v: u8| format!("{:.4}", f64::from(v) / 255.0);
+    let mut out = Vec::new();
+    for (i, name) in victi_config::Palette::NAMES.iter().enumerate() {
+        let color = p.get(name);
+        let [set, r, g, b] = PALETTE_FACTS[i];
+        let (rv, gv, bv) = color.map_or((0, 0, 0), |c| (c.r, c.g, c.b));
+        out.push((set, color.is_some().to_string(), false));
+        out.push((r, channel(rv), false));
+        out.push((g, channel(gv), false));
+        out.push((b, channel(bv), false));
+    }
+    out
+}
+
+/// The facts' names, in the order of `Palette::NAMES`.
+const PALETTE_FACTS: [[&str; 4]; 7] = [
+    [
+        "palette_surface_set",
+        "palette_surface_r",
+        "palette_surface_g",
+        "palette_surface_b",
+    ],
+    ["palette_text_set", "palette_text_r", "palette_text_g", "palette_text_b"],
+    [
+        "palette_border_active_set",
+        "palette_border_active_r",
+        "palette_border_active_g",
+        "palette_border_active_b",
+    ],
+    [
+        "palette_border_inactive_set",
+        "palette_border_inactive_r",
+        "palette_border_inactive_g",
+        "palette_border_inactive_b",
+    ],
+    [
+        "palette_accent_set",
+        "palette_accent_r",
+        "palette_accent_g",
+        "palette_accent_b",
+    ],
+    [
+        "palette_accent2_set",
+        "palette_accent2_r",
+        "palette_accent2_g",
+        "palette_accent2_b",
+    ],
+    [
+        "palette_urgent_set",
+        "palette_urgent_r",
+        "palette_urgent_g",
+        "palette_urgent_b",
+    ],
+];
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -252,6 +312,19 @@ mod tests {
             !s.wants_frame(&info("gnome-calc"), Some(Hint::OnlyClient)),
             "never for client-only windows"
         );
+    }
+
+    #[test]
+    fn palette_facts_say_what_is_set() {
+        let mut p = victi_config::Palette::default();
+        p.set("border_active", Some(victi_config::Color::rgb(255, 0, 51)));
+        let facts = palette_facts(&p);
+        assert_eq!(facts.len(), 28);
+        let get = |n: &str| facts.iter().find(|f| f.0 == n).unwrap().1.clone();
+        assert_eq!(get("palette_border_active_set"), "true");
+        assert_eq!(get("palette_border_active_r"), "1.0000");
+        assert_eq!(get("palette_border_active_b"), "0.2000");
+        assert_eq!(get("palette_surface_set"), "false");
     }
 
     #[test]

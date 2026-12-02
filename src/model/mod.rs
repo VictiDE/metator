@@ -9,6 +9,7 @@
 //! - `grab.rs`: moving and resizing with the pointer.
 //! - `focus.rs`: focus policy and focus by direction.
 
+mod fixed;
 pub mod focus;
 pub mod grab;
 pub mod mode;
@@ -481,6 +482,25 @@ pub enum Command {
     /// Change the focused window's share of its column's height by this
     /// much.
     ResizeWindowHeight(f64),
+    /// Show this workspace on its output and focus that output (a bar's
+    /// click: `ext_workspace_handle_v1.activate`).
+    FocusWorkspaceId(WorkspaceId),
+    /// Move this workspace to that output, where it is shown (a bar's
+    /// `assign`).
+    MoveWorkspaceIdToOutput(WorkspaceId, OutputId),
+    /// Move a window to a workspace, both by id, wherever they are; with
+    /// `follow` the workspace is shown and the window focused, else what
+    /// is shown stays (`move-window-to-workspace ... --window ID`).
+    MoveWindowToWorkspaceId {
+        window: WindowId,
+        workspace: WorkspaceId,
+        follow: bool,
+    },
+    /// Maximize (true) or restore (false) a window by its id, as
+    /// `toggle-maximize` does the focused one (a taskbar's request).
+    SetMaximizedId(WindowId, bool),
+    /// The same for fullscreen (`toggle-fullscreen`).
+    SetFullscreenId(WindowId, bool),
 }
 
 /// Where the focused output's strip of columns is, for a swipe that moves
@@ -531,6 +551,8 @@ pub struct WindowTarget {
     pub fullscreen: bool,
     /// Being resized with the pointer.
     pub resizing: bool,
+    /// Minimized (told to taskbars where the compositor takes it).
+    pub minimized: bool,
     pub opacity: f64,
     /// A tiled window that keeps a larger size than its slot's shows only
     /// this much of itself, from its top-left corner (the node's clip): it
@@ -700,6 +722,8 @@ pub struct Model {
     /// Windows a rule kept from taking focus when they opened, until they
     /// have it ([`Model::focus_lost`] leaves them alone).
     kept_from_focus: BTreeSet<WindowId>,
+    /// Fixed workspaces: how many (0: dynamic workspaces; `fixed.rs`).
+    fixed: usize,
 }
 
 /// Where a window on all workspaces was when its output went.
@@ -769,6 +793,7 @@ impl Model {
             external: true,
             settle: BTreeMap::new(),
             kept_from_focus: BTreeSet::new(),
+            fixed: 0,
         }
     }
 
@@ -891,6 +916,12 @@ impl Model {
     /// The primary output, as the compositor says.
     pub fn primary(&self) -> Option<OutputId> {
         self.primary.filter(|p| self.outputs.iter().any(|o| o.id == *p))
+    }
+
+    /// Where the compositor last said the pointer is (with an update);
+    /// `None` before it said.
+    pub fn pointer(&self) -> Option<PointF> {
+        self.pointer
     }
 
     /// The output the pointer is on (else the nearest), where the
@@ -1201,6 +1232,7 @@ impl Model {
             maximized: window.maximized && !window.fullscreen,
             fullscreen: window.fullscreen,
             resizing,
+            minimized: window.minimized,
             opacity: window.opacity,
             clip,
             strip,
@@ -2148,10 +2180,40 @@ impl Model {
             Command::MoveWindowToWorkspace(direction) => self.move_window_to_workspace(direction),
             Command::FocusOutput(side) => self.focus_output(side),
             Command::MoveWindowToOutput(side) => self.move_window_to_output(side),
+            // Fixed workspaces are numbered across the outputs: N is
+            // shown where it lives, whichever output is named.
+            Command::FocusWorkspace(n) | Command::FocusWorkspaceOn { workspace: n, .. } if self.fixed > 0 => {
+                self.focus_workspace_fixed(n)
+            }
             Command::FocusWorkspace(n) => self.focus_workspace_numbered(n),
             Command::FocusWorkspaceOn { output, workspace } => {
                 if self.focus_output_id(output) {
                     self.focus_workspace_numbered(workspace);
+                }
+            }
+            Command::FocusWorkspaceId(ws) => self.focus_workspace_id(ws),
+            Command::MoveWorkspaceIdToOutput(ws, output) => self.move_workspace_id_to_output(ws, output),
+            Command::MoveWindowToWorkspaceId {
+                window,
+                workspace,
+                follow,
+            } => self.move_window_to_workspace_id(window, workspace, follow),
+            Command::SetMaximizedId(id, on) => {
+                if self
+                    .windows
+                    .get(&id)
+                    .is_some_and(|w| w.maximized != on && w.info.placed.is_none())
+                {
+                    self.set_maximized(id, on);
+                }
+            }
+            Command::SetFullscreenId(id, on) => {
+                if self
+                    .windows
+                    .get(&id)
+                    .is_some_and(|w| w.fullscreen != on && w.info.placed.is_none())
+                {
+                    self.set_fullscreen(id, on);
                 }
             }
             Command::FocusOutputId(output) => {
@@ -2398,6 +2460,10 @@ impl Model {
     /// that has no named workspace yet (in the order the outputs came),
     /// else on the first output ([`Model::output_for_named`]).
     fn ensure_named(&mut self) {
+        // Fixed workspaces take the names in order (`fix_workspaces`).
+        if self.fixed > 0 {
+            return;
+        }
         let order = (0..self.named.len())
             .filter(|&i| self.named[i].output.is_some())
             .chain((0..self.named.len()).filter(|&i| self.named[i].output.is_none()));
@@ -2468,6 +2534,9 @@ impl Model {
     /// output of its own that was made since the last targets and is still
     /// empty goes where it would be made now that another output came.
     fn place_fresh_named(&mut self) {
+        if self.fixed > 0 {
+            return;
+        }
         for i in 0..self.named.len() {
             if self.named[i].output.is_some() {
                 continue;
@@ -3263,7 +3332,16 @@ impl Model {
         if let (Some((key, _)), Some(at)) = (&place, saved.and_then(|s| s.shown_empty)) {
             self.restored_show.entry(key.clone()).or_insert(at);
         }
-        if let Some((key, index)) = place
+        // Fixed workspaces: its workspace by number, on the output the tag
+        // names (moved there if it lives elsewhere now).
+        let number = saved
+            .and_then(|s| s.number)
+            .filter(|k| self.fixed > 0 && *k <= self.fixed);
+        if let (Some(k), Some((key, _))) = (number, &place)
+            && let Some(o) = self.outputs.iter().position(|o| &o.key == key)
+        {
+            self.restore_numbered(id, o, k, shows);
+        } else if let Some((key, index)) = place
             && let Some(o) = self.outputs.iter().position(|o| o.key == key)
         {
             let to = match self.restored.get(&(key.clone(), index)).copied() {
@@ -3852,6 +3930,13 @@ impl Model {
     }
 
     fn normalize_all(&mut self) {
+        if self.fixed > 0 {
+            for output in &mut self.outputs {
+                output.normalize_fixed();
+            }
+            self.fix_workspaces();
+            return;
+        }
         let mut next = self.next_workspace;
         let params = self.params;
         let kind = self.new_layout();

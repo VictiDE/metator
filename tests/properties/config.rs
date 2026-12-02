@@ -79,6 +79,7 @@ fn metator_config() -> impl Strategy<Value = MetatorConfig> {
                         orientation,
                     },
                     spiral: SpiralConfig { ratio: split },
+                    struts: Default::default(),
                 },
                 stacking: StackingConfig {
                     snap,

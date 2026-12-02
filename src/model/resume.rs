@@ -74,6 +74,10 @@ pub struct OutputResume {
     /// windows (no window's tag says it was shown).
     #[serde(default)]
     pub shown_named: Option<String>,
+    /// The number of the shown workspace when it is a numbered one without
+    /// windows (fixed workspaces; no window's tag says it was shown).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shown_number: Option<usize>,
     #[serde(default)]
     pub workspaces: Vec<WsResume>,
 }
@@ -91,6 +95,9 @@ pub struct WsRef {
     /// Identifiers of its windows.
     #[serde(default)]
     pub windows: Vec<String>,
+    /// Its number, with fixed workspaces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<usize>,
 }
 
 /// What one workspace keeps.
@@ -186,13 +193,14 @@ impl Model {
                     last: i == last && ws.is_disposable(),
                     shown: i == output.active && ws.is_disposable(),
                     windows: ws.windows.iter().filter_map(ident).collect(),
+                    number: ws.number.filter(|_| self.fixed > 0),
                 }
             };
             let previous = output
                 .previous
                 .and_then(|p| output.workspaces.iter().position(|w| w.id == p))
                 .map(reference)
-                .filter(|r| r.name.is_some() || r.last || r.shown || !r.windows.is_empty());
+                .filter(|r| r.name.is_some() || r.last || r.shown || r.number.is_some() || !r.windows.is_empty());
             let shown_empty = output
                 .workspaces
                 .get(output.active)
@@ -218,7 +226,7 @@ impl Model {
                 // Its layout when no window's tag says it: a named one, or
                 // the shown one (the empty one at the end, not shown, has
                 // the default layout).
-                let own = ws.is_empty() && (ws.name.is_some() || i == output.active);
+                let own = ws.is_empty() && (ws.name.is_some() || ws.number.is_some() || i == output.active);
                 let (layout, shape) = if own {
                     (Some(ws.layout.name().to_owned()), ws.layout.shape())
                 } else {
@@ -230,7 +238,7 @@ impl Model {
                     .filter(|(_, s)| s.is_finite())
                     .filter_map(|(w, s)| Some((ident(w)?, *s)))
                     .collect();
-                let findable = at.name.is_some() || at.shown || !at.windows.is_empty();
+                let findable = at.name.is_some() || at.shown || at.number.is_some() || !at.windows.is_empty();
                 if findable && (layout.is_some() || !ws.is_empty() || !stash.is_empty()) {
                     workspaces.push(WsResume {
                         at,
@@ -247,11 +255,17 @@ impl Model {
                 .get(output.active)
                 .filter(|w| w.windows.is_empty())
                 .and_then(|w| w.name.clone());
+            let shown_number = output
+                .workspaces
+                .get(output.active)
+                .filter(|w| w.windows.is_empty() && self.fixed > 0)
+                .and_then(|w| w.number);
             outputs.push(OutputResume {
                 key: output.key.clone(),
                 previous,
                 shown_empty,
                 shown_named,
+                shown_number,
                 workspaces,
             });
         }
@@ -373,6 +387,19 @@ impl Model {
                 if !tagged && let Some(at) = output.workspaces.iter().position(|w| w.name.as_ref() == Some(name)) {
                     output.active = at;
                     self.normalize_all();
+                }
+            }
+            // Fixed workspaces: the shown one was a numbered one without
+            // windows: shown again on this output (brought here if it lives
+            // elsewhere now), unless a window's tag says another was shown.
+            if let Some(n) = out.shown_number
+                && self.fixed > 0
+            {
+                let tagged = self.outputs[o]
+                    .active_workspace()
+                    .is_some_and(|w| self.restored_shown.contains(&w.id));
+                if !tagged && let Some(ws) = self.workspace_numbered(n) {
+                    self.bring_numbered(ws, o);
                 }
             }
             // The shown workspace was an empty unnamed one: shown again
@@ -589,6 +616,13 @@ impl Model {
     /// A workspace of output `o` (or, by name, of any output) that a
     /// reference names.
     fn find_workspace(&self, o: usize, r: &WsRef, by_ident: &BTreeMap<String, WindowId>) -> Option<WorkspaceId> {
+        // By number, with fixed workspaces.
+        if let Some(n) = r.number
+            && self.fixed > 0
+            && let Some(ws) = self.workspace_numbered(n)
+        {
+            return Some(ws);
+        }
         let output = &self.outputs[o];
         // By name, while the settings still name it; else as any other.
         if let Some(name) = &r.name

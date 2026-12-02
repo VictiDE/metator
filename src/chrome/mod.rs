@@ -110,6 +110,8 @@ pub struct ChromeOptions {
     pub stage: Option<StageFactory>,
     pub settings: ChromeSettings,
     pub appearance: Appearance,
+    /// victi.toml's `[theme.palette]`: the frames' colours.
+    pub palette: victi_config::Palette,
     pub appearance_events: Option<Receiver<ConfigEvent<SharedConfig>>>,
     /// Icons are looked up on the main thread (tests that read every
     /// update's requests: a background answer asks for an update at any
@@ -404,6 +406,10 @@ pub struct Chrome {
     wm_base: Option<XdgWmBase>,
     pub(crate) settings: ChromeSettings,
     appearance: Appearance,
+    /// The frames' palette: victi.toml's, and what a shell pushed over it
+    /// (`set-palette`).
+    palette_file: victi_config::Palette,
+    palette_pushed: victi_config::Palette,
     metrics: Metrics,
     decided: BTreeMap<WindowId, Decision>,
     sent_insets: BTreeMap<WindowId, Insets>,
@@ -616,6 +622,8 @@ impl Chrome {
             settings: options.settings,
             metrics,
             appearance: options.appearance,
+            palette_file: options.palette,
+            palette_pushed: victi_config::Palette::default(),
             decided: BTreeMap::new(),
             sent_insets: BTreeMap::new(),
             sent_mode: BTreeMap::new(),
@@ -713,10 +721,17 @@ impl Chrome {
     }
 
     fn theme_values(&self) -> Vec<Value> {
+        let palette = self.palette();
         settings::theme_facts(&self.appearance)
             .into_iter()
+            .chain(settings::palette_facts(&palette))
             .map(|(n, v, text)| if text { Value::text(n, v) } else { Value::fact(n, v) })
             .collect()
+    }
+
+    /// The frames' palette: what a shell pushed over victi.toml's.
+    pub fn palette(&self) -> victi_config::Palette {
+        self.palette_file.under(&self.palette_pushed)
     }
 }
 
@@ -878,6 +893,31 @@ impl Wm {
         }
     }
 
+    /// `set-palette` from the shell's socket: colours over victi.toml's
+    /// (`default` takes one back), or none of them (`reset`).
+    pub(crate) fn chrome_palette(&mut self, reset: bool, colors: &[(String, Option<victi_config::Color>)]) {
+        let before = self.chrome.palette_pushed;
+        if reset {
+            self.chrome.palette_pushed = victi_config::Palette::default();
+        }
+        for (name, color) in colors {
+            self.chrome.palette_pushed.set(name, *color);
+        }
+        if self.chrome.palette_pushed != before {
+            tracing::info!("ipc: the frames' palette changed");
+            self.palette_changed();
+        }
+    }
+
+    /// Every scene hears the palette again with the next update.
+    fn palette_changed(&mut self) {
+        self.chrome.theme_changed = true;
+        for f in self.chrome.frames.values_mut() {
+            f.stale = true;
+        }
+        self.manager.update_dirty();
+    }
+
     /// A message from the inbox.
     pub(crate) fn chrome_message(&mut self, message: ChromeMessage) {
         match message {
@@ -886,6 +926,11 @@ impl Wm {
                     tracing::info!("the theme changed");
                     self.chrome.pending_appearance = Some(shared.appearance);
                     self.manager.update_dirty();
+                }
+                if shared.theme.palette != self.chrome.palette_file {
+                    tracing::info!("the frames' palette changed");
+                    self.chrome.palette_file = shared.theme.palette;
+                    self.palette_changed();
                 }
             }
             ChromeMessage::Appearance(ConfigEvent::Failed(e)) => {

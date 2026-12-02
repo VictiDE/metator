@@ -19,7 +19,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
 use metator::layout::{Direction, Horizontal, Kind, Message};
-use metator::model::{Command, Mode, OutputId, OutputSide, Vertical, WindowId};
+use metator::model::{Command, Mode, OutputId, OutputSide, Vertical, WindowId, WorkspaceId};
 
 use super::arb::{GeomSpec, GestureSpec, OpenSpec, Out, Req, Step, SwipeEnd};
 use super::harness::{Config, World};
@@ -86,7 +86,12 @@ fn covered(command: &Command) {
         | Command::MoveWorkspace(_)
         | Command::MoveWorkspaceToIndex(_)
         | Command::MoveToWorkspace { .. }
-        | Command::ResizeWindowHeight(_) => {}
+        | Command::ResizeWindowHeight(_)
+        | Command::FocusWorkspaceId(_)
+        | Command::MoveWorkspaceIdToOutput(..)
+        | Command::MoveWindowToWorkspaceId { .. }
+        | Command::SetMaximizedId(..)
+        | Command::SetFullscreenId(..) => {}
     }
 }
 
@@ -216,6 +221,22 @@ pub fn commands() -> Vec<Command> {
         },
         Command::ResizeWindowHeight(0.1),
         Command::ResizeWindowHeight(-0.1),
+        // By id (indices the harness resolves): a bar's, the socket's, a
+        // taskbar's.
+        Command::FocusWorkspaceId(WorkspaceId(1)),
+        Command::MoveWorkspaceIdToOutput(WorkspaceId(0), OutputId(1)),
+        Command::MoveWindowToWorkspaceId {
+            window: WindowId(0),
+            workspace: WorkspaceId(1),
+            follow: false,
+        },
+        Command::MoveWindowToWorkspaceId {
+            window: WindowId(1),
+            workspace: WorkspaceId(0),
+            follow: true,
+        },
+        Command::SetMaximizedId(WindowId(0), true),
+        Command::SetFullscreenId(WindowId(1), true),
     ];
     for side in [OutputSide::Up, OutputSide::Down, OutputSide::Next, OutputSide::Previous] {
         all.push(Command::FocusOutputTo(side));

@@ -126,6 +126,12 @@ pub fn named_workspaces(list: &[WorkspaceConfig]) -> Vec<NamedWorkspace> {
         .collect()
 }
 
+/// `[layout.struts]`: left, top, right, bottom.
+pub fn struts(config: &MetatorConfig) -> [u32; 4] {
+    let s = config.layout.struts;
+    [s.left, s.top, s.right, s.bottom]
+}
+
 /// Where the remembered sizes and places are kept: `[stacking] state_file`,
 /// else the file `METATOR_STATE_FILE` names, else nowhere.
 pub fn state_file(stacking: &StackingConfig) -> Option<PathBuf> {

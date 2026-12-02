@@ -9,6 +9,7 @@ use metator::geom::Size;
 use metator::layout::{Centre, Direction, Horizontal, Kind, LayoutParams, Message, Orientation, Presets};
 use metator::model::{
     Activation, Command, FocusPolicy, Mode, NamedWorkspace, OutputId, OutputSide, PointerAction, Vertical, WindowId,
+    WorkspaceId,
 };
 use metator::rules::{Pattern, Position, Rule};
 use metator::stack::interact::Edges;
@@ -309,6 +310,8 @@ pub enum Cfg {
     Snap(SnapSettings),
     Named(Vec<NamedWorkspace>),
     Remember(bool),
+    /// `[fixed_workspaces] count` (0: dynamic).
+    Fixed(usize),
 }
 
 #[derive(Debug, Clone)]
@@ -507,6 +510,18 @@ pub fn command() -> impl Strategy<Value = Command> {
         1 => horizontal().prop_map(Command::MoveColumnToOutput),
         2 => (-3000.0..3000.0f64).prop_map(Command::ScrollStrip),
         6 => strip_command(),
+        // By id: a bar's activate and assign, the socket's move of a
+        // window by id, a taskbar's maximize and fullscreen (indices the
+        // harness resolves).
+        1 => (0..12u64).prop_map(|i| Command::FocusWorkspaceId(WorkspaceId(i))),
+        1 => (0..12u64, 0..SLOTS).prop_map(|(i, o)| Command::MoveWorkspaceIdToOutput(WorkspaceId(i), OutputId(o as u64))),
+        2 => (index.clone(), 0..12u64, any::<bool>()).prop_map(|(i, ws, follow)| Command::MoveWindowToWorkspaceId {
+            window: WindowId(i as u64),
+            workspace: WorkspaceId(ws),
+            follow,
+        }),
+        1 => (index.clone(), any::<bool>()).prop_map(|(i, on)| Command::SetMaximizedId(WindowId(i as u64), on)),
+        1 => (index, any::<bool>()).prop_map(|(i, on)| Command::SetFullscreenId(WindowId(i as u64), on)),
     ]
 }
 
@@ -950,6 +965,7 @@ pub fn config() -> impl Strategy<Value = Cfg> {
             .prop_map(|(enabled, edge, corner, magnet)| Cfg::Snap(SnapSettings { enabled, edge, corner, magnet })),
         1 => named().prop_map(Cfg::Named),
         1 => any::<bool>().prop_map(Cfg::Remember),
+        1 => prop_oneof![Just(0usize), Just(3), Just(10)].prop_map(Cfg::Fixed),
     ]
 }
 

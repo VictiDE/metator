@@ -213,6 +213,15 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
             Event::ActivationRequested { .. } => {
                 wm.pending.push(Pending::Input(Input::Activation { id }));
             }
+            // A taskbar, on the person's behalf: what the bindings do
+            // (`crate::clients`).
+            Event::TaskbarRequest { request, .. } => {
+                if let Some(input) =
+                    crate::clients::taskbar_request(request).and_then(|r| crate::clients::taskbar_input(id, r))
+                {
+                    wm.pending.push(Pending::Input(input));
+                }
+            }
             Event::Urgent { urgent } => {
                 window.urgent = urgent != 0;
                 wm.pending.push(Pending::Input(Input::Urgent {

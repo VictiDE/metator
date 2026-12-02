@@ -167,6 +167,10 @@ impl Model {
         };
         let output = &self.outputs[o];
         match rule.workspace {
+            // Fixed workspaces: the one numbered N, wherever it is.
+            Some(n) if self.fixed > 0 => self
+                .workspace_numbered(n)
+                .unwrap_or(output.workspaces[output.active].id),
             Some(n) => output.workspaces[n.max(1).min(output.workspaces.len()) - 1].id,
             None => output.workspaces[output.active].id,
         }

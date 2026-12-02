@@ -50,6 +50,10 @@ pub struct Workspace {
     pub(crate) raised: Vec<WindowId>,
     /// A workspace named in the settings: it stays when empty.
     pub name: Option<String>,
+    /// Its number, with fixed workspaces (`[fixed_workspaces]`, 1 to N
+    /// across all outputs): it stays when empty, and keeps the number
+    /// wherever it goes. `None` with dynamic workspaces.
+    pub number: Option<usize>,
 }
 
 impl Workspace {
@@ -69,6 +73,7 @@ impl Workspace {
             hidden: Vec::new(),
             raised: Vec::new(),
             name: None,
+            number: None,
         }
     }
 
@@ -98,9 +103,10 @@ impl Workspace {
         self.windows.is_empty()
     }
 
-    /// Empty and not named: such a workspace goes away once it is left.
+    /// Empty, not named and not numbered: such a workspace goes away once
+    /// it is left.
     pub fn is_disposable(&self) -> bool {
-        self.windows.is_empty() && self.name.is_none()
+        self.windows.is_empty() && self.name.is_none() && self.number.is_none()
     }
 
     /// The tiled layout of this workspace.
@@ -188,6 +194,18 @@ impl Output {
         if self.workspaces.last().is_none_or(|w| !w.is_disposable()) {
             self.workspaces.push(make());
         }
+        self.active = active
+            .and_then(|id| self.workspaces.iter().position(|w| w.id == id))
+            .unwrap_or(0);
+    }
+
+    /// [`Output::normalize`] with fixed workspaces: only empty, unnamed,
+    /// unnumbered workspaces that are not shown go (a leftover of dynamic
+    /// workspaces, or of an output that had none); nothing is added (the
+    /// model sees to the numbered ones, `Model::fix_workspaces`).
+    pub fn normalize_fixed(&mut self) {
+        let active = self.workspaces.get(self.active).map(|w| w.id);
+        self.workspaces.retain(|w| !w.is_disposable() || Some(w.id) == active);
         self.active = active
             .and_then(|id| self.workspaces.iter().position(|w| w.id == id))
             .unwrap_or(0);
