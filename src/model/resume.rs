@@ -315,7 +315,9 @@ impl Model {
             // have changed since): nothing having focus with them shown is
             // not focus lost (`Model::focus_lost`), whatever the restore
             // focused as it went.
-            let restored: BTreeSet<WorkspaceId> = self.restored.values().copied().collect();
+            // (A numbered workspace is not made again, it is there from
+            // the start: the ones shown windows came back to count too.)
+            let restored: BTreeSet<WorkspaceId> = self.restored.values().chain(&self.restored_shown).copied().collect();
             let kept: Vec<WindowId> = self
                 .outputs
                 .iter()
