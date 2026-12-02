@@ -15,6 +15,7 @@ mod gestures;
 mod menu;
 mod popups;
 mod repeat;
+mod restore;
 mod rev5;
 mod rev6;
 mod script;
