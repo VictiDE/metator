@@ -419,10 +419,21 @@ impl Model {
                     } else {
                         last
                     };
-                    let at = at.min(last);
                     if output.workspaces[from].is_disposable() {
+                        let at = at.min(last);
                         let ws = output.workspaces.remove(from);
                         output.workspaces.insert(at, ws);
+                        output.active = at;
+                        self.normalize_all();
+                    } else if self.fixed > 0 {
+                        // Fixed workspaces keep no empty unnumbered one
+                        // but the shown one (its number taken away by a
+                        // lower count, or none free for its output): it
+                        // stands in where it was again.
+                        let at = at.min(output.workspaces.len());
+                        let made = self.new_workspace();
+                        let output = &mut self.outputs[o];
+                        output.workspaces.insert(at, made);
                         output.active = at;
                         self.normalize_all();
                     }

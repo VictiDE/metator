@@ -1648,10 +1648,16 @@ fn a_restart_keeps_a_resized_column_width_on_a_scaled_output() {
 /// I-R3 with fixed workspaces: two outputs, three fixed workspaces, the
 /// first output replaced twice by outputs of no size (the first with the
 /// second's monitor), a window dragged meanwhile, `focus-workspace 1`, a
-/// restart: the state file's place of the second output's shown empty
-/// workspace was lost.
+/// restart: the output of no size had shown an empty unnumbered workspace
+/// standing in, while numbered workspace 3, empty, was on the other output
+/// and not shown; the restarted metator gives the output of no size that
+/// free numbered workspace as the outputs come (`model::fixed`: an output
+/// that appears takes the lowest-numbered empty workspace no output shows)
+/// and the stand-in after it. Which is right (the running metator taking
+/// a numbered workspace that becomes free for an output showing a stand-in,
+/// or the restart keeping the stand-in) is the maintainer's decision.
 #[test]
-#[ignore = "pending: a restart with fixed workspaces does not show an empty unnumbered workspace again"]
+#[ignore = "pending: a restart deals free numbered workspaces out to the outputs again; the running metator had left one output a stand-in"]
 fn a_restart_with_fixed_workspaces_keeps_the_shown_empty_workspace_of_a_replaced_output() {
     use super::arb::{At, DragEnd, DragSpec, Step};
     holds(&[
@@ -1697,10 +1703,12 @@ fn a_restart_with_fixed_workspaces_keeps_names_and_numbers_once_each() {
 }
 
 /// I-R3 with fixed workspaces: ten fixed workspaces, number 4 shown, the
-/// count lowered to three (4 is no longer numbered and, empty, goes), a
-/// restart: the state file's place of the shown empty workspace was lost.
+/// count lowered to three (4 is no longer numbered; empty and shown, it
+/// stays until it is not), a restart: the shown empty workspace was not
+/// shown again, the restart showed a numbered one. With fixed workspaces
+/// the state file's place of an empty unnumbered shown workspace now makes
+/// one stand in there again (`Model::resume`), as without them.
 #[test]
-#[ignore = "pending: a restart with fixed workspaces does not show an empty unnumbered workspace again"]
 fn a_restart_after_the_fixed_count_fell_keeps_the_shown_empty_workspace() {
     holds(&[
         out_at(0, (640, 480), 1.0, None, 0, Some(0)),
