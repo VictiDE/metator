@@ -40,10 +40,10 @@ impl Model {
 
     /// Fixed workspaces, N of them, or dynamic ones (0).
     pub fn set_fixed(&mut self, n: usize) {
+        self.external = true;
         if n == self.fixed {
             return;
         }
-        self.external = true;
         self.fixed = n;
         if n == 0 {
             for ws in self.workspaces_mut() {
@@ -98,10 +98,21 @@ impl Model {
         }
         let have: BTreeSet<usize> = self.workspaces_all().filter_map(|w| w.number).collect();
         let mut missing = (1..=n).filter(|k| !have.contains(k)).collect::<Vec<_>>().into_iter();
-        // Workspaces with windows but no number take the free numbers
-        // first (dynamic workspaces turned fixed keep their windows'
-        // order), then new ones are made.
-        for ws in self.workspaces_mut() {
+        // Workspaces with windows, or shown, but no number take the free
+        // numbers first (dynamic workspaces turned fixed keep their order
+        // and what is shown), then new ones are made.
+        for output in &mut self.outputs {
+            let active = output.active;
+            for (i, ws) in output.workspaces.iter_mut().enumerate() {
+                if ws.number.is_none() && (!ws.windows.is_empty() || i == active) {
+                    match missing.next() {
+                        Some(k) => ws.number = Some(k),
+                        None => break,
+                    }
+                }
+            }
+        }
+        for ws in &mut self.homeless {
             if ws.number.is_none() && !ws.windows.is_empty() {
                 match missing.next() {
                     Some(k) => ws.number = Some(k),
@@ -125,7 +136,10 @@ impl Model {
             }
         }
         // Every output shows one: an output without any takes the
-        // lowest-numbered one that no output shows.
+        // lowest-numbered empty one that no output shows (Hyprland gives a
+        // new monitor the lowest workspace not in use), else the
+        // lowest-numbered one no output shows, its windows' free geometry
+        // carried along.
         for o in 0..self.outputs.len() {
             if !self.outputs[o].workspaces.is_empty() {
                 continue;
@@ -141,10 +155,17 @@ impl Model {
                         .map(|(_, w)| w)
                 })
                 .chain(self.homeless.iter())
-                .filter_map(|w| w.number.map(|k| (k, w.id)))
+                .filter_map(|w| w.number.map(|k| (!w.is_empty(), k, w.id)))
                 .min();
-            let ws = match free.and_then(|(_, id)| self.take_workspace(id)) {
-                Some(ws) => ws,
+            let from_area = free.and_then(|(_, _, id)| self.area_of(id));
+            let ws = match free.and_then(|(_, _, id)| self.take_workspace(id)) {
+                Some(ws) => {
+                    if let Some(from) = from_area {
+                        let to = self.outputs[o].area;
+                        self.carry_free(&ws.windows.clone(), from, to);
+                    }
+                    ws
+                }
                 None => self.new_workspace(),
             };
             let output = &mut self.outputs[o];
@@ -293,10 +314,18 @@ impl Model {
             let other_output = self.output_of(from).map(|o| o.id) != self.output_of(to).map(|o| o.id);
             let refocus = self.focus == Some(window);
             self.move_window(window, to, None, other_output);
-            if !follow && refocus {
-                // It left: what had focus before it there takes it.
-                self.focus = None;
-                self.focus_workspace_of_output(self.focused_output);
+            if !follow {
+                match self.focus {
+                    // Focus stays, shown whole as the layout closed up.
+                    Some(f) if !refocus && self.is_visible(f) => self.set_focus(f),
+                    // It left: what had focus before it there takes it
+                    // (or it, come to the shown workspace where nothing
+                    // had focus).
+                    _ => {
+                        self.focus = None;
+                        self.focus_workspace_of_output(self.focused_output);
+                    }
+                }
             }
         }
         if follow {
@@ -317,14 +346,16 @@ impl Model {
         let Some(to) = self.workspace_numbered(k) else {
             return;
         };
+        // The window first: a workspace with a window in it is not the one
+        // an output left without any takes back.
+        if self.windows.get(&id).is_some_and(|w| w.workspace != to) {
+            self.move_window(id, to, None, false);
+        }
         if !matches!(self.locate(to), Some(Place::Output(x, _)) if x == o)
             && let Some(ws) = self.take_workspace(to)
         {
             self.outputs[o].workspaces.push(ws);
             self.normalize_all();
-        }
-        if self.windows.get(&id).is_some_and(|w| w.workspace != to) {
-            self.move_window(id, to, None, false);
         }
         if shows
             && let Some(Place::Output(x, w)) = self.locate(to)
@@ -338,5 +369,19 @@ impl Model {
         if shows {
             self.restored_shown.insert(to);
         }
+    }
+
+    /// Shows workspace `ws` on output `o`, moving it there if it lives
+    /// elsewhere (a restart puts back what an output showed).
+    pub(super) fn bring_numbered(&mut self, ws: WorkspaceId, o: usize) {
+        if !matches!(self.locate(ws), Some(Place::Output(x, _)) if x == o)
+            && let Some(moved) = self.take_workspace(ws)
+        {
+            self.outputs[o].workspaces.push(moved);
+        }
+        if let Some(i) = self.outputs[o].workspaces.iter().position(|w| w.id == ws) {
+            self.outputs[o].active = i;
+        }
+        self.normalize_all();
     }
 }

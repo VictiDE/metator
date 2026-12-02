@@ -1343,3 +1343,64 @@ proptest! {
         }
     }
 }
+
+/// Found by the properties: two outputs, a rule that sends every window to
+/// workspace 2, two windows, fixed workspaces turned on, a restart. The
+/// restart must put each window back on its numbered workspace, on the
+/// output its tag names.
+#[test]
+fn fixed_workspaces_come_back_where_they_were_after_a_restart() {
+    use super::arb::{GeomSpec, OpenSpec};
+    use metator::geom::Size;
+    let geom = |w, h, mode, scale, beside| GeomSpec {
+        x: 0,
+        y: 0,
+        w,
+        h,
+        bar: 0,
+        mode,
+        scale,
+        transform: 0,
+        beside,
+    };
+    let open = Step::Open(OpenSpec {
+        parent: None,
+        modal: false,
+        app: None,
+        title: None,
+        min: Size::new(0, 0),
+        max: Size::new(0, 0),
+        commit: None,
+        bare: false,
+    });
+    let rule = metator::rules::Rule {
+        app_id: Some(metator::rules::Pattern::parse("*").unwrap()),
+        workspace: Some(2),
+        ..Default::default()
+    };
+    let steps = [
+        Step::Output(Out::Add {
+            slot: 0,
+            geom: geom(640, 480, (640, 480), 1.0, None),
+            key: 0,
+            identity: Some(0),
+        }),
+        Step::Output(Out::Add {
+            slot: 1,
+            geom: geom(291, 182, (320, 200), 1.1, Some(0)),
+            key: 1,
+            identity: Some(1),
+        }),
+        Step::Config(Cfg::Rules(vec![rule])),
+        open.clone(),
+        open,
+        Step::Config(Cfg::Fixed(3)),
+        Step::Restart,
+    ];
+    let mut world = World::new(Config::default());
+    for (i, step) in steps.iter().enumerate() {
+        if let Err(e) = play(&mut world, step) {
+            panic!("step {i}: {step:?}: {e}");
+        }
+    }
+}
