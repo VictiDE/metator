@@ -29,7 +29,11 @@ rustix = { version = "1", features = ["event", "net", "process"] }
 libc = "0.2"
 regex = { version = "1", default-features = false, features = ["std", "unicode-perl"] }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `float_roundtrip`: a float read back is the one written (without it
+# serde_json reads a long one, as a column's share, to a nearby double; the
+# state file a restart reads would then move a column by a unit in the last
+# place, `tests/properties/regressions.rs`).
+serde_json = { version = "1", features = ["float_roundtrip"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 # A window's own icon (limen_window_v1.icon_image) is written as a PNG for

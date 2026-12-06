@@ -1626,12 +1626,9 @@ fn a_restart_keeps_a_window_snapped_on_an_output_of_no_size() {
 ///
 /// Not pixel rounding: the stash goes through the state file, JSON, and
 /// serde_json without its `float_roundtrip` feature reads a float to the
-/// nearest double only roughly (it writes it exactly). The fix is that
-/// feature on metator's serde_json (Cargo.toml; nothing in Cargo.lock);
-/// left for its own change (2026-12-03: not one of the causes the leftovers work
-/// fixed).
+/// nearest double only roughly (it writes it exactly). Fixed by that
+/// feature on metator's serde_json (Cargo.toml; nothing in Cargo.lock).
 #[test]
-#[ignore = "pending: serde_json reads the state file's column share a unit in the last place off (no float_roundtrip)"]
 fn a_restart_keeps_a_resized_column_width_on_a_scaled_output() {
     use super::arb::{At, DragEnd, DragSpec, OpenSpec, Step};
     use metator::layout::Horizontal;

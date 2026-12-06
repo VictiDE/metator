@@ -483,7 +483,12 @@ fn the_stores_go_into_the_state_file_beside_the_remembered_places() {
         },
     );
     let mut stores = BTreeMap::new();
-    stores.insert("init".to_owned(), json!({ "starts": 3, "seen": ["a", "b"] }));
+    // A float of 17 digits comes back to the last bit (serde_json's
+    // `float_roundtrip`: without it, 0.38749999999999996 came back 0.3875).
+    stores.insert(
+        "init".to_owned(),
+        json!({ "starts": 3, "seen": ["a", "b"], "share": 0.38749999999999996 }),
+    );
     metator::state_file::save_all(&path, &remembered, &stores).unwrap();
     assert_eq!(metator::state_file::load_scripts(&path), stores);
     assert_eq!(
