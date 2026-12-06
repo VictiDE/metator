@@ -19,6 +19,8 @@ pub const USAGE: &str = "usage: metator msg [--socket PATH] REQUEST
   script reload              load every script again
   script disable NAME        turn a script off; `script enable NAME` again
   script eval CODE           run Luau code (only with [scripts] eval = true)
+  gpu-memory [table|json]    what the frames and other scenes hold on the card, item by item
+  memory [trim]              the scenes' GPU memory in sum; with trim, what can be given back is
 
 The socket is METATOR_SOCKET if set, else $XDG_RUNTIME_DIR/metator-$WAYLAND_DISPLAY.sock.
 See docs/ipc.md.";
@@ -98,6 +100,12 @@ pub fn run(args: &[String]) -> ExitCode {
             }
             if subscribe {
                 continue;
+            }
+            // A table for people (`gpu-memory table`): as it is, not as JSON.
+            if let Some(table) = reply["table"].as_str() {
+                let mut out = stdout.lock();
+                let _ = write!(out, "{table}").and_then(|_| out.flush());
+                break;
             }
         }
         let mut out = stdout.lock();
