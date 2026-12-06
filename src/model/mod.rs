@@ -4014,8 +4014,16 @@ fn ordered(ws: &Workspace) -> Vec<WindowId> {
 /// tiled meanwhile, an output of no size, a slot collapsed on a tiny
 /// output) takes the size the window committed there, else the size a new
 /// free window gets, and at least a pixel.
+///
+/// "Not committed yet" is what the window's tag says too (`Saved::centre`):
+/// a window still to be centred that has committed a real size (one it
+/// committed while there was no output to centre it on, `Model::centre`)
+/// is sized as a restarted metator sizes it, which learns it as not to be
+/// centred.
 fn sized(rect: IRect, window: &Window, area: Option<IRect>) -> IRect {
-    if (rect.w >= 1 && rect.h >= 1) || (window.centre_on_commit && rect.w == 0 && rect.h == 0) {
+    let committed_real = window.size.is_some_and(|s| s.w > window::TINY && s.h > window::TINY);
+    let unchosen = window.centre_on_commit && !committed_real;
+    if (rect.w >= 1 && rect.h >= 1) || (unchosen && rect.w == 0 && rect.h == 0) {
         return rect;
     }
     let fallback = area.map(place::fallback_size).unwrap_or_default();

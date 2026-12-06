@@ -1584,17 +1584,15 @@ fn a_restart_with_fixed_workspaces_keeps_a_window_kept_from_focus_so() {
 ///
 /// Not a restart's defect but the running metator's: the window committed
 /// 100 × 80 while there was no output to centre it on, so it is still "to
-/// be centred" (`centre_on_commit`), and `model::sized` leaves any such
+/// be centred" (`centre_on_commit`), and `model::sized` left any such
 /// window's target of 0 × 0 as it is (meant for a floating window that has
 /// committed nothing yet, I-G9). Its tag keeps `centre` only for a window
 /// that has committed nothing, so the restarted metator's window is not
 /// to be centred and its zone of no size takes the committed size, as I-G9
-/// says of anything else of no size. The fix belongs in `sized` (leave
-/// 0 × 0 only to a window to be centred that has committed nothing real);
-/// left for its own change (2026-12-03: not one of the causes the leftovers work
-/// fixed).
+/// says of anything else of no size. Fixed in `sized`, which now leaves
+/// 0 × 0 only to a window to be centred that has committed nothing
+/// real, the tag's own test.
 #[test]
-#[ignore = "pending: sized() leaves 0 x 0 to a window still to be centred though it committed a size; a restart does not"]
 fn a_restart_keeps_a_window_snapped_on_an_output_of_no_size() {
     use super::arb::{OpenSpec, Out, Step};
     let rule = metator::rules::Rule {
