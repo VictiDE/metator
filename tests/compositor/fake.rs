@@ -16,7 +16,7 @@ use std::sync::Arc;
 use limen_protocols::window_management::server::{
     limen_decoration_v1, limen_gesture_binding_v1, limen_key_binding_v1, limen_layer_v1, limen_node_v1,
     limen_output_v1, limen_pointer_binding_v1, limen_seat_v1, limen_shell_surface_v1, limen_view_v1,
-    limen_window_manager_v1, limen_window_v1, limen_workspace_v1,
+    limen_window_effects_v1, limen_window_manager_v1, limen_window_shader_v1, limen_window_v1, limen_workspace_v1,
 };
 use wayland_server::backend::{ClientData, ClientId, DisconnectReason};
 use wayland_server::protocol::wl_compositor::{self, WlCompositor};
@@ -118,6 +118,20 @@ pub enum Req {
     /// `set_pointer_regions`: x, y, width, height of each.
     PointerRegions(Vec<[i32; 4]>),
     Other(String),
+    /// `limen_window_v1.get_effects`.
+    GetEffects(String),
+    /// A request of a window's effects object, as text: `corner 10`,
+    /// `shadow ff000000 24 0 6 0`, `blur 12 0 1`, `dim 0.3 ff000000`,
+    /// `color 1 1 0`, `shader some` or `shader none`.
+    Effect(String, String),
+    /// `create_window_shader` of a source of this many bytes, animated or
+    /// not.
+    CreateShader(u32, bool),
+}
+
+/// User data of an effects object: its window.
+pub struct EffectsData {
+    pub window: String,
 }
 
 /// A workspace as metator describes it (`limen_workspace_v1`).
@@ -255,6 +269,12 @@ pub struct BindingState {
 pub struct Fake {
     /// Says it has `pointer_regions` (hot corners) when metator binds.
     pub pointer_regions: bool,
+    /// Says it has `window_effects` when metator binds (off: a limen
+    /// older than effects over windows).
+    pub window_effects: bool,
+    /// Window shaders made, by object id: `failed` sent to them answers
+    /// with this message (None: `ready`).
+    pub shader_answer: Option<String>,
     /// Says it has `workspaces`, `toplevel_management` and
     /// `output_details` (limen serves bars and taskbars) when metator binds.
     pub clients: bool,
@@ -497,6 +517,9 @@ impl GlobalDispatch<LimenWindowManagerV1, ()> for Fake {
         if state.clients {
             caps |= C::Workspaces | C::ToplevelManagement | C::OutputDetails;
         }
+        if state.window_effects {
+            caps |= C::WindowEffects;
+        }
         manager.capabilities(caps);
         state.manager = Some(manager);
         state.in_update = false;
@@ -556,6 +579,18 @@ impl Dispatch<LimenWindowManagerV1, ()> for Fake {
                     state.errors.push("enable_features without the capability".into());
                 }
                 state.features |= bits;
+            }
+            Request::CreateWindowShader { id, size, flags, .. } => {
+                if !state.window_effects {
+                    state.errors.push("create_window_shader without the capability".into());
+                }
+                let animated = matches!(flags, wayland_server::WEnum::Value(f) if f.bits() & 1 != 0);
+                let shader = init.init(id, ());
+                state.record(Req::CreateShader(size, animated));
+                match &state.shader_answer {
+                    Some(message) => shader.failed(message.clone()),
+                    None => shader.ready(),
+                }
             }
             Request::GetWorkspace { id, workspace_id } => {
                 if !state.clients {
@@ -621,6 +656,13 @@ impl Dispatch<LimenWindowV1, WindowData> for Fake {
                     },
                 );
                 state.record(Req::Decoration(name, surface));
+            }
+            Request::GetEffects { id } => {
+                if !state.window_effects {
+                    state.errors.push(format!("get_effects without the capability: {name}"));
+                }
+                init.init(id, EffectsData { window: name.clone() });
+                state.record(Req::GetEffects(name));
             }
             // Not update state.
             Request::SetTag { tag } => state.record(Req::Tag(name, tag)),
@@ -1357,5 +1399,61 @@ impl Fake {
             .into_iter()
             .find(|w| w.name == name)
             .unwrap_or_else(|| panic!("no workspace named {name}: {:?}", self.live_workspaces()))
+    }
+}
+
+impl Dispatch<limen_window_effects_v1::LimenWindowEffectsV1, EffectsData> for Fake {
+    fn request(
+        state: &mut Self,
+        _: &Client,
+        _: &limen_window_effects_v1::LimenWindowEffectsV1,
+        request: limen_window_effects_v1::Request,
+        data: &EffectsData,
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
+        use limen_window_effects_v1::Request;
+        let name = data.window.clone();
+        if !matches!(request, Request::Destroy) && !state.in_update {
+            state.violations.push(format!("an effect outside an update: {name}"));
+        }
+        let text = match request {
+            Request::Destroy => "destroy".to_owned(),
+            Request::SetCornerRadius { top_left, .. } => format!("corner {top_left}"),
+            Request::SetShadow {
+                color,
+                radius,
+                dx,
+                dy,
+                spread,
+            } => format!("shadow {color:08x} {radius} {dx} {dy} {spread}"),
+            Request::SetBlur {
+                sigma,
+                tint,
+                saturation,
+            } => format!("blur {sigma} {tint:08x} {saturation}"),
+            Request::SetDim { amount, color } => format!("dim {amount} {color:08x}"),
+            Request::SetColor {
+                saturation,
+                brightness,
+                tint,
+            } => format!("color {saturation} {brightness} {tint:08x}"),
+            Request::SetShader { shader } => format!("shader {}", if shader.is_some() { "some" } else { "none" }),
+            other => format!("{other:?}"),
+        };
+        state.record(Req::Effect(name, text));
+    }
+}
+
+impl Dispatch<limen_window_shader_v1::LimenWindowShaderV1, ()> for Fake {
+    fn request(
+        _: &mut Self,
+        _: &Client,
+        _: &limen_window_shader_v1::LimenWindowShaderV1,
+        _: limen_window_shader_v1::Request,
+        _: &(),
+        _: &DisplayHandle,
+        _: &mut DataInit<'_, Self>,
+    ) {
     }
 }
