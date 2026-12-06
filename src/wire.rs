@@ -126,7 +126,12 @@ impl Wire {
         let x11 = crate::x11::X11::new(std::env::var("DISPLAY").ok(), inbox.sender().ok());
         let ipc = match options.ipc_socket {
             Some(path) => match ipc::Server::start(&path, inbox.sender()?, state_out::snapshot(model)) {
-                Ok(server) => Some(server),
+                Ok(server) => {
+                    // `kill -USR2`: the frames' GPU memory report next to the
+                    // socket (`SOCKET.gpu-memory.txt`, `.json`), as `gpu-memory` says it.
+                    pleamar::embed::gpu_memory_on_signal(&path);
+                    Some(server)
+                }
                 Err(e) => {
                     tracing::warn!("ipc: not listening on {}: {e}", path.display());
                     None

@@ -103,6 +103,17 @@ pub enum Request {
     },
     /// `clear-struts NAME`.
     ClearStruts(String),
+    /// `gpu-memory [table|json]`: what the scenes (frames, the overview…)
+    /// hold on the card, item by item (scaena's report).
+    GpuMemory {
+        table: bool,
+    },
+    /// `memory [trim]`: with `trim`, what the scenes can give back is given
+    /// back (scaena's caches, malloc's free pages); answered with the GPU
+    /// memory's totals after.
+    Memory {
+        trim: bool,
+    },
     /// `set-palette NAME=#rrggbb|NAME=default...` or `set-palette reset`:
     /// the window frames' colours over victi.toml's `[theme.palette]`.
     SetPalette {
@@ -359,6 +370,17 @@ pub fn parse(line: &str) -> Result<Request, String> {
         "clear-struts" => match rest {
             [name] => Ok(Request::ClearStruts(name.clone())),
             _ => Err("usage: clear-struts NAME".into()),
+        },
+        "gpu-memory" => match rest {
+            [] => Ok(Request::GpuMemory { table: false }),
+            [w] if w == "json" => Ok(Request::GpuMemory { table: false }),
+            [w] if w == "table" => Ok(Request::GpuMemory { table: true }),
+            _ => Err("usage: gpu-memory [table|json]".into()),
+        },
+        "memory" => match rest {
+            [] => Ok(Request::Memory { trim: false }),
+            [w] if w == "trim" => Ok(Request::Memory { trim: true }),
+            _ => Err("usage: memory [trim]".into()),
         },
         "set-palette" => match rest {
             [word] if word == "reset" => Ok(Request::SetPalette {
@@ -806,6 +828,30 @@ fn serve_connection(stream: UnixStream, shared: &Shared, owner: crate::clients::
                 } else {
                     json!({ "ok": false, "error": "metator is shutting down" })
                 }
+            }
+            Ok(Request::GpuMemory { table: true }) => {
+                json!({ "ok": true, "table": pleamar::embed::gpu_memory(false) })
+            }
+            Ok(Request::GpuMemory { table: false }) => {
+                let report: Value = serde_json::from_str(&pleamar::embed::gpu_memory(true)).unwrap_or(Value::Null);
+                json!({ "ok": true, "gpu_memory": report })
+            }
+            Ok(Request::Memory { trim }) => {
+                if trim {
+                    pleamar::embed::trim();
+                }
+                let report: Value = serde_json::from_str(&pleamar::embed::gpu_memory(true)).unwrap_or(Value::Null);
+                json!({
+                    "ok": true,
+                    "trimmed": trim,
+                    "gpu": {
+                        "reserved": report["reserved"],
+                        "allocated": report["allocated"],
+                        "ours_total": report["ours_total"],
+                        "shared_frames": report["shared_frames"],
+                        "by_kind": report["by_kind"],
+                    },
+                })
             }
             Ok(Request::Corners) => {
                 let inner = shared.inner.lock().expect("ipc state lock");
