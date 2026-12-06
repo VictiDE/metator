@@ -186,7 +186,6 @@ pub struct Resolved {
     pub always_on_top: Option<bool>,
     pub all_workspaces: Option<bool>,
     pub snap: Option<Zone>,
-    pub effects: crate::effects::EffectRule,
 }
 
 /// Merges every rule that matches, later ones overriding earlier ones.
@@ -214,7 +213,6 @@ pub fn resolve(rules: &[Rule], info: &WindowInfo) -> Resolved {
             all_workspaces,
             snap
         );
-        out.effects.merge(&rule.effects);
     }
     out
 }
