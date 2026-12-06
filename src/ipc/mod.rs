@@ -109,7 +109,18 @@ pub enum Request {
         reset: bool,
         colors: Vec<(String, Option<victi_config::Color>)>,
     },
+    /// `window-effect [--window ID] KEY VALUE`: an effect over one window
+    /// (the focused one without `--window`), over what `[effects]` and the
+    /// rules say; kept across restarts (`crate::effects::set_override`).
+    WindowEffect {
+        window: Option<String>,
+        key: String,
+        value: String,
+    },
 }
+
+/// What `window-effect` takes.
+const WINDOW_EFFECT_USAGE: &str = "window-effect [--window ID] KEY VALUE|default, or window-effect [--window ID] reset (KEY: inactive-opacity, blur, corner, shadow, dim, tint, saturation, brightness, shader)";
 
 /// What `set-struts` takes.
 const STRUTS_USAGE: &str = "set-struts NAME OUTPUT|* LEFT TOP RIGHT BOTTOM, or action set-struts TOP RIGHT BOTTOM LEFT [OUTPUT] (logical pixels, 0 to 2048)";
@@ -332,6 +343,19 @@ pub fn parse(line: &str) -> Result<Request, String> {
             }),
             _ => Err(format!("usage: {STRUTS_USAGE}")),
         },
+        "window-effect" => {
+            let (window, rest) = match rest {
+                [flag, id, rest @ ..] if flag == "--window" => (Some(id.clone()), rest),
+                rest => (None, rest),
+            };
+            let (key, value) = match rest {
+                [key] if key == "reset" => (key.clone(), String::new()),
+                [key, value] => (key.clone(), value.clone()),
+                _ => return Err(format!("usage: {WINDOW_EFFECT_USAGE}")),
+            };
+            crate::effects::set_override(&mut crate::effects::EffectRule::default(), &key, &value)?;
+            Ok(Request::WindowEffect { window, key, value })
+        }
         "clear-struts" => match rest {
             [name] => Ok(Request::ClearStruts(name.clone())),
             _ => Err("usage: clear-struts NAME".into()),
@@ -764,6 +788,13 @@ fn serve_connection(stream: UnixStream, shared: &Shared, owner: crate::clients::
             }
             Ok(Request::ClearStruts(name)) => {
                 if shared.inbox.send(Inbound::ClearStruts(name)) {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
+            Ok(Request::WindowEffect { window, key, value }) => {
+                if shared.inbox.send(Inbound::WindowEffect { window, key, value }) {
                     json!({ "ok": true })
                 } else {
                     json!({ "ok": false, "error": "metator is shutting down" })

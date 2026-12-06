@@ -50,6 +50,13 @@ pub enum Inbound {
         reset: bool,
         colors: Vec<(String, Option<victi_config::Color>)>,
     },
+    /// `window-effect` (checked): for the window of that identifier, or the
+    /// focused one.
+    WindowEffect {
+        window: Option<String>,
+        key: String,
+        value: String,
+    },
 }
 
 /// What the IPC asks of the scripts (`metator msg script ...`).

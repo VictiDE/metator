@@ -318,6 +318,15 @@ pub enum Input {
     Params(LayoutParams),
     /// New window rules.
     Rules(Vec<Rule>),
+    /// New `[effects]` (`crate::effects`).
+    Effects(Box<victi_config::EffectsConfig>),
+    /// `window-effect KEY VALUE` for a window (the focused one when
+    /// `None`), checked already.
+    WindowEffect {
+        id: Option<WindowId>,
+        key: String,
+        value: String,
+    },
     /// A new focus policy.
     Focus(FocusPolicy),
 }
@@ -554,6 +563,9 @@ pub struct WindowTarget {
     /// Minimized (told to taskbars where the compositor takes it).
     pub minimized: bool,
     pub opacity: f64,
+    /// Effects over the window (`crate::effects`), colours still to be
+    /// resolved against the palette.
+    pub effects: crate::effects::Effects,
     /// A tiled window that keeps a larger size than its slot's shows only
     /// this much of itself, from its top-left corner (the node's clip): it
     /// never covers its neighbours. A smaller one is centred in its slot
@@ -651,6 +663,9 @@ pub struct Model {
     next_workspace: u64,
     effects: Vec<Effect>,
     rules: Vec<Rule>,
+    /// `[effects]`, and the window shader files named anywhere.
+    effects_config: victi_config::EffectsConfig,
+    shaders: crate::effects::Shaders,
     focus_policy: FocusPolicy,
     /// The last pointer position reported.
     pointer: Option<PointF>,
@@ -762,6 +777,8 @@ impl Model {
             next_workspace: 0,
             effects: Vec::new(),
             rules: Vec::new(),
+            effects_config: Default::default(),
+            shaders: Default::default(),
             focus_policy: FocusPolicy::default(),
             pointer: None,
             grab: None,
@@ -1117,7 +1134,20 @@ impl Model {
                     ws.layout.set_params(&params);
                 }
             }
-            Input::Rules(rules) => self.rules = rules,
+            Input::Rules(rules) => {
+                self.rules = rules;
+                self.intern_shaders();
+            }
+            Input::Effects(config) => {
+                self.effects_config = *config;
+                self.intern_shaders();
+            }
+            Input::WindowEffect { id, key, value } => {
+                if let Some(window) = id.or(self.focus).and_then(|id| self.windows.get_mut(&id)) {
+                    let _ = crate::effects::set_override(&mut window.effect_override, &key, &value);
+                }
+                self.intern_shaders();
+            }
             Input::Focus(policy) => self.focus_policy = policy,
         }
     }
@@ -1228,6 +1258,18 @@ impl Model {
         // scrolls away and back with it); the strip is confined to the
         // whole output while a window covers it (`Targets::cover`).
         let strip = output.filter(|_| !free && !moved).map(|_| window.workspace);
+        let (opacity, effects) = crate::effects::decide(
+            &self.effects_config,
+            &crate::rules::resolve_effects(&self.rules, &window.info),
+            &window.effect_override,
+            crate::effects::WindowState {
+                focused: self.focus == Some(window.id),
+                covering: window.fullscreen && self.fullscreen_on(window),
+                placed: window.info.placed.is_some(),
+                opacity: window.opacity,
+            },
+            &self.shaders,
+        );
         WindowTarget {
             rect,
             visible,
@@ -1236,10 +1278,33 @@ impl Model {
             fullscreen: window.fullscreen,
             resizing,
             minimized: window.minimized,
-            opacity: window.opacity,
+            opacity,
+            effects,
             clip,
             strip,
         }
+    }
+
+    /// The window shader files the configuration and the windows'
+    /// overrides name, made into ids.
+    fn intern_shaders(&mut self) {
+        let rules: Vec<&crate::effects::EffectRule> = self
+            .rules
+            .iter()
+            .map(|r| &r.effects)
+            .chain(self.windows.values().map(|w| &w.effect_override))
+            .collect();
+        self.shaders = crate::effects::shaders_of(&self.effects_config, &rules);
+    }
+
+    /// `[effects]` as the model has it.
+    pub fn effects_config(&self) -> &victi_config::EffectsConfig {
+        &self.effects_config
+    }
+
+    /// The window shader files, by id.
+    pub fn shaders(&self) -> &crate::effects::Shaders {
+        &self.shaders
     }
 
     /// The place a fullscreen window is shown in while it does not cover

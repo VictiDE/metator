@@ -254,7 +254,7 @@ pub struct Wm {
     pub(crate) watchdog: Watchdog,
     config: MetatorConfig,
     pending_config: Option<MetatorConfig>,
-    spawn: Spawner,
+    pub(crate) spawn: Spawner,
     in_update: bool,
     /// Programs a binding (or a script) asked for during an update, started
     /// once the update's state is published: a program started by a key

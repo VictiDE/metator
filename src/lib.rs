@@ -25,6 +25,8 @@ pub mod clients;
 pub mod config;
 pub mod conn;
 pub mod corners;
+pub mod effects;
+pub mod effects_wire;
 pub mod geom;
 pub mod grid;
 pub mod hint_pace;
