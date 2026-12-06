@@ -27,6 +27,7 @@ use serde_json::Value;
 mod a11y;
 mod corners;
 mod dock;
+mod effects;
 mod frames;
 mod fullscreen;
 mod gestures;
