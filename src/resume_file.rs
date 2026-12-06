@@ -219,6 +219,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
+    /// Shares, weights and scrolls come back to the last bit: a column's
+    /// share of 0.38749999999999996 came back 0.3875 when serde_json read
+    /// floats without its `float_roundtrip` feature (a pixel's worth on a
+    /// wide enough output; `regressions::a_restart_keeps_a_resized_column_width_on_a_scaled_output`).
+    #[test]
+    fn floats_come_back_to_the_last_bit() {
+        use crate::model::resume::{OutputResume, Stashed, StashedWindow, WsResume};
+        let d = dir("floats");
+        std::fs::write(d.join("wayland-1"), "").unwrap();
+        let f = ResumeFile::for_display(&d, "wayland-1").unwrap();
+        // Floats of 17 digits (beyond serde_json's exact fast path), as
+        // arithmetic leaves them, and the ends of the range.
+        let long = [
+            0.38749999999999996,
+            0.1 + 0.2,
+            1.0 / 3.0,
+            2.0 / 3.0,
+            -12.499999999999998,
+            5e-324,
+            f64::MAX,
+        ];
+        let mut s = state();
+        s.outputs.push(OutputResume {
+            key: "DP-1".into(),
+            workspaces: vec![WsResume {
+                before_max: long.iter().map(|v| ("w".to_owned(), *v)).collect(),
+                stash: long
+                    .iter()
+                    .map(|v| Stashed {
+                        layout: "columns".into(),
+                        shape: None,
+                        scroll: *v,
+                        windows: vec![StashedWindow {
+                            id: "w".into(),
+                            column: 0,
+                            row: 0,
+                            width: Some(*v),
+                            weight: *v,
+                            tabbed: false,
+                            column_active: false,
+                            active: false,
+                        }],
+                    })
+                    .collect(),
+                ..WsResume::default()
+            }],
+            ..OutputResume::default()
+        });
+        f.write(&s).unwrap();
+        let back = f.read().unwrap();
+        let bits = |r: &Resume| -> Vec<u64> {
+            let ws = &r.outputs[0].workspaces[0];
+            ws.before_max
+                .iter()
+                .map(|(_, v)| *v)
+                .chain(
+                    ws.stash
+                        .iter()
+                        .flat_map(|st| [st.scroll, st.windows[0].width.unwrap(), st.windows[0].weight]),
+                )
+                .map(f64::to_bits)
+                .collect()
+        };
+        assert_eq!(bits(&back), bits(&s));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn a_file_of_another_session_version_or_display_or_garbage_is_not_taken() {
         let d = dir("refused");
