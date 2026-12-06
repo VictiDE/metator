@@ -62,6 +62,8 @@ pub struct Saved {
     /// Its opacity, when it is not opaque (a rule gave it when it opened:
     /// a restarted metator applies no rules to the windows it takes over).
     pub opacity: Option<f64>,
+    /// What `window-effect` set (`crate::effects::tag_text`).
+    pub effects: Option<String>,
     /// Snapped to a zone, and the free geometry it had before (from the
     /// usable area's corner).
     pub snapped: Option<(Zone, IRect)>,
@@ -135,6 +137,7 @@ impl Model {
                 sticky: window.sticky,
                 scratch: window.scratch,
                 opacity: (window.opacity < 1.0).then_some(window.opacity),
+                effects: crate::effects::tag_text(&window.effect_override),
                 snapped: window.snapped.map(|s| (s.zone, relative(s.restore))),
                 scroll: tile.map(|_| ws.scroll),
                 tile,
@@ -194,6 +197,11 @@ impl Model {
             window.sticky = saved.sticky;
             window.scratch = saved.scratch;
             window.opacity = saved.opacity.map_or(1.0, |o| o.clamp(0.0, 1.0));
+            window.effect_override = saved
+                .effects
+                .as_deref()
+                .map(crate::effects::from_tag)
+                .unwrap_or_default();
             window.snapped = saved.snapped.map(|(zone, restore)| Snapped {
                 zone,
                 restore: absolute(restore),

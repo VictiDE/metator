@@ -2,7 +2,7 @@
 
 The VictiDE window manager: a separate process that tells `limen` where windows go. Three modes with one switch for the whole system: scrolling columns (the default), tiling layouts and stacking (free windows); per-monitor workspaces. It also draws window frames, the overview and the window switcher.
 
-- License: GPL-3.0
+- License: GPL-3.0-only (as every Cargo.toml says)
 - Design: [docs/architecture.md](docs/architecture.md)
 
 ## Status

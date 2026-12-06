@@ -7,6 +7,7 @@
 mod clients;
 mod corners;
 mod dock;
+mod effects;
 mod fake;
 mod features;
 mod frames;

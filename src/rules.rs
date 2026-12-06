@@ -153,6 +153,9 @@ pub struct Rule {
     /// Its free geometry is this zone of the usable area (a half, a
     /// quarter; `maximize` maximizes it).
     pub snap: Option<Zone>,
+    /// Effects over the window (`crate::effects`). Unlike the rest, they
+    /// follow the configuration: applied at every update, not once.
+    pub effects: crate::effects::EffectRule,
 }
 
 impl Rule {
@@ -210,6 +213,15 @@ pub fn resolve(rules: &[Rule], info: &WindowInfo) -> Resolved {
             all_workspaces,
             snap
         );
+    }
+    out
+}
+
+/// The effect keys of the rules that match a window, merged.
+pub fn resolve_effects(rules: &[Rule], info: &WindowInfo) -> crate::effects::EffectRule {
+    let mut out = crate::effects::EffectRule::default();
+    for rule in rules.iter().filter(|r| !r.effects.is_empty() && r.matches(info)) {
+        out.merge(&rule.effects);
     }
     out
 }

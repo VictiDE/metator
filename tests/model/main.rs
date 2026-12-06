@@ -7,6 +7,7 @@ mod decisions;
 mod determinism;
 mod dock;
 mod dock_strip;
+mod effects;
 mod fit;
 mod fixed;
 mod focus;

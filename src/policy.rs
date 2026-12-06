@@ -68,6 +68,8 @@ pub struct Policy {
     pub rules: Vec<Rule>,
     pub focus: FocusPolicy,
     pub pointer_bindings: Vec<PointerBinding>,
+    /// `[effects]` (`crate::effects`).
+    pub effects: victi_config::EffectsConfig,
 }
 
 impl Default for Policy {
@@ -76,6 +78,7 @@ impl Default for Policy {
             rules: Vec::new(),
             focus: FocusPolicy::default(),
             pointer_bindings: default_pointer_bindings(),
+            effects: Default::default(),
         }
     }
 }
@@ -101,6 +104,7 @@ impl Policy {
                 },
             },
             pointer_bindings: config.pointer_bindings.iter().map(Into::into).collect(),
+            effects: config.effects.clone(),
         })
     }
 }
@@ -127,7 +131,26 @@ fn rule(rule: &victi_config::Rule) -> Result<Rule, String> {
         always_on_top: rule.always_on_top,
         all_workspaces: rule.all_workspaces,
         snap: rule.snap.map(Into::into),
+        effects: crate::effects::EffectRule {
+            inactive_opacity: rule.inactive_opacity,
+            blur: rule.blur,
+            corner: rule.corner,
+            shadow: rule.shadow,
+            dim: rule.dim,
+            tint: rule.tint,
+            shader: rule.shader.as_deref().map(expand_home),
+            shader_animated: rule.shader_animated,
+            override_redirect: rule.override_redirect,
+        },
     })
+}
+
+/// A path written with `~/` at its start, from the home directory.
+pub fn expand_home(path: &str) -> String {
+    match (path.strip_prefix("~/"), std::env::var_os("HOME")) {
+        (Some(rest), Some(home)) => std::path::Path::new(&home).join(rest).to_string_lossy().into_owned(),
+        _ => path.to_owned(),
+    }
 }
 
 #[cfg(test)]

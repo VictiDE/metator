@@ -105,6 +105,8 @@ pub struct Wire {
     corner_requests: Vec<(String, victi_config::Corner, std::sync::mpsc::Sender<serde_json::Value>)>,
     /// Workspaces for bars, taskbars' requests, struts (`crate::clients`).
     pub(crate) clients: crate::clients::Clients,
+    /// Effects over windows (`crate::effects_wire`).
+    pub(crate) effects: crate::effects_wire::EffectsWire,
 }
 
 /// What [`Wire::new`] needs from [`crate::Options`].
@@ -118,6 +120,7 @@ impl Wire {
     pub fn new(_globals: GlobalList, options: WireOptions, model: &mut Model) -> std::io::Result<Wire> {
         let policy = options.policy;
         model.apply(Input::Rules(policy.rules.clone()));
+        model.apply(Input::Effects(Box::new(policy.effects.clone())));
         model.apply(Input::Focus(policy.focus));
         let inbox = Inbox::new()?;
         let x11 = crate::x11::X11::new(std::env::var("DISPLAY").ok(), inbox.sender().ok());
@@ -158,6 +161,7 @@ impl Wire {
             corners: crate::corners::Corners::default(),
             corner_requests: Vec::new(),
             clients: Default::default(),
+            effects: Default::default(),
         })
     }
 
@@ -323,6 +327,9 @@ pub fn write_tag(tag: &crate::model::Tag) -> String {
         if let Some(opacity) = s.opacity {
             let _ = write!(out, " op={opacity}");
         }
+        if let Some(effects) = &s.effects {
+            let _ = write!(out, " fx={effects}");
+        }
         if let Some(seen) = s.seen {
             let _ = write!(out, " seen={seen}");
         }
@@ -423,6 +430,7 @@ pub fn read_tag(tag: &str) -> Option<crate::model::Tag> {
             "all" => saved.sticky = true,
             "scratch" => saved.scratch = true,
             "op" => saved.opacity = number(value).map(|o| o.clamp(0.0, 1.0)),
+            "fx" => saved.effects = Some(value.to_owned()),
             "seen" => saved.seen = value.parse().ok(),
             "show" => saved.shown_empty = value.parse().ok(),
             "num" => saved.number = value.parse().ok().filter(|n| *n > 0),
@@ -533,6 +541,10 @@ impl Wm {
         if let Some(policy) = self.wire.pending_policy.take() {
             if policy.rules != self.wire.policy.rules {
                 self.model.apply(Input::Rules(policy.rules.clone()));
+            }
+            if policy.rules != self.wire.policy.rules || policy.effects != self.wire.policy.effects {
+                self.model.apply(Input::Effects(Box::new(policy.effects.clone())));
+                self.wire.effects.configuration_changed(&self.model.shaders().files);
             }
             if policy.focus != self.wire.policy.focus {
                 self.model.apply(Input::Focus(policy.focus));
@@ -659,6 +671,7 @@ impl Wm {
                 self.wire.hint_pace.forget(id);
                 self.wire.proposals.remove(&id);
                 self.wire.sent_opacity.remove(&id);
+                self.wire.effects.forget(id);
                 self.wire.direct.remove(&id);
                 self.chrome_forget(id);
                 self.model.window(id)?;
@@ -784,6 +797,8 @@ impl Wm {
         let layers = &self.mirror.layers;
         self.wire.hidden_layers.retain(|id| layers.contains_key(id));
 
+        self.watchdog.step("the effects over windows");
+        self.sync_effects(targets, qh);
         self.watchdog.step("the frames, the menu, the switcher, the overview");
         self.chrome_sync(targets, qh);
     }
@@ -1162,6 +1177,26 @@ impl Wm {
                     }
                 }
                 Inbound::Palette { reset, colors } => self.chrome_palette(reset, &colors),
+                Inbound::WindowEffect { window, key, value } => {
+                    let id = window.as_deref().map(|ident| {
+                        self.model
+                            .windows()
+                            .find(|w| w.info.identifier.as_deref() == Some(ident))
+                            .map(|w| w.id)
+                    });
+                    match id {
+                        Some(None) => tracing::warn!("ipc: window-effect: no window {}", window.unwrap_or_default()),
+                        id => {
+                            tracing::info!("ipc: window-effect {key} {value}");
+                            self.pending.push(Pending::Input(Input::WindowEffect {
+                                id: id.flatten(),
+                                key,
+                                value,
+                            }));
+                            dirty = true;
+                        }
+                    }
+                }
                 message @ (Inbound::ScriptsChanged | Inbound::ScriptTimer | Inbound::Script(..)) => {
                     dirty |= self.scripts_inbound(message);
                 }

@@ -733,6 +733,11 @@ impl Chrome {
     pub fn palette(&self) -> victi_config::Palette {
         self.palette_file.under(&self.palette_pushed)
     }
+
+    /// Whether the scheme is dark (victi.toml's `[appearance]`).
+    pub fn dark(&self) -> bool {
+        self.appearance.scheme == victi_config::Scheme::Dark
+    }
 }
 
 /// The values a frame scene shows, from scratch.

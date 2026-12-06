@@ -159,6 +159,9 @@ pub struct Window {
     pub minimized: bool,
     /// Opacity of the window's node, from a window rule.
     pub opacity: f64,
+    /// What `window-effect` set for this window (`crate::effects`), kept
+    /// in its tag.
+    pub effect_override: crate::effects::EffectRule,
     /// The free geometry is a provisional guess: once the window commits
     /// its first size, it is centred again (over its parent, if it has
     /// one).
@@ -246,6 +249,7 @@ impl Window {
             urgent: false,
             minimized: false,
             opacity: 1.0,
+            effect_override: Default::default(),
             centre_on_commit: false,
             snapped: None,
             on_top: false,

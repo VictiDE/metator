@@ -21,6 +21,9 @@ metator/
     conn.rs            the Wayland connection and the update sequence
     wire.rs            the connection's side of everything newer: feeding the
                        model, extra targets, effects, node events
+    effects.rs         effects over windows: what each window gets ([effects],
+                       rules, window-effect, its state)
+    effects_wire.rs    limen_window_effects_v1 and window shaders on the wire
     mirror/            what the compositor reports
       window.rs  output.rs  seat.rs  layer.rs
     model/             metator's own state; no Wayland types in here
@@ -363,6 +366,40 @@ Regular expressions are compiled here, not in victi-config, which has no regex d
 Rules apply once, when a window opens, with the app id and title it has then (limen sends both before the update that announces the window). Matching by glob covers almost every real rule and is what people write without thinking; regular expressions (between slashes) are there for the rest.
 
 `toggle-maximize`, `toggle-fullscreen`, `move-window-to-output-left`, `move-window-to-output-right` and `focus-workspace` are bindable actions of `metator.toml` like the others (`focus-workspace` takes `workspace = N`, from 1, as `spawn` takes `command`), and run from the shell's socket too. Default chords: `Super+M` maximize, `Super+Shift+F` fullscreen, `Super+Ctrl+Shift+Left|Right` move the window to the output on that side (beside `Super+Ctrl+Left|Right`, which focus it), `Super+1` to `Super+9` show workspace 1 to 9.
+
+## Effects over windows
+
+limen draws effects over the windows of every program
+(`limen/docs/window-effects.md`); metator decides them, and no program
+can ask for any on its own windows. `src/effects.rs` decides, as a pure
+function of:
+
+- `[effects]` in `metator.toml` (every window; all off by default),
+- the effect keys of the window rules that match the window
+  (`inactive_opacity`, `blur`, `corner`, `shadow`, `dim`, `tint`,
+  `shader`, `shader_animated`, `override_redirect`): unlike the other
+  keys of a rule they follow the configuration, applied at every update,
+- what `metator msg window-effect` set for the window (kept in its tag,
+  `fx=`, across restarts),
+- and the window's state: the focus (opacity and dim without it, a larger
+  shadow with it), covering its output (a fullscreen window gets none and
+  its own opacity unless `[effects] fullscreen = true`, so limen may scan
+  it out directly), placing itself (an X11 tooltip or override-redirect
+  window gets none unless a rule says `override_redirect = true`).
+
+The opacity is the node's (`set_opacity`, animated by limen, and applied
+to the window's popups and frame), so it works with any limen. The rest
+goes through `limen_window_effects_v1` (`src/effects_wire.rs`) only when
+limen's capabilities have `window_effects`: one object per window that
+has any, created at first use, and only what changed is sent. Colours not
+set follow the palette (`[theme.palette]` and `set-palette`): the blur's
+tint and the dim colour are the palette's `surface`, a tint without a
+colour its `accent`, shadows black. A window shader is made once per file
+(`create_window_shader`, the file's descriptor); when limen refuses it or
+switches it off (`failed`), metator logs why, sends a notification
+(`notify-send`), and draws every window without it until the
+configuration changes. The same in every mode: effects follow the window,
+not its place.
 
 ## Layouts, stacking, named workspaces and their actions
 
