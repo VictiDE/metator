@@ -1393,7 +1393,7 @@ checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
 name = "limen-protocols"
-version = "0.3.0-rc.1"
+version = "0.3.0-dev"
 dependencies = [
  "bitflags",
  "wayland-backend",
@@ -1486,7 +1486,7 @@ dependencies = [
 
 [[package]]
 name = "metator"
-version = "0.3.0-rc.1"
+version = "0.3.0-dev"
 dependencies = [
  "libc",
  "limen-protocols",
@@ -2392,7 +2392,7 @@ dependencies = [
 
 [[package]]
 name = "scaena"
-version = "0.3.0-rc.1"
+version = "0.3.0-dev"
 dependencies = [
  "accesskit",
  "accesskit_unix",
@@ -3095,7 +3095,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "victi-config"
-version = "0.3.0-rc.1"
+version = "0.3.0-dev"
 dependencies = [
  "notify",
  "serde",
