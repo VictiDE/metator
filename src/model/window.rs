@@ -30,6 +30,9 @@ pub struct WindowInfo {
     /// sent for sandboxed clients, and for X11 windows it is
     /// xwayland-satellite's.
     pub pid: Option<u32>,
+    /// The output its program was started from, if it said so recently
+    /// enough ([`crate::launch`]): the window opens there.
+    pub launched_on: Option<String>,
     /// The window places itself and is not managed: an X11 notification,
     /// tooltip, menu or override-redirect window that xwayland-satellite
     /// shows as a toplevel, or one of Steam's toasts (`crate::x11`). Never

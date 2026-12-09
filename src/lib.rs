@@ -32,6 +32,7 @@ pub mod grid;
 pub mod hint_pace;
 pub mod inbox;
 pub mod ipc;
+pub mod launch;
 pub mod layout;
 pub mod mirror;
 pub mod model;

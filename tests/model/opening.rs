@@ -269,3 +269,141 @@ fn rules_choose_a_layout_on_top_all_workspaces_and_a_snap_zone() {
     open(&mut model, 5, app("big"));
     assert!(model.targets().windows[&w(5)].maximized);
 }
+
+// Where a program was started from (`WindowInfo::launched_on`, read from
+// its environment: `metator::launch`): its window opens on that output's
+// shown workspace, whichever output has the focus when the window comes.
+
+const RIGHT: IRect = IRect::new(1920, 0, 1280, 1024);
+
+fn two_outputs(mode: Mode) -> Model {
+    let mut model = model(mode);
+    model.apply(Input::OutputAdded {
+        id: OutputId(2),
+        key: "DP-2".into(),
+        area: RIGHT,
+    });
+    model
+}
+
+fn launched(app_id: &str, output: &str) -> WindowInfo {
+    WindowInfo {
+        app_id: Some(app_id.into()),
+        launched_on: Some(output.into()),
+        ..WindowInfo::default()
+    }
+}
+
+/// The output a window is on, by its key.
+fn output_key(model: &Model, n: u64) -> String {
+    let ws = model.window(w(n)).unwrap().workspace;
+    model.output_of(ws).unwrap().key.clone()
+}
+
+fn shown(model: &Model, n: u64) -> bool {
+    let ws = model.window(w(n)).unwrap().workspace;
+    let output = model.output_of(ws).unwrap();
+    output.workspaces[output.active].id == ws
+}
+
+#[test]
+fn a_window_opens_on_the_output_it_was_started_from_in_every_mode() {
+    for mode in Mode::ALL {
+        let mut model = two_outputs(mode);
+        // The focus on the first output, with a window; the second output's
+        // workspace empty.
+        add(&mut model, 1);
+        assert_eq!(model.focused_output(), Some(OutputId(1)), "{mode:?}");
+        open(&mut model, 2, launched("app", "DP-2"));
+        assert_eq!(output_key(&model, 2), "DP-2", "{mode:?}");
+        assert!(shown(&model, 2), "{mode:?}: on the workspace DP-2 shows");
+        let targets = model.targets();
+        assert!(visible(&targets, 2), "{mode:?}");
+        assert!(
+            RIGHT.contains_rect(rect(&targets, 2)),
+            "{mode:?}: {:?}",
+            rect(&targets, 2)
+        );
+        // It takes the focus there, as a new window does.
+        assert_eq!(model.focus(), Some(w(2)), "{mode:?}");
+        assert_eq!(model.focused_output(), Some(OutputId(2)), "{mode:?}");
+        // The first output keeps its window where it was.
+        assert_eq!(output_key(&model, 1), "DP-1", "{mode:?}");
+
+        // Started from the first while the second has the focus: there.
+        open(&mut model, 3, launched("app", "DP-1"));
+        assert_eq!(output_key(&model, 3), "DP-1", "{mode:?}");
+        assert!(shown(&model, 3), "{mode:?}");
+    }
+}
+
+#[test]
+fn a_window_that_comes_after_the_focus_moved_still_opens_where_it_was_started() {
+    for mode in Mode::ALL {
+        let mut model = two_outputs(mode);
+        add(&mut model, 1);
+        // Started on DP-2 (focused then), the focus went back to DP-1's
+        // window before the window came.
+        command(&mut model, Command::FocusOutputId(OutputId(2)));
+        command(&mut model, Command::FocusOutputId(OutputId(1)));
+        assert_eq!(model.focused_output(), Some(OutputId(1)));
+        open(&mut model, 2, launched("late", "DP-2"));
+        assert_eq!(output_key(&model, 2), "DP-2", "{mode:?}");
+        assert!(shown(&model, 2), "{mode:?}");
+    }
+}
+
+#[test]
+fn without_a_launch_output_or_with_one_that_is_gone_the_focused_output_takes_it() {
+    for mode in Mode::ALL {
+        let mut model = two_outputs(mode);
+        command(&mut model, Command::FocusOutputId(OutputId(2)));
+        open(&mut model, 1, app("plain"));
+        assert_eq!(output_key(&model, 1), "DP-2", "{mode:?}: the focused output");
+        command(&mut model, Command::FocusOutputId(OutputId(1)));
+        open(&mut model, 2, launched("gone", "HDMI-A-9"));
+        assert_eq!(output_key(&model, 2), "DP-1", "{mode:?}: an output that is not there");
+    }
+}
+
+#[test]
+fn a_rule_s_output_and_a_dialog_s_parent_win_over_the_launch_output() {
+    let mut model = two_outputs(Mode::Scrolling);
+    model.apply(Input::Rules(vec![Rule {
+        output: Some("DP-1".into()),
+        ..rule("pinned")
+    }]));
+    open(&mut model, 1, launched("pinned", "DP-2"));
+    assert_eq!(output_key(&model, 1), "DP-1");
+    open(&mut model, 2, launched("app", "DP-1"));
+    open(
+        &mut model,
+        3,
+        WindowInfo {
+            parent: Some(w(2)),
+            launched_on: Some("DP-2".into()),
+            ..WindowInfo::default()
+        },
+    );
+    assert_eq!(output_key(&model, 3), "DP-1", "a dialog stays with its parent");
+}
+
+#[test]
+fn with_fixed_workspaces_it_opens_on_the_workspace_its_output_shows() {
+    let mut model = Model::new(Mode::Tiling, metator::layout::LayoutParams::default());
+    model.set_fixed(4);
+    model.apply(Input::OutputAdded {
+        id: OutputId(1),
+        key: "DP-1".into(),
+        area: SCREEN,
+    });
+    model.apply(Input::OutputAdded {
+        id: OutputId(2),
+        key: "DP-2".into(),
+        area: RIGHT,
+    });
+    add(&mut model, 1);
+    open(&mut model, 2, launched("app", "DP-2"));
+    assert_eq!(output_key(&model, 2), "DP-2");
+    assert!(shown(&model, 2));
+}

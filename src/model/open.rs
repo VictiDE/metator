@@ -7,8 +7,10 @@
 //!    (its opacity too); a rule that puts windows on every workspace does
 //!    not gather them again.
 //! 2. The workspace: a dialog (a window with a parent) opens on its parent's
-//!    workspace; otherwise a rule's output and workspace, or the shown
-//!    workspace of the focused output.
+//!    workspace; otherwise a rule's output and workspace; else the shown
+//!    workspace of the output its program was started from
+//!    ([`WindowInfo::launched_on`], `crate::launch`), or of the focused
+//!    output when it says none or one that is not there.
 //! 3. Floating: a rule says so, or the window is a dialog or cannot be
 //!    resized (minimum size = maximum size). Floating windows stay out of
 //!    the tiled layout and above it.
@@ -77,7 +79,7 @@ impl Model {
             scripts.apply_rules(id, &info, &mut rule);
         }
         let parent = info.parent.filter(|p| self.windows.contains_key(p));
-        let ws_id = self.workspace_for(&rule, parent);
+        let ws_id = self.workspace_for(&rule, parent, info.launched_on.as_deref());
         // On every workspace means free.
         let sticky = rule.all_workspaces.unwrap_or(false);
         let floating = sticky || rule.floating.unwrap_or(parent.is_some() || info.fixed_size().is_some());
@@ -154,14 +156,17 @@ impl Model {
         }
     }
 
-    fn workspace_for(&mut self, rule: &Resolved, parent: Option<WindowId>) -> WorkspaceId {
+    fn workspace_for(&mut self, rule: &Resolved, parent: Option<WindowId>, launched_on: Option<&str>) -> WorkspaceId {
         if let Some(parent) = parent {
             return self.windows[&parent].workspace;
         }
+        let at = |name: &str| self.outputs.iter().position(|o| o.key == name);
+        // A rule's output, else the one the program was started from.
         let output = rule
             .output
             .as_deref()
-            .and_then(|name| self.outputs.iter().position(|o| o.key == name));
+            .and_then(&at)
+            .or_else(|| launched_on.and_then(&at));
         let Some(o) = output.or_else(|| rule.workspace.and(self.focused_output_index())) else {
             return self.workspace_for_new_window();
         };

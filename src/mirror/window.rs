@@ -102,6 +102,9 @@ pub struct MirrorWindow {
     pub urgent: bool,
     /// The process of its client (`pid`), when limen knows it.
     pub pid: Option<u32>,
+    /// The output its program was started from (`crate::launch`), read
+    /// from the process when limen says the pid.
+    pub launched_on: Option<String>,
     pub sent: Sent,
 }
 
@@ -126,6 +129,7 @@ impl MirrorWindow {
             icon_serial: 0,
             urgent: false,
             pid: None,
+            launched_on: None,
             sent: Sent::default(),
         }
     }
@@ -276,7 +280,10 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
             }
             Event::Modal { modal } => window.modal = modal != 0,
             // The client's credentials; a pid that is not one is no pid.
-            Event::Pid { pid, .. } => window.pid = u32::try_from(pid).ok().filter(|&p| p > 0),
+            Event::Pid { pid, .. } => {
+                window.pid = u32::try_from(pid).ok().filter(|&p| p > 0);
+                window.launched_on = window.pid.and_then(crate::launch::of_process);
+            }
             // A new icon: its name, then its pictures, before one update.
             Event::Icon { name } => {
                 window.icon = name;

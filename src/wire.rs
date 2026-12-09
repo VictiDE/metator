@@ -206,6 +206,7 @@ fn info_of(window: &MirrorWindow) -> WindowInfo {
         min_size: window.size_hints.min,
         max_size: window.size_hints.max,
         pid: window.pid,
+        launched_on: window.launched_on.clone(),
         // What X says (`crate::x11`), added by the connection.
         placed: None,
     }

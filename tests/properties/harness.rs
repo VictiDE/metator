@@ -309,6 +309,7 @@ impl World {
                     min_size: spec.min,
                     max_size: spec.max,
                     pid: None,
+                    launched_on: None,
                     placed: None,
                 };
                 self.live.push(id);
