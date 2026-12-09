@@ -49,6 +49,7 @@ pub mod stack;
 pub mod stacks;
 pub mod state_file;
 pub mod state_out;
+pub mod switch_motion;
 pub mod transition;
 pub mod watchdog;
 pub mod wire;

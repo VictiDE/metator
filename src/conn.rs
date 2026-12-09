@@ -58,7 +58,7 @@ use crate::chrome::{Chrome, ChromeOptions};
 use crate::config;
 use crate::geom::Point;
 use crate::mirror::{Mirror, MirrorWindow, Sent};
-use crate::model::{Input, Model, Targets};
+use crate::model::{Input, Model, Targets, WindowId};
 use crate::motion;
 use crate::policy::Policy;
 use crate::watchdog::Watchdog;
@@ -98,6 +98,11 @@ pub struct Options {
     /// events it has and preparing to read more, as a thread preempted
     /// there on a loaded machine does (see [`QueueBell`]).
     pub loop_pause: Option<Duration>,
+    /// limen.toml's `[motion]`: how a switch of workspace is drawn
+    /// (`crate::switch_motion`).
+    pub motion: victi_config::MotionConfig,
+    /// Later versions of limen.toml, from `victi_config::watch_channel`.
+    pub motion_events: Option<Receiver<ConfigEvent<victi_config::LimenConfig>>>,
 }
 
 impl Options {
@@ -114,6 +119,8 @@ impl Options {
             scripts: crate::script::Settings::default(),
             script_texts: Vec::new(),
             loop_pause: None,
+            motion: victi_config::MotionConfig::default(),
+            motion_events: None,
         }
     }
 }
@@ -474,6 +481,10 @@ impl Wm {
         self.check_focus();
         // Outer boxes (frames included) become what the clients are told.
         let targets = self.model.targets();
+        // The outgoing workspace's windows stay shown while it moves out
+        // (frames included).
+        self.watchdog.step("the workspaces' transitions");
+        let targets = self.sync_switches(targets);
         self.watchdog.step("the frames' boxes");
         let targets = self.chrome_prepare(targets);
         self.watchdog.step("windows, stacking and focus");
@@ -709,6 +720,103 @@ impl Wm {
         self.config = config;
     }
 
+    /// Switching workspace (`crate::switch_motion`): what each output shows
+    /// now against the last update, how a switch is drawn (limen.toml's
+    /// `[motion] workspace`, none with reduced motion), and the outgoing
+    /// workspace's windows kept shown while it moves out.
+    fn sync_switches(&mut self, mut targets: Targets) -> Targets {
+        use crate::switch_motion::{Kind, Params, Seen};
+        let params = Params::from_config(&self.wire.motion, self.chrome_appearance());
+        if params.kind != self.wire.switch_params.kind {
+            tracing::info!("switching workspace: {:?}", params.kind);
+            if params.kind == Kind::None {
+                self.wire.switches.cut_all();
+            }
+        }
+        self.wire.switch_params = params;
+        // The overview lays the windows out itself: a switch while it is
+        // open (or in the update that closes it) is a cut.
+        let overview = self.chrome_overview_output();
+        let quiet: Vec<_> = overview.into_iter().chain(self.wire.overview_was).collect();
+        self.wire.overview_was = overview;
+        let seen: Vec<Seen> = self
+            .model
+            .outputs()
+            .iter()
+            .filter_map(|o| {
+                let active = o.workspaces.get(o.active)?.id;
+                let g = o.geometry;
+                // Far enough that every window of the two workspaces is out
+                // of sight: the output's height, more for windows past its
+                // top or bottom edge.
+                let mut distance = g.h;
+                for (id, target) in &targets.windows {
+                    let Some(r) = target.rect else { continue };
+                    if self
+                        .model
+                        .window(*id)
+                        .is_some_and(|w| o.workspaces.iter().any(|ws| ws.id == w.workspace))
+                    {
+                        distance = distance.max(r.y + r.h - g.y).max(g.y + g.h - r.y);
+                    }
+                }
+                Some(Seen {
+                    output: o.id,
+                    workspaces: o.workspaces.iter().map(|w| w.id).collect(),
+                    active,
+                    // (And a little more: an outgoing workspace counts as
+                    // gone within a pixel of out of sight.)
+                    distance: f64::from(distance) + 2.0,
+                    quiet: quiet.contains(&o.id),
+                })
+            })
+            .collect();
+        let now = self.wire.now();
+        for start in self.wire.switches.observe(now, &seen, params) {
+            tracing::debug!(
+                "switch on output {}: workspace {} → {} ({:?}, {})",
+                start.output.0,
+                start.from.0,
+                start.to.0,
+                start.kind,
+                start.direction
+            );
+            let shown: Vec<WindowId> = self
+                .mirror
+                .windows
+                .iter()
+                .filter(|(id, w)| w.sent.visible && self.model.window(**id).is_some_and(|m| m.workspace == start.from))
+                .map(|(id, _)| *id)
+                .collect();
+            self.wire.switches.hold(start.from, shown);
+        }
+        for (id, target) in targets.windows.iter_mut() {
+            if !target.visible
+                && let Some(w) = self.model.window(*id)
+                && !w.minimized
+                && self.wire.switches.held(w.workspace, *id)
+            {
+                target.visible = true;
+            }
+        }
+        targets
+    }
+
+    /// When the main loop should start an update to end the transition
+    /// under way (its spring arrived): how long from now, or `None`.
+    pub(crate) fn switch_timeout(&mut self) -> Option<Duration> {
+        let due = self.wire.switches.due()?;
+        let now = self.wire.now();
+        if due <= now {
+            if self.wire.switch_asked != Some(due) {
+                self.wire.switch_asked = Some(due);
+                self.manager.update_dirty();
+            }
+            return None;
+        }
+        Some(due - now)
+    }
+
     /// Each workspace's strip as a group node (`limen_window_manager_v1.
     /// get_group`): placed at the strip's scroll, so scrolling moves the
     /// group and not each window, and confined to its output's usable area
@@ -718,38 +826,109 @@ impl Wm {
     /// over it, or a fullscreen window of the strip covers it) confines its
     /// strips to the whole output. A workspace without an output is
     /// confined to nothing.
+    ///
+    /// Each workspace also has a group for its free windows (at 0, 0, and
+    /// confined to nothing at rest), so that a switch of workspace moves
+    /// all of its windows by moving its two groups (`crate::switch_motion`):
+    /// both are offset by the workspace's slide, and confined to the whole
+    /// output while it moves. A slide's start (and its return to rest once
+    /// out of sight) puts both groups there at once: a moment of direct mode.
     fn sync_strips(&mut self, targets: &Targets, qh: &QueueHandle<Wm>) {
-        for (&ws, strip) in &targets.strips {
-            let group = self.wire.groups.entry(ws).or_insert_with(|| {
-                let node = self.manager.get_group(qh, ());
-                let spring = motion::WINDOW;
-                node.set_motion_spring(Property::Position, spring.stiffness, spring.damping_ratio);
-                Group {
-                    node,
-                    offset: None,
-                    confined: None,
-                }
-            });
-            if group.offset != Some(strip.offset) {
-                group.node.set_position(strip.offset.x, strip.offset.y);
-                group.offset = Some(strip.offset);
+        use crate::switch_motion::Kind;
+        let mut jumps: Vec<(crate::model::WorkspaceId, f64)> = Vec::new();
+        for (ws, kind, value) in self.wire.switches.take_jumps() {
+            match kind {
+                Kind::Slide => jumps.push((ws, value)),
+                _ => self.wire.fade_jumps.push((ws, value)),
             }
-            let area = if targets.cover.contains(&strip.output) {
-                ConfineArea::Output
-            } else {
-                ConfineArea::UsableArea
-            };
-            let confined = Some((strip.output, area));
-            if group.confined != confined
-                && let Some(output) = self.mirror.outputs.get(&strip.output)
-            {
-                group.node.set_output(Some(&output.proxy), area);
-                group.confined = confined;
+        }
+        for (ws, kind) in self.wire.switches.take_arrived() {
+            match kind {
+                Kind::Slide => jumps.push((ws, 0.0)),
+                // Hidden in this update: their opacity back at once.
+                _ => self.wire.fade_jumps.push((ws, 1.0)),
+            }
+        }
+        let held = self.wire.gestures.held.map(|(ws, _)| ws);
+        // Workspaces with free windows: their group is made when needed.
+        let free_windows: std::collections::BTreeSet<_> = targets.windows.values().filter_map(|t| t.slides).collect();
+        for (&ws, strip) in &targets.strips {
+            let moving = self.wire.switches.is_moving(ws);
+            let slide = self.wire.switches.slide_target(ws).round() as i32;
+            let jump = jumps.iter().find(|(w, _)| *w == ws).map(|(_, v)| v.round());
+            for free in [false, true] {
+                let key = GroupKey { ws, free };
+                if free && !free_windows.contains(&ws) && !self.wire.groups.contains_key(&key) {
+                    continue;
+                }
+                let group = self.wire.groups.entry(key).or_insert_with(|| {
+                    let node = self.manager.get_group(qh, ());
+                    let spring = motion::WINDOW;
+                    node.set_motion_spring(Property::Position, spring.stiffness, spring.damping_ratio);
+                    Group {
+                        node,
+                        offset: None,
+                        slid: 0,
+                        spring: None,
+                        confined: None,
+                    }
+                });
+                // The frame its members' positions are relative to.
+                let frame = if free { Point::new(0, 0) } else { strip.offset };
+                // A workspace's switch moves with the spring of `[motion]`
+                // (which a look sets); scrolling with the window spring.
+                let spring = if moving {
+                    self.wire.switch_params.spring
+                } else {
+                    motion::WINDOW
+                };
+                if group.spring != Some(spring) && (moving || group.spring.is_some()) {
+                    group
+                        .node
+                        .set_motion_spring(Property::Position, spring.stiffness, spring.damping_ratio);
+                    group.spring = Some(spring);
+                }
+                if let Some(value) = jump
+                    && !(held == Some(ws) && !free)
+                {
+                    // Where the slide starts (or rest, out of sight), at once.
+                    group.node.begin_direct();
+                    group
+                        .node
+                        .set_direct_position(f64::from(frame.x), f64::from(frame.y) + value);
+                    group.node.end_direct(0.0, 0.0);
+                    group.offset = None;
+                }
+                if group.offset != Some(frame) || group.slid != slide {
+                    group.node.set_position(frame.x, frame.y + slide);
+                    group.offset = Some(frame);
+                    group.slid = slide;
+                }
+                let area = if moving || targets.cover.contains(&strip.output) {
+                    ConfineArea::Output
+                } else {
+                    ConfineArea::UsableArea
+                };
+                // Free windows are confined only while their workspace moves.
+                let confined = (!free || moving).then_some((strip.output, area));
+                if group.confined != confined {
+                    match confined.and_then(|(o, _)| self.mirror.outputs.get(&o)) {
+                        Some(output) => {
+                            group.node.set_output(Some(&output.proxy), area);
+                            group.confined = confined;
+                        }
+                        None if confined.is_none() => {
+                            group.node.set_output(None, ConfineArea::UsableArea);
+                            group.confined = None;
+                        }
+                        None => {}
+                    }
+                }
             }
         }
         // A workspace that left its output (it is kept without one).
-        for (ws, group) in &mut self.wire.groups {
-            if !targets.strips.contains_key(ws) && group.confined.is_some() {
+        for (key, group) in &mut self.wire.groups {
+            if !targets.strips.contains_key(&key.ws) && group.confined.is_some() {
                 group.node.set_output(None, ConfineArea::UsableArea);
                 group.confined = None;
             }
@@ -764,23 +943,26 @@ impl Wm {
             .groups
             .keys()
             .copied()
-            .filter(|ws| self.model.workspace(*ws).is_none())
+            .filter(|key| self.model.workspace(key.ws).is_none())
             .collect();
-        for ws in gone {
-            let in_use = self.mirror.windows.values().any(|w| w.sent.group == Some(ws));
-            if !in_use && let Some(group) = self.wire.groups.remove(&ws) {
+        for key in gone {
+            let in_use = self.mirror.windows.values().any(|w| w.sent.group == Some(key));
+            if !in_use && let Some(group) = self.wire.groups.remove(&key) {
                 group.node.destroy();
             }
         }
     }
 
     fn sync_windows(&mut self, targets: &Targets, qh: &QueueHandle<Wm>) {
-        let offset_of = |groups: &std::collections::BTreeMap<crate::model::WorkspaceId, Group>,
-                         ws: Option<crate::model::WorkspaceId>| {
-            ws.and_then(|ws| groups.get(&ws))
+        let offset_of = |groups: &std::collections::BTreeMap<GroupKey, Group>, key: Option<GroupKey>| {
+            key.and_then(|key| groups.get(&key))
                 .and_then(|g| g.offset)
                 .unwrap_or_default()
         };
+        // Where a workspace's slide has its groups now (0 at rest).
+        let now = self.wire.now();
+        let switches = &self.wire.switches;
+        let slide_of = |key: Option<GroupKey>| key.map_or(0, |k| switches.slide_now(k.ws, now).round() as i32);
         for (id, window) in &mut self.mirror.windows {
             let Some(target) = targets.windows.get(id) else {
                 continue;
@@ -813,13 +995,26 @@ impl Wm {
             // Into its workspace's strip, or out of it (dragged, floating,
             // fullscreen): the node's own position is then in another frame
             // of reference, and is moved there without moving on screen.
-            let group = target.strip.filter(|ws| self.wire.groups.contains_key(ws));
+            // Its strip, else its workspace's free windows' group.
+            let group = target
+                .strip
+                .map(|ws| GroupKey { ws, free: false })
+                .or(target.slides.map(|ws| GroupKey { ws, free: true }))
+                .filter(|key| self.wire.groups.contains_key(key));
             if window.sent.group != group {
                 let before = offset_of(&self.wire.groups, window.sent.group);
                 let after = offset_of(&self.wire.groups, group);
-                node.set_group(group.and_then(|ws| self.wire.groups.get(&ws)).map(|g| &g.node));
+                node.set_group(group.and_then(|key| self.wire.groups.get(&key)).map(|g| &g.node));
+                // A window shown before and after stays where it is drawn
+                // while the workspaces slide (moved to the next workspace and
+                // followed there).
+                let slid = if window.sent.visible && target.visible {
+                    slide_of(window.sent.group) - slide_of(group)
+                } else {
+                    0
+                };
                 window.sent.group = group;
-                let (dx, dy) = (before.x - after.x, before.y - after.y);
+                let (dx, dy) = (before.x - after.x, before.y - after.y + slid);
                 if (dx, dy) != (0, 0) {
                     if self.wire.direct.contains(id) {
                         // Dropped (or still held): where it is held, in the
@@ -951,11 +1146,29 @@ impl Wm {
     }
 }
 
-/// A workspace's strip: its group node, the position sent for it, and the
-/// output (and area) it was confined to.
+/// One of a workspace's two groups: its strip of columns, or its free
+/// windows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct GroupKey {
+    pub ws: crate::model::WorkspaceId,
+    pub free: bool,
+}
+
+impl GroupKey {
+    pub fn strip(ws: crate::model::WorkspaceId) -> GroupKey {
+        GroupKey { ws, free: false }
+    }
+}
+
+/// A workspace's group: its node, the frame its members' positions were
+/// sent relative to (the strip's scroll; 0, 0 for free windows), the slide
+/// sent on top of it, the spring it moves with when not the window
+/// spring, and the output (and area) it was confined to.
 pub(crate) struct Group {
     pub(crate) node: LimenNodeV1,
     pub(crate) offset: Option<Point>,
+    pub(crate) slid: i32,
+    pub(crate) spring: Option<motion::Spring>,
     pub(crate) confined: Option<(crate::model::OutputId, ConfineArea)>,
 }
 
@@ -1195,6 +1408,23 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
         wm.resume.file = Some(file);
     }
     wm.chrome_start_watchers();
+    wm.wire.motion = options.motion;
+    if let Some(events) = options.motion_events
+        && let Ok(sender) = wm.wire.inbox_sender()
+    {
+        let started = std::thread::Builder::new()
+            .name("metator-motion".into())
+            .spawn(move || {
+                for e in events {
+                    if !sender.send(crate::inbox::Inbound::Motion(Box::new(e))) {
+                        return;
+                    }
+                }
+            });
+        if let Err(e) = started {
+            tracing::warn!("limen.toml's [motion] will not apply live: {e}");
+        }
+    }
     if let Some(scripts) = wm.model.scripts().cloned() {
         wm.script = crate::script::glue::Glue::start(&scripts, || wm.wire.inbox_sender());
     }
@@ -1233,6 +1463,9 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
                 return Ok(exit);
             }
 
+            // When a workspace's transition arrives (an update asked for at
+            // once, if it has: sent with the rest below).
+            let switch = wm.switch_timeout();
             wm.watchdog.step("sending the requests");
             let mut want_write = false;
             match conn.flush() {
@@ -1290,7 +1523,11 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
                     .corners
                     .due()
                     .map(|at| at.saturating_duration_since(Instant::now()));
-                let timeout = [wm.resume_timeout(), repeat, hints, corner].into_iter().flatten().min();
+                // Or a workspace's transition arrives (`switch`).
+                let timeout = [wm.resume_timeout(), repeat, hints, corner, switch]
+                    .into_iter()
+                    .flatten()
+                    .min();
                 let timeout = timeout.map(|d| rustix::event::Timespec {
                     tv_sec: d.as_secs() as _,
                     tv_nsec: d.subsec_nanos() as _,
