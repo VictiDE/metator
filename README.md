@@ -1,40 +1,130 @@
-# metator
+<p align="center">
+  <img src="docs/pictures/victide-logo.svg" alt="VictiDE logo" height="112">
+</p>
 
-The VictiDE window manager: a separate process that tells `limen` where windows go. Three modes with one switch for the whole system: scrolling columns (the default), tiling layouts and stacking (free windows); per-monitor workspaces. It also draws window frames, the overview and the window switcher.
+<h1 align="center">metator</h1>
 
-- License: GPL-3.0-only (as every Cargo.toml says)
-- Design: [docs/architecture.md](docs/architecture.md)
+<p align="center">The VictiDE window manager: scrolling, tiling and stacking; frames, switcher and overview.</p>
+
+metator is the window manager of VictiDE, a Wayland desktop environment written in Rust. It is a separate process that tells the compositor, [limen](https://github.com/VictiDE/limen), where windows go: which workspace, which place, which focus, and what the keys do. It also draws the window frames, the window menu, the window switcher and the overview, with [scaena](https://github.com/VictiDE/scaena) and the scenes of [victi-shell](https://github.com/VictiDE/victi-shell).
+
+```
+                      victi-session   launcher: starts the parts, keeps them running
+                            |
+                            v
+ applications --Wayland--> +------------------------+     limen-protocols
+ (X11 programs through     | limen    compositor    | <-- the limen_* protocol XML that
+  xwayland-satellite)      +------------------------+     limen and its clients share
+                             ^           ^         ^
+          window management  |  layer    |  screen |
+          (one client only)  |  shell,   | capture |
+                             |  glass    |         |
+                       +---------+ +-------------+ +--------------+
+                       | metator | | victi-shell | | victi-portal | <--D-Bus--> xdg-desktop-portal
+                       | window  | | bar, dock,  | | screenshots, |
+                       | manager | | lock, ...   | | screen casts |
+                       +---------+ +-------------+ +--------------+
+                             \           |           /
+                        +----------------------------------+
+                        | scaena   scene runtime: draws    |
+                        | their frames, panels and dialogs |
+                        +----------------------------------+
+
+ victi-config    settings schema and defaults: every part reads ~/.config/victi/*.toml through it
+ victi-settings  the Settings window: writes those files (drawn with scaena)
+
+ >>> you are here: metator <<<
+```
 
 ## Status
 
-Tested against an in-process fake compositor, and end to end against headless limen:
+Version 0.3.0 (all nine VictiDE repositories carry the same version and are released together). Linux on Wayland, x86_64. Tested by the project's own suites on software Vulkan (lavapipe) and on one desktop computer: an NVIDIA GeForce RTX 4060 with NVIDIA's proprietary driver, one monitor, an Arch-based system. **Not tested:** AMD and Intel graphics (Mesa's drivers), laptops, more than one real monitor, sleep and resume, and a real screen reader. metator is tested against an in-process fake compositor and end to end against headless limen; several monitors only in those tests.
 
-- Binds `limen_window_manager_v1`, mirrors windows, outputs, seats and layer surfaces, and runs the update sequence; rebuilds its state from what the compositor announces, so it can be restarted, and takes windows over where they are (stacking, node positions and focus as limen reports them). What windows' tags cannot hold (earlier layouts of each workspace, back and forth, the focused output with nothing focused, the mode and layouts of workspaces without windows) is kept in a private state file in the runtime directory, of this compositor session only (`$XDG_RUNTIME_DIR/metator-<display>.state`).
-- Scrolling columns (niri-like) with gaps, sized by their windows' size hints (a column at least as wide as its widest minimum and at most its narrowest maximum, heights shared within each window's minimum and maximum), per-output workspaces (always one empty at the end), focus, a system-wide mode (scrolling, tiling, stacking: `toggle-mode`, `set-mode`; docs/architecture.md, "Three modes") with free geometry remembered per window, floating single windows.
-- Window nodes get position targets, proposed sizes, tiled states, stacking order and show / hide per workspace, moved by a critically damped spring (`src/motion.rs`).
-- Key bindings from `metator.toml` (through victi-config); configuration changes apply live. Every action victi-config defines is implemented: focus, close, move / consume / expel / grow / shrink columns, switch workspace, move the focused window to the workspace above or below (the view follows it), focus the output to the left or right (by position), mode and floating toggles, spawn. Key names and keysyms come from victi-config (`Chord::keysym`); metator only converts modifiers to the protocol's mask.
+## What it does
 
-- Moving and resizing with the pointer (Super + left / right drag, and the windows' own move and resize requests): free windows in direct mode with edges by grab position and size hints; tiled windows dragged to another column or into one (with a drop hint), columns and window heights resized.
-- Maximize and fullscreen (actions, window requests, rules), restoring the previous geometry; fullscreen hides the bar's layer while focus is on the window, and a fullscreen column stays a column of the strip that focus, swipes and the switcher go past and back to (as in niri).
-- Dialogs and windows that cannot be resized float centred over their parent; floating windows stay above tiled ones. Size hints that contradict each other or exceed the output, and sizes of 0 × 0 or 1 × 1 that clients commit while they start, are taken with sense; no window is ever tiled into a rectangle of no size, also on an output too small for its windows.
-- Window rules by app id and title (glob or regex): floating, size, position, workspace, output, column width, fullscreen, maximized, focus, opacity. Rules, the focus options and the pointer bindings are `[[rules]]`, `[focus]` and `[[pointer_bindings]]` in `metator.toml` (schema in victi-config's `docs/architecture.md`); they reload live with the rest of the file.
-- Touchpad gestures: three fingers across scroll the strip with the fingers and focus the column they leave in the middle, up and down switch workspaces; four fingers up and down open and close the overview (fixed, see docs/architecture.md).
-- Hot corners (`[hot_corners]`, none by default): the pointer resting in a monitor's corner runs any binding's action, once per entry, never with a button held, over a fullscreen window (unless asked), at the lock screen, or at a corner two monitors share (unless `inner = true`, and then only on its last pixel column). limen tells metator only when the pointer enters or leaves a declared corner (`pointer_regions`), so they cost nothing while the pointer is elsewhere (docs/architecture.md, "Hot corners").
-- Focus history per workspace, activation policy (`[focus] on_activation`) and urgency, which limen reports (`activation_requested`, `urgent`). Focus follows the mouse (`[focus] follows_mouse`, off by default) through limen's pointer tracking, switched on with the setting.
-- Several outputs, known by connector name (as limen reports it) and by the monitor's identity: windows of an unplugged output come back when it returns; moving windows between outputs. Each workspace's strip of columns is confined to its own output, so scrolled-out columns are never drawn on the neighbouring monitor. The primary output (`[[output]] primary = true` in limen.toml) is where the session starts and where workspaces go when their output is unplugged and no other has focus.
-- Keyboard layouts: the socket reports them (`keyboard` state and event) and `switch-layout` (`next` or a number) switches, as a `[[bindings]]` action (no default chord) and as `metator msg action switch-layout`. Every window on the socket has the client's `pid` (scripts get it too).
-- A socket for the shell with the workspaces, focus and mode, events and actions: [docs/ipc.md](docs/ipc.md), and `metator msg`.
+- Three modes with one switch for the whole desktop: scrolling columns (the default), tiling (master and stack, monocle, grid, spiral, dwindle) and stacking (free windows that snap to halves and quarters).
+- Workspaces per monitor, dynamic or a fixed number, and named ones; windows of an unplugged monitor come back with it.
+- Key and pointer bindings, window rules by app id and title, focus options and hot corners, all from `metator.toml` and applied live.
+- Window frames with buttons, a window menu, the switcher (Alt+Tab) with live miniatures and the overview (Super+Tab).
+- Touchpad gestures: three fingers scroll the strip and switch workspaces, four open the overview.
+- A socket for the shell and for scripts (`metator msg`): state, events, actions.
+- User scripts in Luau: layouts, rules, hooks, bindings; sandboxed, with a memory cap and a time budget.
+- A restart keeps windows on their workspaces and in their places.
 
-- Layouts per workspace as modules: scrolling columns (scrolling mode: centring, preset widths, tabbed columns), and tiling mode's master and stack, monocle, grid, spiral, dwindle ([docs/layouts.md](docs/layouts.md)). The layouts, snapping, remembered places and named workspaces are `[layout]`, `[columns]`, `[stacking]` and `[[workspaces]]` in `metator.toml`, and the actions that drive them are `[[bindings]]` actions with default chords (all in victi-config, `docs/architecture.md`); they apply live.
-- Free windows snap to halves, quarters and maximized (pointer with a preview, and keyboard), have magnetic edges, open where their app's last window was, stay on screen when an output changes; windows can be kept on top or on all workspaces.
+## Install
 
-- User scripts in Luau (`~/.config/victi/metator/*.luau`, live reload): layouts selectable by name, rules after `[[rules]]`, hooks on windows, focus, workspaces and outputs, key bindings, actions for the socket, timers, a store kept in the state file; sandboxed, with a memory cap and a budget per call, disabled after repeated failures with the built-in behaviour as fallback ([docs/scripting.md](docs/scripting.md), types in `scripts/metator.d.luau`, examples in `scripts/examples/`).
-
-Frames, the window menu, the switcher, the overview and the drop hint are drawn with victi-shell's `wm/` scenes (see docs/architecture.md), on metator's own connection with one registry. On AT-SPI the selection of the switcher, the overview and the window menu is the focus, as it moves.
+metator is installed as one of VictiDE's packages, together with the others and at the same version. On Arch Linux, from the AUR:
 
 ```
-metator [--config-dir DIR]      # METATOR_LOG=debug for more logging
-metator msg state               # ask the running metator (docs/ipc.md)
-cargo test                      # VICTI_LIMEN and VICTI_STUB_CLIENT also run tests/e2e against limen
+yay -S victi          # the meta package: builds and installs every part
+```
+
+This repository becomes the package `metator`. Without an AUR helper, building from source and the build dependencies: [victi-session, "Install"](https://github.com/VictiDE/victi-session#install).
+
+From source, the repositories build against each other by relative path, so they sit side by side:
+
+```
+git clone https://github.com/VictiDE/victi-session.git
+sh victi-session/dev/setup.sh       # clones the other eight repositories next to it
+cd metator && cargo build --release
+```
+
+## Use
+
+The session launcher starts metator. From a terminal inside the session:
+
+```
+metator msg state                       # workspaces, windows, focus and mode, as JSON
+metator msg action set-mode tiling      # run an action, as a key binding would
+```
+
+`metator --help` and `metator msg --help` list the rest; [docs/ipc.md](docs/ipc.md) describes the socket.
+
+Settings are in `~/.config/victi/metator.toml`. A key binding, for example:
+
+```toml
+[[bindings]]
+chord = "Super+Q"
+action = "close-window"
+```
+
+A list of `[[bindings]]` in the file replaces the whole default list; the Settings window takes care of that for you. Scripts go in `~/.config/victi/metator/*.luau` and reload when saved.
+
+## Documentation
+
+| | |
+|---|---|
+| [docs/architecture.md](docs/architecture.md) | the design: the update sequence, the three modes, frames, hot corners, restarts |
+| [docs/reference.md](docs/reference.md) | details kept out of this page: every feature at length |
+| [docs/ipc.md](docs/ipc.md) | the socket: requests, events, actions |
+| [docs/layouts.md](docs/layouts.md) | the layout modules and how to write one |
+| [docs/scripting.md](docs/scripting.md) | user scripts in Luau; types in `scripts/metator.d.luau`, examples in `scripts/examples/` |
+| [docs/invariants.md](docs/invariants.md) | what the window manager promises, and the property tests that check it |
+
+## Tests
+
+```
+cargo test                                   # unit, property and fake-compositor tests
+VICTI_LIMEN=/path/to/limen VICTI_STUB_CLIENT=/path/to/stub-client cargo test    # also end to end against headless limen
 cargo clippy --all-targets -- -D warnings
+cargo fmt --check
 ```
+
+## Known limits
+
+- Touchpad gestures are fixed: no pinch or hold, no settings for them.
+- No window swallowing.
+- Several real monitors have not been tried, only made-up ones in tests.
+- metator works only with a limen of the same version.
+
+## Contributing and security
+
+Report a problem in the issue tracker of the repository it belongs to; when it is not clear which part is at fault, use [victi-session's](https://github.com/VictiDE/victi-session/issues) and attach the output of `victi-session --version --all`. Changes come as pull requests against `main`. `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings` and `cargo test` should pass.
+
+Do not open a public issue for a vulnerability. Use GitHub's private vulnerability reporting on this repository: the Security tab, "Report a vulnerability".
+
+## Licence
+
+GPL-3.0-only: [LICENSE](LICENSE) is the text of the GNU General Public License, version 3. Behaviour and algorithms adapted from other projects are named in [THIRD-PARTY.md](THIRD-PARTY.md).
+
+Logo: the VictiDE logo (`docs/pictures/victide-logo.svg`) is VictiDE's own artwork, Copyright (C) 2026 The VictiDE authors, under the GNU General Public License, version 3, as victi-settings (where it ships) records it.
