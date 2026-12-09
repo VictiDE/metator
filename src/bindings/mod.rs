@@ -84,6 +84,14 @@ const ESCAPE: u32 = 0xff1b;
 pub enum Bound {
     Action(Action),
     Script(crate::script::Call),
+    /// A plugin's shortcut (`plugin-keys`, from the shell): its press is
+    /// told to the shell's subscribers as the plugin's action name only
+    /// (`{"event":"plugin-key","plugin":ID,"action":NAME}`); the plugin is
+    /// never told the key, and nothing else runs.
+    Plugin {
+        plugin: String,
+        action: String,
+    },
 }
 
 struct Registered {
@@ -132,6 +140,10 @@ pub struct KeyBindings {
     list: Vec<Binding>,
     /// The scripts' bindings (`metator.bind`).
     scripted: Vec<(Chord, Bound)>,
+    /// The enabled plugins' shortcuts, as the shell says them
+    /// (`plugin-keys`): after the list and the scripts', none on a chord
+    /// either uses.
+    plugins: Vec<(Chord, Bound)>,
     registered: HashMap<ObjectId, Registered>,
     /// The binding that repeats while its key is held.
     held: Option<Held>,
@@ -176,6 +188,7 @@ impl KeyBindings {
         KeyBindings {
             list,
             scripted: Vec::new(),
+            plugins: Vec::new(),
             registered: HashMap::new(),
             held: None,
             repeat: RepeatInfo::default(),
@@ -198,7 +211,7 @@ impl KeyBindings {
                 not_inhibitable: !b.allow_inhibiting,
             })
             .collect();
-        for (chord, bound) in &self.scripted {
+        for (chord, bound) in self.scripted.iter().chain(&self.plugins) {
             if !out.iter().any(|e| &e.chord == chord) {
                 out.push(Entry {
                     chord: chord.clone(),
@@ -226,6 +239,25 @@ impl KeyBindings {
     /// The scripts' bindings.
     pub fn scripted(&self) -> &[(Chord, Bound)] {
         &self.scripted
+    }
+
+    /// The plugins' shortcuts.
+    pub fn plugins(&self) -> &[(Chord, Bound)] {
+        &self.plugins
+    }
+
+    /// Replaces the plugins' shortcuts, as [`KeyBindings::set_scripted`].
+    pub fn set_plugins<'a>(
+        &mut self,
+        plugins: Vec<(Chord, Bound)>,
+        seats: impl IntoIterator<Item = (SeatId, &'a LimenSeatV1)>,
+        qh: &QueueHandle<Wm>,
+    ) {
+        self.destroy_all();
+        self.plugins = plugins;
+        for (id, seat) in seats {
+            self.register_seat(id, seat, qh);
+        }
     }
 
     /// Replaces the scripts' bindings: destroys every binding and creates
@@ -473,6 +505,29 @@ impl KeyBindings {
 }
 
 impl Wm {
+    /// In an update: the plugins' shortcuts the shell sent, registered on
+    /// every seat that has its bindings (a new seat gets them with the
+    /// rest).
+    pub(crate) fn plugin_keys_end(&mut self, qh: &QueueHandle<Wm>) {
+        let Some(keys) = self.plugin_keys.take() else {
+            return;
+        };
+        let wanted: Vec<(Chord, Bound)> = keys
+            .into_iter()
+            .map(|(chord, plugin, action)| (chord, Bound::Plugin { plugin, action }))
+            .collect();
+        if self.bindings.plugins() == wanted.as_slice() {
+            return;
+        }
+        let seats = self
+            .mirror
+            .seats
+            .iter()
+            .filter(|(_, s)| s.bindings_registered)
+            .map(|(&id, s)| (id, &s.proxy));
+        self.bindings.set_plugins(wanted, seats, qh);
+    }
+
     /// Runs what a binding runs, as a press does: a chrome action at once
     /// (the switcher stays open while the chord's modifiers are held), the
     /// rest in the next update.
@@ -488,6 +543,12 @@ impl Wm {
             }
             Bound::Script(call) => {
                 self.pending.push(Pending::Script(call));
+                return;
+            }
+            // Only the action's name, to the shell (never repeated: a
+            // plugin's binding has no repeat).
+            Bound::Plugin { plugin, action } => {
+                self.tell_plugin_key(&plugin, &action);
                 return;
             }
         };
@@ -529,5 +590,48 @@ impl Dispatch<LimenKeyBindingV1, ()> for Wm {
             limen_key_binding_v1::Event::Released => wm.bindings.released(&proxy.id()),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod plugin_tests {
+    use super::*;
+
+    /// A plugin's shortcut never takes a chord the configuration or a
+    /// script has: those win, and it is not registered.
+    #[test]
+    fn a_plugin_s_shortcut_comes_after_the_configuration_and_the_scripts() {
+        let list = vec![Binding::new("Super+R".parse().unwrap(), Action::CloseWindow)];
+        let mut b = KeyBindings::new(list);
+        b.scripted = vec![(
+            "Super+T".parse().unwrap(),
+            Bound::Script(crate::script::Call::SetLayout { name: "tabs".into() }),
+        )];
+        let plugin = |c: &str, a: &str| {
+            (
+                c.parse::<Chord>().unwrap(),
+                Bound::Plugin {
+                    plugin: "org.x".into(),
+                    action: a.into(),
+                },
+            )
+        };
+        b.plugins = vec![
+            plugin("Super+R", "taken"),
+            plugin("Super+T", "scripted"),
+            plugin("Super+G", "free"),
+        ];
+        let e = b.effective();
+        assert_eq!(e.len(), 3);
+        assert_eq!(e[0].1, Bound::Action(Action::CloseWindow));
+        assert!(matches!(&e[1].1, Bound::Script(_)));
+        assert_eq!(e[2], plugin("Super+G", "free"));
+        // No repeat, not at the lock, inhibitable.
+        let entry = b
+            .entries()
+            .into_iter()
+            .find(|x| matches!(x.action, Bound::Plugin { .. }))
+            .unwrap();
+        assert!(!entry.repeat && !entry.when_locked && !entry.not_inhibitable);
     }
 }

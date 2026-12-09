@@ -1082,6 +1082,15 @@ impl Wm {
         }
     }
 
+    /// A plugin's shortcut was pressed: its subscribers (the shell) hear
+    /// the action's name.
+    pub(crate) fn tell_plugin_key(&self, plugin: &str, action: &str) {
+        tracing::debug!("plugin shortcut: {plugin} {action}");
+        if let Some(server) = &self.wire.ipc {
+            server.plugin_key(plugin, action);
+        }
+    }
+
     /// After `update_finish`: the shell learns the new state, and the
     /// bells rung.
     pub(crate) fn publish_state(&mut self) {
@@ -1268,6 +1277,11 @@ impl Wm {
                         tracing::warn!("limen.toml not applied, keeping the last good [motion]: {e}");
                     }
                 },
+                Inbound::PluginKeys(keys) => {
+                    tracing::info!("ipc: {} plugin shortcuts", keys.len());
+                    self.plugin_keys = Some(keys);
+                    dirty = true;
+                }
                 message @ (Inbound::ScriptsChanged | Inbound::ScriptTimer | Inbound::Script(..)) => {
                     dirty |= self.scripts_inbound(message);
                 }

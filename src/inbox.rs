@@ -45,6 +45,9 @@ pub enum Inbound {
     },
     /// `clear-struts NAME`.
     ClearStruts(String),
+    /// `plugin-keys ...`: the enabled plugins' shortcuts, (chord, plugin,
+    /// action) each, registered in the next update.
+    PluginKeys(Vec<(victi_config::Chord, String, String)>),
     /// What held struts went (a process ended, a connection closed): they
     /// go.
     OwnerGone(crate::clients::Owner),

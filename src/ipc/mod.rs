@@ -87,6 +87,10 @@ pub enum Request {
     /// action whose name only a script may know; answered by the main
     /// loop.
     Script(crate::inbox::ScriptRequest),
+    /// `plugin-keys [CHORD PLUGIN ACTION]...`: the enabled plugins'
+    /// shortcuts (the shell's, which has checked them against every other
+    /// binding); a chord the configuration or a script uses stays theirs.
+    PluginKeys(Vec<(victi_config::Chord, String, String)>),
     /// `corner trigger OUTPUT CORNER`: runs that hot corner now, as if the
     /// pointer had rested there (for tests); answered by the main loop.
     Corner(String, victi_config::Corner),
@@ -342,7 +346,7 @@ pub fn parse(line: &str) -> Result<Request, String> {
                 Bound::Action(action) => Ok(Request::Action(action)),
                 Bound::Script(Call::SetLayout { name }) => Ok(Request::Script(ScriptRequest::SetLayout(name))),
                 Bound::Script(Call::Action { name, args }) => Ok(Request::Script(ScriptRequest::Action { name, args })),
-                Bound::Script(Call::Binding { .. }) => Err(format!("unknown action \"{name}\"")),
+                Bound::Script(Call::Binding { .. }) | Bound::Plugin { .. } => Err(format!("unknown action \"{name}\"")),
             }
         }
         "corners" => no_args(Request::Corners),
@@ -423,6 +427,19 @@ pub fn parse(line: &str) -> Result<Request, String> {
             }
             _ => Err("usage: corner trigger OUTPUT top-left|top-right|bottom-left|bottom-right".into()),
         },
+        // The enabled plugins' shortcuts, from the shell, as triples:
+        // `plugin-keys CHORD PLUGIN ACTION ...` (none: there are none).
+        "plugin-keys" => {
+            if rest.len() % 3 != 0 || rest.len() > 3 * 256 {
+                return Err("usage: plugin-keys [CHORD PLUGIN ACTION]...".into());
+            }
+            let mut keys = Vec::new();
+            for t in rest.chunks(3) {
+                let chord: victi_config::Chord = t[0].parse()?;
+                keys.push((chord, t[1].clone(), t[2].clone()));
+            }
+            Ok(Request::PluginKeys(keys))
+        }
         "script" => {
             use crate::inbox::ScriptRequest;
             let request = match rest {
@@ -598,6 +615,14 @@ impl Server {
     /// subscriber hears it at once.
     pub fn bell(&self, window: Option<String>) {
         let line = json!({ "event": "bell", "window": window }).to_string();
+        let mut inner = self.shared.inner.lock().expect("ipc state lock");
+        inner.subscribers.retain(|tx| offer(tx, &line));
+    }
+
+    /// A plugin's shortcut was pressed: its action's name, to every
+    /// subscriber at once (the shell hands it to the plugin).
+    pub fn plugin_key(&self, plugin: &str, action: &str) {
+        let line = json!({ "event": "plugin-key", "plugin": plugin, "action": action }).to_string();
         let mut inner = self.shared.inner.lock().expect("ipc state lock");
         inner.subscribers.retain(|tx| offer(tx, &line));
     }
@@ -866,6 +891,13 @@ fn serve_connection(stream: UnixStream, shared: &Shared, owner: crate::clients::
                     json!({ "ok": false, "error": "metator is shutting down" })
                 }
             }
+            Ok(Request::PluginKeys(keys)) => {
+                if shared.inbox.send(Inbound::PluginKeys(keys)) {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
             Ok(Request::Script(request)) => {
                 let (tx, rx) = mpsc::channel();
                 if shared.inbox.send(Inbound::Script(request, tx)) {
@@ -921,6 +953,25 @@ mod tests {
         );
         assert_eq!(split_words(r#"a "" b"#).unwrap(), ["a", "", "b"]);
         assert!(split_words(r#"a "b"#).is_err());
+    }
+
+    /// The shell's plugin shortcuts: triples, each chord checked; a
+    /// malformed or oversized request is refused whole.
+    #[test]
+    fn plugin_keys_parse_as_triples() {
+        match parse("plugin-keys Super+grave org.x switch Super+Alt+R org.x resize").unwrap() {
+            Request::PluginKeys(k) => {
+                assert_eq!(k.len(), 2);
+                assert_eq!(k[0].0.to_string(), "Super+grave");
+                assert_eq!((k[1].1.as_str(), k[1].2.as_str()), ("org.x", "resize"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(parse("plugin-keys").unwrap(), Request::PluginKeys(k) if k.is_empty()));
+        assert!(parse("plugin-keys Super+grave org.x").is_err());
+        assert!(parse("plugin-keys Hyper+Q org.x a").is_err());
+        let many = "Super+Q p a ".repeat(257);
+        assert!(parse(&format!("plugin-keys {many}")).is_err());
     }
 
     #[test]

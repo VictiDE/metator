@@ -295,6 +295,9 @@ pub struct Wm {
     recent: std::collections::VecDeque<Input>,
     focus_lost_said: bool,
     exit: Option<Exit>,
+    /// The plugins' shortcuts the shell sent last (`plugin-keys`), until
+    /// the next update registers them.
+    pub(crate) plugin_keys: Option<Vec<(victi_config::Chord, String, String)>>,
 }
 
 impl Wm {
@@ -345,6 +348,7 @@ impl Wm {
             chrome,
             script: crate::script::glue::Glue::default(),
             watchdog: Watchdog::new(),
+            plugin_keys: None,
             config,
             pending_config: None,
             spawn,
@@ -452,6 +456,7 @@ impl Wm {
                 Pending::Gesture(event) => self.gesture_event(event),
                 Pending::Repeat(crate::bindings::Bound::Action(action)) => self.run_action(action),
                 Pending::Repeat(crate::bindings::Bound::Script(call)) => self.scripts_call(&call),
+                Pending::Repeat(crate::bindings::Bound::Plugin { .. }) => {}
             }
         }
         // The first update brought back the windows the previous metator
@@ -468,6 +473,7 @@ impl Wm {
         // The scripts' hooks for what this update changed; their bindings.
         self.watchdog.step("the scripts' hooks");
         self.scripts_end(before, qh);
+        self.plugin_keys_end(qh);
         self.watchdog.step("the targets");
 
         for (&id, seat) in &mut self.mirror.seats {
