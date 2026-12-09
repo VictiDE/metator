@@ -62,7 +62,7 @@ fn start(name: &str, config: &str) -> Option<Session> {
 
 /// Two clicks in quick succession (no waiting between them: under load a
 /// settle between the clicks could outlast the scene's double click).
-fn double_click(s: &mut Session, at: (f64, f64)) {
+pub(super) fn double_click(s: &mut Session, at: (f64, f64)) {
     s.debug(&format!("pointer {} {}", at.0, at.1));
     s.settle();
     for _ in 0..2 {

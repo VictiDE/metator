@@ -314,8 +314,8 @@ fn frames_under_limen() {
     // Double click on the title bar: maximized (with its title bar: the
     // way out again), then back.
     let t = title(&st, "b");
-    s.click(t, BTN_LEFT);
-    s.click(t, BTN_LEFT);
+    // As one double click (no settle between the clicks: see maximize.rs).
+    super::maximize::double_click(&mut s, t);
     let st = s.wait_for("b maximized", |st| {
         rect(st, "b") == [2, 32, 1276, 686] && frame_of(st, "b") == Some(full)
     });
