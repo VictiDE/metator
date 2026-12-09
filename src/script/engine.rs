@@ -942,8 +942,114 @@ fn install(lua: &Lua, name: &str, store: Option<&Value>) -> mlua::Result<()> {
     Ok(())
 }
 
+/// What a plugin's script is given beyond a loose script's
+/// (victi-session's docs/plugins.md, §6): its options, and the parts of
+/// the `metator` table its `[permissions] wm` grants. Layouts, rules,
+/// hooks, timers and reading the state every script has.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct PluginGrant {
+    /// `metator.options`, read-only.
+    pub options: Value,
+    /// `control`, `bindings`, `spawn`.
+    pub wm: Vec<String>,
+    /// The programs `spawn` may start (`[permissions] run`).
+    pub run: Vec<String>,
+}
+
+/// The commands `control` grants.
+const CONTROL: [&str; 10] = [
+    "focus",
+    "close",
+    "move_to_workspace",
+    "float",
+    "set_size",
+    "set_position",
+    "set_layout",
+    "maximize",
+    "fullscreen",
+    "minimize",
+];
+
+/// The `metator` table of a plugin's script, cut to its grants.
+fn restrict(lua: &Lua, g: &PluginGrant) -> mlua::Result<()> {
+    let m: Table = lua.globals().get("metator")?;
+    m.set("options", data::to_lua(lua, &g.options, true)?)?;
+    let has = |w: &str| g.wm.iter().any(|x| x == w);
+    // Whether the words of an action may run: `spawn` only with its grant
+    // and of a listed program.
+    let run = g.run.clone();
+    let spawn = has("spawn");
+    let allowed = move |name: &str, args: &[String]| -> mlua::Result<()> {
+        if name == "spawn" {
+            let prog = args.first().map(String::as_str).unwrap_or("");
+            if !spawn || !run.iter().any(|p| p == prog) {
+                return Err(rt(format!("this plugin has no permission to start \"{prog}\"")));
+            }
+        }
+        Ok(())
+    };
+    if !has("control") {
+        for k in CONTROL {
+            m.set(k, LuaValue::Nil)?;
+        }
+        m.set("run", LuaValue::Nil)?;
+    } else {
+        let orig: Function = m.get("run")?;
+        let ok = allowed.clone();
+        m.set(
+            "run",
+            lua.create_function(move |_, (name, args): (String, mlua::Variadic<String>)| {
+                ok(&name, &args)?;
+                orig.call::<()>((name, args))
+            })?,
+        )?;
+    }
+    if !has("bindings") {
+        m.set("bind", LuaValue::Nil)?;
+        m.set("action", LuaValue::Nil)?;
+    } else {
+        let orig: Function = m.get("bind")?;
+        let ok = allowed.clone();
+        m.set(
+            "bind",
+            lua.create_function(
+                move |_, (chord, what, args): (LuaValue, LuaValue, mlua::Variadic<String>)| {
+                    if let LuaValue::String(s) = &what {
+                        ok(&s.to_string_lossy(), &args)?;
+                    }
+                    orig.call::<LuaValue>((chord, what, args))
+                },
+            )?,
+        )?;
+    }
+    if !spawn {
+        m.set("spawn", LuaValue::Nil)?;
+    } else {
+        let orig: Function = m.get("spawn")?;
+        m.set(
+            "spawn",
+            lua.create_function(move |_, args: mlua::Variadic<LuaValue>| {
+                let first = match args.first() {
+                    Some(LuaValue::String(s)) => s.to_string_lossy(),
+                    Some(LuaValue::Table(t)) => t.get::<Option<String>>(1)?.unwrap_or_default(),
+                    _ => String::new(),
+                };
+                allowed("spawn", &[first])?;
+                orig.call::<LuaValue>(args)
+            })?,
+        )?;
+    }
+    Ok(())
+}
+
 /// A sandboxed VM with the `metator` table, nothing run in it yet.
-fn vm(settings: &Settings, budget: &Arc<Budget>, name: &str, store: Option<&Value>) -> mlua::Result<Lua> {
+fn vm(
+    settings: &Settings,
+    budget: &Arc<Budget>,
+    name: &str,
+    store: Option<&Value>,
+    plugin: Option<&PluginGrant>,
+) -> mlua::Result<Lua> {
     let libs = StdLib::COROUTINE
         | StdLib::TABLE
         | StdLib::STRING
@@ -977,6 +1083,9 @@ fn vm(settings: &Settings, budget: &Arc<Budget>, name: &str, store: Option<&Valu
     lua.set_app_data(Registry::default());
     lua.set_app_data(Outbox::default());
     install(&lua, name, store)?;
+    if let Some(g) = plugin {
+        restrict(&lua, g)?;
+    }
     lua.sandbox(true)?;
     let b = budget.clone();
     lua.set_interrupt(move |lua| match b.check() {
@@ -1001,6 +1110,19 @@ impl Script {
         store: Option<&Value>,
         now: Instant,
     ) -> Script {
+        Script::load_with(name, path, source, settings, store, now, None)
+    }
+
+    /// The same for a plugin's script, with its grants.
+    pub fn load_with(
+        name: &str,
+        path: Option<PathBuf>,
+        source: String,
+        settings: &Settings,
+        store: Option<&Value>,
+        now: Instant,
+        plugin: Option<&PluginGrant>,
+    ) -> Script {
         let budget = Arc::new(Budget::new());
         let mut script = Script {
             name: name.to_owned(),
@@ -1018,7 +1140,7 @@ impl Script {
             orders: Vec::new(),
         };
         let t0 = Instant::now();
-        let result = vm(settings, &budget, name, store).and_then(|lua| {
+        let result = vm(settings, &budget, name, store, plugin).and_then(|lua| {
             lua.set_app_data(Clock(now));
             budget.start(settings.load_budget, settings.steps.saturating_mul(10));
             let run = lua

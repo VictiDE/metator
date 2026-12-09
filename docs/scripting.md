@@ -12,6 +12,15 @@ Scripts load when metator starts and again when a file in the folder changes (li
 
 **Editor support.** With [luau-lsp](https://github.com/JohnnyMorganz/luau-lsp), add the file to the definition files, e.g. in VS Code `"luau-lsp.types.definitionFiles": ["~/.config/victi/metator/metator.d.luau"]`; `--!strict` at the top of a script then checks it against metator's API.
 
+## Plugins' scripts
+
+A plugin (victi-session's `docs/plugins.md`) can carry scripts of its own: a layout plugin, or an automation (`[metator] scripts` in its `plugin.toml`). When the plugin is enabled in victi.toml (`[plugins] enabled`) and its files are approved, metator loads them after the folder's, each named `plugin:ID` (`plugin:ID/NAME` when it has several), with the same sandbox, budgets and failures as a loose script. A change of `[plugins]` loads every script again in the next update.
+
+A plugin's script differs in two ways:
+
+- `metator.options` is its options as they are in effect (read-only): the schema in its manifest, the values in victi.toml `[plugins.options.ID]`.
+- Its `metator` table has only what its `[permissions] wm` grants. Layouts, rules, hooks, timers, the store and reading the model every script has; `control` adds the commands (`focus`, `close`, `move_to_workspace`, `float`, `set_size`, `set_position`, `set_layout`, `maximize`, `fullscreen`, `minimize`) and `run`; `bindings` adds `bind` and `action`; `spawn` adds `spawn`, for the programs its `[permissions] run` lists only (`run("spawn", …)` and a binding to `spawn` are held to the same list).
+
 ## A script's life
 
 Each script has a VM of its own. At its top level it registers what it does (`metator.layout`, `metator.on`, `metator.rule`, `metator.bind`, `metator.action`, `metator.after`); metator then calls those functions when their time comes, always inside an update (layouts while the model arranges, rules while a window opens, hooks after the update's inputs, bindings and actions where the update applies them) except a script's own timers. Given the same inputs, a script gets the same calls with the same data; `math.random` starts from the same seed in every VM.

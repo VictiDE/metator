@@ -8,6 +8,7 @@ mod bench;
 mod grid;
 mod hooks;
 mod layouts;
+mod plugins;
 mod sandbox;
 mod validate;
 

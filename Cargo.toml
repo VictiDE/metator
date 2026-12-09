@@ -57,6 +57,8 @@ limen-protocols = { path = "../limen-protocols", features = ["client", "server"]
 wayland-server = "0.31.9"
 # Property-based tests (tests/properties): random input sequences, shrunk.
 proptest = "1.11"
+# A plugin's options in the script tests (victi-config's type).
+toml = "0.9"
 
 [[test]]
 name = "layout"

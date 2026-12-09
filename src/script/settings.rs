@@ -48,6 +48,10 @@ pub struct Settings {
     /// cannot be used) in a row after which a script is disabled until it
     /// changes or is enabled again.
     pub max_failures: u32,
+    /// The scripts of the enabled plugins that may run (victi.toml
+    /// `[plugins]`, victi-config's `plugin::metator_scripts`), loaded after
+    /// the folder's as `plugin:ID`.
+    pub plugins: Vec<victi_config::plugin::MetatorScript>,
 }
 
 impl Default for Settings {
@@ -62,6 +66,7 @@ impl Default for Settings {
             load_budget: Duration::from_millis(1000),
             memory: 64 << 20,
             max_failures: 3,
+            plugins: Vec::new(),
         }
     }
 }

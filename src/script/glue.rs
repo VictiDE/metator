@@ -46,6 +46,12 @@ pub struct Glue {
 }
 
 impl Glue {
+    /// The scripts are loaded again in the next update (the enabled
+    /// plugins changed).
+    pub(crate) fn ask_reload(&mut self) {
+        self.reload = true;
+    }
+
     /// Starts the watcher of the scripts' folder and the timers' thread.
     pub fn start(scripts: &Scripts, inbox: impl Fn() -> std::io::Result<crate::inbox::InboxSender>) -> Glue {
         let settings = scripts.settings();

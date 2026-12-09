@@ -214,6 +214,7 @@ fn main() -> ExitCode {
     }
     match victi_config::load_dir::<SharedConfig>(&dir) {
         Ok(shared) => {
+            options.scripts.plugins = metator::script::plugin_scripts(&shared.plugins);
             options.chrome.appearance = shared.appearance;
             options.chrome.palette = shared.theme.palette;
         }

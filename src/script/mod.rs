@@ -195,6 +195,19 @@ impl std::fmt::Debug for Scripts {
     }
 }
 
+/// The scripts of the enabled plugins that may run, those that may not
+/// said in the log. Nothing is read when none is enabled.
+pub fn plugin_scripts(cfg: &victi_config::PluginsConfig) -> Vec<victi_config::plugin::MetatorScript> {
+    if cfg.enabled.is_empty() {
+        return Vec::new();
+    }
+    let (list, skipped) = victi_config::plugin::metator_scripts(cfg);
+    for (id, why) in skipped {
+        tracing::warn!("plugin {id}: its scripts are not loaded: {why}");
+    }
+    list
+}
+
 /// The scripts of a folder: `init.luau` first, then the other `*.luau`
 /// files by name, without the `*.d.luau` type definitions.
 pub fn files(dir: &Path) -> Vec<PathBuf> {
@@ -348,6 +361,33 @@ impl Host {
                 }
                 scripts.push(self.load_one(&name, path, text, now));
             }
+        }
+        // The enabled plugins' scripts, each with its grants.
+        for p in self.settings.plugins.clone() {
+            if scripts.iter().any(|s: &Script| s.name == p.name) {
+                continue;
+            }
+            let grant = engine::PluginGrant {
+                options: serde_json::to_value(&p.options).unwrap_or(Value::Null),
+                wm: p.wm.clone(),
+                run: p.run.clone(),
+            };
+            let store = self.store.get(&p.name).cloned();
+            let script = Script::load_with(
+                &p.name,
+                Some(p.path.clone()),
+                p.source.clone(),
+                &self.settings,
+                store.as_ref(),
+                now,
+                Some(&grant),
+            );
+            match &script.status {
+                Status::Running => self.notice(&p.name, Level::Info, "loaded (a plugin)".into()),
+                Status::Failed(why) => self.notice(&p.name, Level::Error, format!("not loaded: {why}")),
+                Status::Disabled(_) => {}
+            }
+            scripts.push(script);
         }
         self.scripts = scripts;
         self.generation += 1;
@@ -589,6 +629,19 @@ impl Scripts {
                 None
             }
         }
+    }
+
+    /// The enabled plugins' scripts: whether they changed (then the
+    /// caller reloads, inside an update).
+    pub fn set_plugins(&self, plugins: Vec<victi_config::plugin::MetatorScript>) -> bool {
+        self.with(|h| {
+            if h.settings.plugins == plugins {
+                return false;
+            }
+            h.settings.plugins = plugins;
+            true
+        })
+        .unwrap_or(false)
     }
 
     /// Loads every script again (their files changed, `script reload`).

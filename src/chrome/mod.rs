@@ -927,6 +927,15 @@ impl Wm {
     pub(crate) fn chrome_message(&mut self, message: ChromeMessage) {
         match message {
             ChromeMessage::Appearance(ConfigEvent::Updated(shared)) => {
+                // The plugins' scripts: loaded again in the next update when
+                // what is enabled (or its options) changed.
+                if let Some(scripts) = self.model.scripts().cloned()
+                    && scripts.set_plugins(crate::script::plugin_scripts(&shared.plugins))
+                {
+                    tracing::info!("the plugins changed: loading the scripts again");
+                    self.script.ask_reload();
+                    self.manager.update_dirty();
+                }
                 if shared.appearance != self.chrome.appearance {
                     tracing::info!("the theme changed");
                     self.chrome.pending_appearance = Some(shared.appearance);
