@@ -271,7 +271,9 @@ fn frames_and_the_overview_are_read_and_pressed_over_at_spi() {
         return;
     };
     let Some(buses) = Buses::start("atspi") else {
-        eprintln!("skipped: no dbus-daemon, at-spi-bus-launcher or python3 with Atspi here");
+        crate::skip::skipped(format_args!(
+            "skipped: no dbus-daemon, at-spi-bus-launcher or python3 with Atspi here"
+        ));
         return;
     };
     let bus = buses.address.clone();
@@ -432,7 +434,9 @@ fn the_switcher_the_overview_and_the_menu_say_where_their_selection_is() {
         return;
     };
     let Some(buses) = Buses::start("a11y-focus") else {
-        eprintln!("skipped: no dbus-daemon, at-spi-bus-launcher or python3 with Atspi here");
+        crate::skip::skipped(format_args!(
+            "skipped: no dbus-daemon, at-spi-bus-launcher or python3 with Atspi here"
+        ));
         return;
     };
     let bus = buses.address.clone();

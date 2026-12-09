@@ -232,7 +232,7 @@ fn fullscreen_then_a_swipe_scrolls_past_it_and_back() {
     let bin = match binaries() {
         Ok(bin) => bin,
         Err(why) => {
-            eprintln!("skipping: {why}");
+            crate::skip::skipped(format_args!("skipping: {why}"));
             return;
         }
     };

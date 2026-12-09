@@ -22,6 +22,8 @@ mod rev5;
 mod rev6;
 mod script;
 mod sizing;
+#[path = "../skip/mod.rs"]
+mod skip;
 mod switch;
 mod takeover;
 mod wm2;

@@ -42,7 +42,7 @@ fn numbers(state: &Value) -> (Vec<(String, i64)>, i64) {
 #[test]
 fn a_restart_keeps_a_shown_empty_workspace_where_it_was() {
     let Ok(bin) = binaries() else {
-        eprintln!("skipping: no limen or stub-client");
+        crate::skip::skipped(format_args!("skipping: no limen or stub-client"));
         return;
     };
     let mut s = Session::start(&bin, "restart-empty");
@@ -82,7 +82,7 @@ fn a_restart_keeps_a_shown_empty_workspace_where_it_was() {
 #[test]
 fn a_restart_keeps_the_mode_however_soon_after_it_changed() {
     let Ok(bin) = binaries() else {
-        eprintln!("skipping: no limen or stub-client");
+        crate::skip::skipped(format_args!("skipping: no limen or stub-client"));
         return;
     };
     let mut s = Session::start_with(
@@ -167,7 +167,7 @@ fn a_restart_keeps_the_mode_however_soon_after_it_changed() {
 #[test]
 fn a_slowly_painting_window_settles_after_a_resize_past_its_output() {
     let Ok(bin) = binaries() else {
-        eprintln!("skipping: no limen or stub-client");
+        crate::skip::skipped(format_args!("skipping: no limen or stub-client"));
         return;
     };
     let mut s = Session::start_with(

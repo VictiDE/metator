@@ -87,7 +87,7 @@ fn hot_corners_run_once_per_entry_and_not_across_monitors() {
     let bin = match binaries() {
         Ok(bin) => bin,
         Err(why) => {
-            eprintln!("skipping the end-to-end test against limen: {why}");
+            crate::skip::skipped(format_args!("skipping the end-to-end test against limen: {why}"));
             return;
         }
     };

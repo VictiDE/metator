@@ -14,6 +14,8 @@
 //! `VICTI_SCENARIO_GPU=hardware`; no session bus, nothing of the caller's
 //! display. Every process is stopped when the test ends.
 
+#[path = "../skip/mod.rs"]
+mod skip;
 use std::fs;
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::fs::PermissionsExt;
@@ -524,7 +526,7 @@ fn metator_under_limen() {
     let bin = match binaries() {
         Ok(bin) => bin,
         Err(why) => {
-            eprintln!("skipping the end-to-end test against limen: {why}");
+            crate::skip::skipped(format_args!("skipping the end-to-end test against limen: {why}"));
             return;
         }
     };
@@ -637,7 +639,7 @@ fn a_spawned_program_is_an_ordinary_client() {
     let bin = match binaries() {
         Ok(bin) => bin,
         Err(why) => {
-            eprintln!("skipping the end-to-end test against limen: {why}");
+            crate::skip::skipped(format_args!("skipping the end-to-end test against limen: {why}"));
             return;
         }
     };

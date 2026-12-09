@@ -27,7 +27,9 @@ fn lock_keys_and_switches_reach_the_shell() {
     let bin = match binaries() {
         Ok(bin) => bin,
         Err(why) => {
-            eprintln!("skipping the end-to-end test of keyboard locks and switches: {why}");
+            crate::skip::skipped(format_args!(
+                "skipping the end-to-end test of keyboard locks and switches: {why}"
+            ));
             return;
         }
     };

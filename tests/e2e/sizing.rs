@@ -54,7 +54,7 @@ fn tiled_windows_are_sized_within_their_hints() {
     let bin = match binaries() {
         Ok(bin) => bin,
         Err(why) => {
-            eprintln!("skipping the end-to-end sizing test: {why}");
+            crate::skip::skipped(format_args!("skipping the end-to-end sizing test: {why}"));
             return;
         }
     };

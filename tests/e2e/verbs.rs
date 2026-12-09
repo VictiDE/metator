@@ -16,7 +16,7 @@ fn a_floating_window_is_reached_from_the_keyboard() {
     let bin = match binaries() {
         Ok(bin) => bin,
         Err(why) => {
-            eprintln!("skipping the end-to-end test of the strip's verbs: {why}");
+            crate::skip::skipped(format_args!("skipping the end-to-end test of the strip's verbs: {why}"));
             return;
         }
     };
@@ -51,7 +51,7 @@ fn the_view_goes_back_after_a_quick_window() {
     let bin = match binaries() {
         Ok(bin) => bin,
         Err(why) => {
-            eprintln!("skipping the end-to-end test of the strip's verbs: {why}");
+            crate::skip::skipped(format_args!("skipping the end-to-end test of the strip's verbs: {why}"));
             return;
         }
     };

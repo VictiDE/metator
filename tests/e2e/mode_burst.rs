@@ -53,7 +53,9 @@ fn a_burst_of_mode_toggles_while_the_scenes_are_late_keeps_metator() {
         },
     );
     let Ok(zenity) = which("zenity") else {
-        eprintln!("skipping the mode burst: no zenity (a GTK client, which draws its own decorations)");
+        crate::skip::skipped(format_args!(
+            "skipping the mode burst: no zenity (a GTK client, which draws its own decorations)"
+        ));
         return;
     };
     let mut ipc = s.ipc();

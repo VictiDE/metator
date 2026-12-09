@@ -8,4 +8,6 @@ mod icons;
 mod lookup;
 mod overview;
 mod revive;
+#[path = "../skip/mod.rs"]
+mod skip;
 mod switcher;

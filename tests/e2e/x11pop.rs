@@ -326,12 +326,14 @@ fn x11_toasts_stay_where_they_ask() {
     let bin = match binaries() {
         Ok(bin) => bin,
         Err(why) => {
-            eprintln!("skipping the X11 toasts' test: {why}");
+            crate::skip::skipped(format_args!("skipping the X11 toasts' test: {why}"));
             return;
         }
     };
     let (Some(satellite), Some(_)) = (on_path("xwayland-satellite"), on_path("Xwayland")) else {
-        eprintln!("skipping the X11 toasts' test: xwayland-satellite or Xwayland is not on PATH");
+        crate::skip::skipped(format_args!(
+            "skipping the X11 toasts' test: xwayland-satellite or Xwayland is not on PATH"
+        ));
         return;
     };
     let tmp = Path::new(env!("CARGO_TARGET_TMPDIR")).to_path_buf();

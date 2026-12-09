@@ -210,7 +210,7 @@ fn keys_make_composed_text_with_the_keymap() {
     const KEY_APOSTROPHE: u32 = 40;
     let keys = Keys::default();
     if keys.keymap_names("us", "intl", None).is_err() {
-        eprintln!("no xkb data here: skipped");
+        crate::skip::skipped(format_args!("no xkb data here: skipped"));
         return;
     }
     let mut o = Overview::default();

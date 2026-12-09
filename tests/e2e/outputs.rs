@@ -94,7 +94,7 @@ fn windows_and_workspaces_live_on_their_outputs() {
     let bin = match binaries() {
         Ok(bin) => bin,
         Err(why) => {
-            eprintln!("skipping the end-to-end test against limen: {why}");
+            crate::skip::skipped(format_args!("skipping the end-to-end test against limen: {why}"));
             return;
         }
     };
@@ -178,7 +178,7 @@ fn windows_are_dragged_across_outputs() {
     let bin = match binaries() {
         Ok(bin) => bin,
         Err(why) => {
-            eprintln!("skipping the end-to-end test against limen: {why}");
+            crate::skip::skipped(format_args!("skipping the end-to-end test against limen: {why}"));
             return;
         }
     };
@@ -270,7 +270,7 @@ fn a_place_named_on_an_output_is_the_workspace_there_now() {
     let bin = match binaries() {
         Ok(bin) => bin,
         Err(why) => {
-            eprintln!("skipping the end-to-end test against limen: {why}");
+            crate::skip::skipped(format_args!("skipping the end-to-end test against limen: {why}"));
             return;
         }
     };

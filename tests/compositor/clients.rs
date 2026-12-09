@@ -219,7 +219,7 @@ fn the_socket_has_output_details_moves_by_id_struts_and_a_palette() {
 #[test]
 fn struts_go_with_the_process_that_asked() {
     if std::process::Command::new("python3").arg("--version").output().is_err() {
-        eprintln!("python3 is not installed; skipping");
+        crate::skip::skipped(format_args!("python3 is not installed; skipping"));
         return;
     }
     let path = socket_path("clients-proc");

@@ -31,7 +31,7 @@ pub(super) fn setup() -> Option<(Binaries, PathBuf)> {
     match binaries().and_then(|b| Ok((b, scenes()?))) {
         Ok(found) => Some(found),
         Err(why) => {
-            eprintln!("skipping the frames' end-to-end test: {why}");
+            crate::skip::skipped(format_args!("skipping the frames' end-to-end test: {why}"));
             None
         }
     }

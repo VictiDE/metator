@@ -56,7 +56,7 @@ fn mode_and_layout(state: &Value) -> (String, String) {
 #[test]
 fn super_space_goes_round_three_modes_and_the_layout_keys_stay_in_tiling() {
     let Ok(bin) = binaries() else {
-        eprintln!("skipping: no limen or stub-client");
+        crate::skip::skipped(format_args!("skipping: no limen or stub-client"));
         return;
     };
     let mut s = Session::start_with(

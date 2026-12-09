@@ -25,7 +25,9 @@ fn effects_reach_limen() {
     let bin = match binaries() {
         Ok(bin) => bin,
         Err(why) => {
-            eprintln!("skipping the end-to-end test of effects over windows: {why}");
+            crate::skip::skipped(format_args!(
+                "skipping the end-to-end test of effects over windows: {why}"
+            ));
             return;
         }
     };
