@@ -264,6 +264,26 @@ itself already running, a sandboxed program whose pid limen does not say,
 an X11 program, whose pid is xwayland-satellite's) the window opens on the
 focused output when it appears.
 
+Whose environment counts: the window's process first, the one that made
+the Wayland connection, as it was started (`/proc/PID/environ` is the
+environment given to `execve`; what a program sets afterwards is not
+there). If it says neither variable, its parent is asked, then that one's,
+at most four above it: a program that connects from a child it started
+with another environment, or a sandbox (`bwrap`, flatpak) that starts the
+program with an environment of its own making, still opens where it was
+started. The search goes only through processes of the same user as the
+window's process, never to pid 1, never to metator or above it; the first
+process that says both variables decides, even when its start is more than
+a minute old (then: the focused output); a process whose environment cannot
+be read (another user's, one that made itself unreadable, one that has
+ended) ends it with nothing. Not reached, so on the focused output: a
+program whose environment was emptied in place (`env -i program` is the
+same process, and its parent is the launcher), and one that detached from
+what started it before it connected. The pid is read when the window
+appears; a client keeps its connection while it has windows, so another
+process is read under that pid only if the client passed its connection on
+and ended, and a hint found that way must still be less than a minute old.
+
 Who sets them: metator's own `spawn` (key bindings, `action spawn`), the
 focused output at that moment, unless the command names others (`env
 VICTI_LAUNCH_OUTPUT=NAME VICTI_LAUNCH_TIME=MS ...`); scaena, for every
