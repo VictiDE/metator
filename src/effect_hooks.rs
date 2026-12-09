@@ -74,7 +74,9 @@ impl Plan {
     pub fn mask(&self, info: &WindowInfo) -> u32 {
         let mut mask = u32::MAX;
         for (hook, patterns) in &self.limited {
-            let ok = |p: &Option<Pattern>, v: &Option<String>| p.as_ref().is_none_or(|p| p.matches(v.as_deref().unwrap_or("")));
+            let ok = |p: &Option<Pattern>, v: &Option<String>| {
+                p.as_ref().is_none_or(|p| p.matches(v.as_deref().unwrap_or("")))
+            };
             if !patterns.iter().any(|(a, t)| ok(a, &info.app_id) && ok(t, &info.title)) {
                 mask &= !(1 << hook);
             }
@@ -167,7 +169,11 @@ impl Wm {
     /// shown, and the switch itself is a cut. Otherwise `params` (a look's
     /// switch without an effect is a slide).
     pub(crate) fn look_switch(&mut self, params: Params) -> Params {
-        let look = self.wire.motion.workspace.resolve(&self.wire.motion, self.chrome_appearance())
+        let look = self
+            .wire
+            .motion
+            .workspace
+            .resolve(&self.wire.motion, self.chrome_appearance())
             == victi_config::WorkspaceMotion::Look;
         let drawn = look
             && supported(self.mirror.capabilities)
@@ -281,7 +287,11 @@ mod tests {
         assert_eq!(s.transition(w, true, false, a, 0), Some((RESTORE, 0, 0)));
         s.shown(w, a, 0);
         assert_eq!(s.transition(w, false, false, b, 1), Some((TO_WORKSPACE, 0, 1)));
-        assert_eq!(s.transition(w, true, false, b, 1), None, "shown again on its new workspace");
+        assert_eq!(
+            s.transition(w, true, false, b, 1),
+            None,
+            "shown again on its new workspace"
+        );
         s.shown(w, b, 1);
         assert_eq!(s.transition(w, false, false, b, 1), None, "a switch is the switch's");
     }

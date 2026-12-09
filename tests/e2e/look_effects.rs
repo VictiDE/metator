@@ -71,7 +71,9 @@ fn a_look_s_switch_is_drawn_by_limen() {
         },
     );
     s.wait_for("the glide's pipeline", |st| {
-        st["effects"]["shaders"].as_str().is_some_and(|t| t.contains("workspace ok"))
+        st["effects"]["shaders"]
+            .as_str()
+            .is_some_and(|t| t.contains("workspace ok"))
     });
     s.open_window("upper", "c84040");
     let mut ipc = s.ipc();
@@ -87,7 +89,11 @@ fn a_look_s_switch_is_drawn_by_limen() {
     s.settle();
     std::thread::sleep(Duration::from_millis(700));
     s.settle();
-    let switches = |s: &mut Session| s.debug("state")["effects"]["started"]["workspace"].as_u64().unwrap_or(0);
+    let switches = |s: &mut Session| {
+        s.debug("state")["effects"]["started"]["workspace"]
+            .as_u64()
+            .unwrap_or(0)
+    };
     let before = switches(&mut s);
     let right_before = s.out.join("look-right-before.png");
     s.debug(&format!("screenshot {} HEADLESS-2", right_before.display()));
