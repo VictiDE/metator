@@ -44,6 +44,7 @@ mod script;
 mod sizing;
 mod stall;
 mod strip;
+mod switch;
 mod update_bound;
 mod verbs;
 mod wm2;

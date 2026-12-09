@@ -72,9 +72,27 @@ pub struct Wire {
     /// The last direct position sent for each node in direct mode (in the
     /// node's own frame: global, as nodes in direct mode are in no strip).
     pub(crate) last_direct: BTreeMap<WindowId, (f64, f64)>,
-    /// Each workspace's strip: its group node, where it was sent, what it
-    /// is confined to.
-    pub(crate) groups: BTreeMap<crate::model::WorkspaceId, crate::conn::Group>,
+    /// Each workspace's strip and free windows: their group nodes, where
+    /// they were sent, what they are confined to.
+    pub(crate) groups: BTreeMap<crate::conn::GroupKey, crate::conn::Group>,
+    /// Switching workspace drawn as one transition (`crate::switch_motion`).
+    pub(crate) switches: crate::switch_motion::Switches,
+    /// How (`[motion] workspace` of limen.toml and its spring, none with
+    /// reduced motion), as of the last update.
+    pub(crate) switch_params: crate::switch_motion::Params,
+    /// limen.toml's `[motion]` (`Options::motion`, then its watcher).
+    pub(crate) motion: victi_config::MotionConfig,
+    /// The transition due when the main loop last asked for an update to
+    /// end it, so it asks once.
+    pub(crate) switch_asked: Option<std::time::Duration>,
+    /// Workspaces whose windows' opacity is put somewhere at once in this
+    /// update (a fade's start, or back to opaque once hidden).
+    pub(crate) fade_jumps: Vec<(crate::model::WorkspaceId, f64)>,
+    /// Windows whose opacity moved at once in the last update: they get
+    /// their spring back in this one.
+    pub(crate) opacity_springs_due: BTreeSet<WindowId>,
+    /// The output the overview was open on at the last update.
+    pub(crate) overview_was: Option<OutputId>,
     /// A keyboard layout asked for from the shell's socket, sent in the
     /// next update.
     pub(crate) switch_layout: Option<crate::inbox::LayoutChoice>,
@@ -153,6 +171,13 @@ impl Wire {
             direct: BTreeSet::new(),
             last_direct: BTreeMap::new(),
             groups: BTreeMap::new(),
+            switches: Default::default(),
+            switch_params: Default::default(),
+            motion: Default::default(),
+            switch_asked: None,
+            fade_jumps: Vec::new(),
+            opacity_springs_due: BTreeSet::new(),
+            overview_was: None,
             switch_layout: None,
             toggle_inhibitor: false,
             after: Vec::new(),
@@ -778,15 +803,42 @@ impl Wm {
             }
         }
 
+        // Opacity: the window's own, times its workspace's fade
+        // (`crate::switch_motion`). Where a fade starts (or a faded window,
+        // hidden, is made opaque again) the opacity changes at once, and the
+        // spring comes back in the next update.
+        let spring = self.wire.switch_params.spring;
+        let fade_jumps = std::mem::take(&mut self.wire.fade_jumps);
+        let springs_due = std::mem::take(&mut self.wire.opacity_springs_due);
         for (id, window) in &self.mirror.windows {
             let (Some(target), Some(node)) = (targets.windows.get(id), &window.node) else {
                 continue;
             };
+            let ws = self.model.window(*id).map(|w| w.workspace);
+            let jump = ws.and_then(|ws| fade_jumps.iter().find(|(w, _)| *w == ws).map(|(_, v)| *v));
+            let fade = match jump {
+                Some(v) => v,
+                None => ws.map_or(1.0, |ws| self.wire.switches.fade_target(ws)),
+            };
+            let want = target.opacity * fade;
             let sent = self.wire.sent_opacity.get(id).copied().unwrap_or(1.0);
-            if target.opacity != sent {
-                node.set_opacity(target.opacity);
-                self.wire.sent_opacity.insert(*id, target.opacity);
+            // A workspace that fades: with the switch's spring.
+            let fading = want != sent && ws.is_some_and(|ws| self.wire.switches.is_moving(ws));
+            if jump.is_some() {
+                node.set_motion_instant(limen_node_v1::Property::Opacity);
+                self.wire.opacity_springs_due.insert(*id);
+            } else if springs_due.contains(id) || fading {
+                node.set_motion_spring(limen_node_v1::Property::Opacity, spring.stiffness, spring.damping_ratio);
             }
+            if want != sent {
+                node.set_opacity(want);
+                self.wire.sent_opacity.insert(*id, want);
+            }
+        }
+        if !self.wire.opacity_springs_due.is_empty() {
+            // The fade's other half: the opacity's spring, and the target it
+            // fades to.
+            self.manager.update_dirty();
         }
 
         for (&id, layer) in &self.mirror.layers {
@@ -949,27 +1001,28 @@ impl Wm {
     pub(crate) fn sync_gesture(&mut self) {
         let gestures = &mut self.wire.gestures;
         let want = gestures.active.as_ref().and_then(|g| g.strip_scroll());
+        use crate::conn::GroupKey;
         if let Some((ws, _)) = gestures.held
             && want.map(|(w, _)| w) != Some(ws)
         {
-            if let Some(group) = self.wire.groups.get(&ws) {
+            if let Some(group) = self.wire.groups.get(&GroupKey::strip(ws)) {
                 group.node.end_direct(0.0, 0.0);
             }
             gestures.held = None;
         }
         if let Some((ws, vx)) = gestures.released.take()
-            && let Some(group) = self.wire.groups.get(&ws)
+            && let Some(group) = self.wire.groups.get(&GroupKey::strip(ws))
         {
             group.node.end_direct(vx, 0.0);
         }
         if let Some((ws, scroll)) = want
-            && let Some(group) = self.wire.groups.get(&ws)
+            && let Some(group) = self.wire.groups.get(&GroupKey::strip(ws))
         {
             if gestures.held.is_none() {
                 group.node.begin_direct();
             }
             if gestures.held.map(|(_, s)| s) != Some(scroll) {
-                let y = group.offset.map_or(0, |o| o.y);
+                let y = group.offset.map_or(0, |o| o.y) + group.slid;
                 group.node.set_direct_position(-scroll, f64::from(y));
             }
             gestures.held = Some((ws, scroll));
@@ -1203,6 +1256,18 @@ impl Wm {
                         }
                     }
                 }
+                Inbound::Motion(event) => match *event {
+                    victi_config::ConfigEvent::Updated(config) => {
+                        if config.motion != self.wire.motion {
+                            tracing::info!("limen.toml's [motion] changed");
+                            self.wire.motion = config.motion;
+                            dirty = true;
+                        }
+                    }
+                    victi_config::ConfigEvent::Failed(e) => {
+                        tracing::warn!("limen.toml not applied, keeping the last good [motion]: {e}");
+                    }
+                },
                 message @ (Inbound::ScriptsChanged | Inbound::ScriptTimer | Inbound::Script(..)) => {
                     dirty |= self.scripts_inbound(message);
                 }

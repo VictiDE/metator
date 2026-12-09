@@ -231,6 +231,22 @@ fn main() -> ExitCode {
         }
     };
 
+    // limen.toml's [motion]: how a switch of workspace is drawn.
+    match victi_config::load_dir::<victi_config::LimenConfig>(&dir) {
+        Ok(limen) => options.motion = limen.motion,
+        Err(e) => tracing::warn!("limen.toml: using the default motion for switching workspace: {e}"),
+    }
+    let _watch_motion = match victi_config::watch_channel::<victi_config::LimenConfig>(&dir) {
+        Ok((handle, events)) => {
+            options.motion_events = Some(events);
+            Some(handle)
+        }
+        Err(e) => {
+            tracing::warn!("changes to limen.toml's [motion] will not apply live: {e}");
+            None
+        }
+    };
+
     let display = std::env::var("WAYLAND_DISPLAY").ok();
     // Programs metator starts are clients of the ordinary socket, never of
     // the window manager's.

@@ -852,14 +852,16 @@ fn a_strip_is_a_group_confined_to_its_output() {
     let w3 = h.fake.drawn("w3").unwrap();
     assert!(w3.0 > 1900, "{w3:?}");
     assert!(!log.contains(&Req::Hide(s("w3"))));
-    // Super+F, floating: w1 leaves the strip in the same update.
+    // Super+F, floating: w1 leaves the strip in the same update, for its
+    // workspace's free windows' group (which a switch of workspace moves).
     h.press(0x66, SUPER);
     let log = h.update();
     assert!(
-        log.iter().any(|r| matches!(r, Req::SetGroup(w, None) if w == "w1")),
+        log.iter()
+            .any(|r| matches!(r, Req::SetGroup(w, Some(g)) if w == "w1" && *g != group)),
         "{log:#?}"
     );
-    assert!(!h.fake.member_of.contains_key("w1"));
+    assert_ne!(h.fake.member_of.get("w1"), Some(&group));
     assert_eq!(h.finish(), Exit::Finished);
 }
 

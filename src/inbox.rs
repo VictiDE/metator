@@ -18,6 +18,9 @@ pub enum Inbound {
     /// For what metator draws: its settings and theme changed, or one of
     /// its actions (switcher, overview) from the IPC.
     Chrome(crate::chrome::ChromeMessage),
+    /// limen.toml changed: its `[motion]` says how a switch of workspace is
+    /// drawn.
+    Motion(Box<victi_config::ConfigEvent<victi_config::LimenConfig>>),
     /// A file in the scripts' folder changed.
     ScriptsChanged,
     /// A script's timer is due.

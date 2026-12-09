@@ -581,6 +581,14 @@ pub struct WindowTarget {
     /// and a window being moved with the pointer (the drop decides the
     /// output). `rect` stays in global coordinates either way.
     pub strip: Option<WorkspaceId>,
+    /// The workspace whose switch moves a window that is in no strip: a
+    /// free window of a workspace on an output, drawn relative to that
+    /// workspace's group of free windows (`crate::switch_motion`), which is
+    /// at rest at 0, 0 and confined to nothing then. `None` for windows on
+    /// every workspace (they stay where they are when the workspace
+    /// changes), a window being moved with the pointer, and windows of no
+    /// output.
+    pub slides: Option<WorkspaceId>,
 }
 
 /// A workspace's strip of tiled windows: one group node that the windows
@@ -1258,6 +1266,9 @@ impl Model {
         // scrolls away and back with it); the strip is confined to the
         // whole output while a window covers it (`Targets::cover`).
         let strip = output.filter(|_| !free && !moved).map(|_| window.workspace);
+        let slides = output
+            .filter(|_| strip.is_none() && !moved && !window.sticky)
+            .map(|_| window.workspace);
         let (opacity, effects) = crate::effects::decide(
             &self.effects_config,
             &crate::rules::resolve_effects(&self.rules, &window.info),
@@ -1282,6 +1293,7 @@ impl Model {
             effects,
             clip,
             strip,
+            slides,
         }
     }
 
