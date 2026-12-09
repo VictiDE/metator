@@ -8,33 +8,43 @@
 
 metator is the window manager of VictiDE, a Wayland desktop environment written in Rust. It is a separate process that tells the compositor, [limen](https://github.com/VictiDE/limen), where windows go: which workspace, which place, which focus, and what the keys do. It also draws the window frames, the window menu, the window switcher and the overview, with [scaena](https://github.com/VictiDE/scaena) and the scenes of [victi-shell](https://github.com/VictiDE/victi-shell).
 
-```
-                      victi-session   launcher: starts the parts, keeps them running
-                            |
-                            v
- applications --Wayland--> +------------------------+     limen-protocols
- (X11 programs through     | limen    compositor    | <-- the limen_* protocol XML that
-  xwayland-satellite)      +------------------------+     limen and its clients share
-                             ^           ^         ^
-          window management  |  layer    |  screen |
-          (one client only)  |  shell,   | capture |
-                             |  glass    |         |
-                       +---------+ +-------------+ +--------------+
-                       | metator | | victi-shell | | victi-portal | <--D-Bus--> xdg-desktop-portal
-                       | window  | | bar, dock,  | | screenshots, |
-                       | manager | | lock, ...   | | screen casts |
-                       +---------+ +-------------+ +--------------+
-                             \           |           /
-                        +----------------------------------+
-                        | scaena   scene runtime: draws    |
-                        | their frames, panels and dialogs |
-                        +----------------------------------+
+```mermaid
+flowchart TD
+    victi_session["victi-session<br/>launcher: starts the parts, keeps them running"]
+    apps["applications<br/>X11 programs through xwayland-satellite"]
+    limen["limen<br/>compositor"]
+    limen_protocols["limen-protocols<br/>the limen_* protocol XML that limen and its clients share"]
+    metator["metator<br/>window manager"]
+    victi_shell["victi-shell<br/>bar, dock, lock, ..."]
+    victi_portal["victi-portal<br/>screenshots, screen casts"]
+    xdp["xdg-desktop-portal"]
+    scaena["scaena<br/>scene runtime: draws their frames, panels and dialogs"]
+    victi_settings["victi-settings<br/>the Settings window"]
+    victi_config["victi-config<br/>settings schema and defaults"]
+    files[("~/.config/victi/*.toml")]
 
- victi-config    settings schema and defaults: every part reads ~/.config/victi/*.toml through it
- victi-settings  the Settings window: writes those files (drawn with scaena)
+    victi_session -->|"starts"| limen
+    victi_session -.->|"starts"| metator
+    victi_session -.->|"starts"| victi_shell
+    victi_session -.->|"starts"| victi_portal
+    apps -->|"Wayland"| limen
+    metator -->|"window management, one client only"| limen
+    victi_shell -->|"layer shell, glass"| limen
+    victi_portal -->|"screen capture"| limen
+    victi_portal <-->|"D-Bus"| xdp
+    limen --- limen_protocols
+    metator -->|"drawn with"| scaena
+    victi_shell -->|"drawn with"| scaena
+    victi_portal -->|"drawn with"| scaena
+    victi_settings -->|"drawn with"| scaena
+    victi_settings -->|"writes"| files
+    files -->|"read by every part through"| victi_config
 
- >>> you are here: metator <<<
+    classDef here stroke:#888,stroke-width:4px
+    class metator here
 ```
+
+You are here: **metator** (the node with the thick border). Solid arrows point from a client to what it uses; the launcher starts every part.
 
 ## Status
 
