@@ -611,14 +611,17 @@ pub fn child_env(
 }
 
 /// Starts a program on the client display metator's environment gives
-/// ([`client_display_from_env`]); see [`spawn_with_env`].
-pub fn spawn(command: &[String]) {
-    spawn_on(command, client_display_from_env().as_deref());
+/// ([`client_display_from_env`]), with `vars` besides metator's
+/// environment; see [`spawn_with_env`].
+pub fn spawn(command: &[String], vars: &[(String, String)]) {
+    spawn_on(command, client_display_from_env().as_deref(), vars);
 }
 
-/// Starts a program on `display`; see [`spawn_with_env`].
-pub fn spawn_on(command: &[String], display: Option<&str>) {
-    spawn_with_env(command, display, std::env::vars_os());
+/// Starts a program on `display`, with `vars` besides metator's
+/// environment (they win over its own); see [`spawn_with_env`].
+pub fn spawn_on(command: &[String], display: Option<&str>, vars: &[(String, String)]) {
+    let extra = vars.iter().map(|(k, v)| (OsString::from(k), OsString::from(v)));
+    spawn_with_env(command, display, std::env::vars_os().chain(extra));
 }
 
 /// Marks every descriptor from 3 up close-on-exec, in the child between

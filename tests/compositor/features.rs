@@ -983,7 +983,7 @@ fn a_program_a_key_starts_finds_the_state_of_that_keys_update() {
     let seen_by_program = seen.clone();
     h.connect_with(MetatorConfig::default(), None, move |o| {
         o.ipc_socket = Some(socket);
-        o.spawn = Box::new(move |_| {
+        o.spawn = Box::new(move |_, _| {
             let state = Ipc::connect(&asked).request("state");
             seen_by_program.lock().unwrap().push(state);
         });

@@ -255,7 +255,7 @@ fn main() -> ExitCode {
         .and_then(|(runtime, name)| {
             metator::resume_file::ResumeFile::for_display(std::path::Path::new(&runtime), name)
         });
-    options.spawn = Box::new(move |command| actions::spawn_on(command, client_display.as_deref()));
+    options.spawn = Box::new(move |command, vars| actions::spawn_on(command, client_display.as_deref(), vars));
     if options.ipc_socket.is_none() {
         tracing::warn!("no socket for the shell: XDG_RUNTIME_DIR is not set");
     }

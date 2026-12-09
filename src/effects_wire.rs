@@ -83,12 +83,15 @@ impl Wm {
     pub(crate) fn sync_effects(&mut self, targets: &Targets, qh: &QueueHandle<Wm>) {
         for (path, message) in std::mem::take(&mut self.wire.effects.failures) {
             tracing::warn!("the window shader {path} is not used: {message}");
-            (self.spawn)(&[
-                "notify-send".to_owned(),
-                "--app-name=metator".to_owned(),
-                "Window shader switched off".to_owned(),
-                format!("{path}: {message}"),
-            ]);
+            (self.spawn)(
+                &[
+                    "notify-send".to_owned(),
+                    "--app-name=metator".to_owned(),
+                    "Window shader switched off".to_owned(),
+                    format!("{path}: {message}"),
+                ],
+                &[],
+            );
         }
         if !supported(self.mirror.capabilities) {
             return;

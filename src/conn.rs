@@ -64,8 +64,13 @@ use crate::policy::Policy;
 use crate::watchdog::Watchdog;
 use crate::wire::{self, Wire, WireOptions};
 
-/// Starts a program for the `spawn` action: the program, then its arguments.
-pub type Spawner = Box<dyn FnMut(&[String]) + Send>;
+/// Starts a program for the `spawn` action: the program, then its
+/// arguments; and variables for its environment besides metator's (where
+/// it was started from: [`crate::launch`]).
+pub type Spawner = Box<dyn FnMut(&[String], &[(String, String)]) + Send>;
+
+/// A program to start after the update, with its variables ([`Spawner`]).
+type Start = (Vec<String>, Vec<(String, String)>);
 
 /// How metator is set up for one run.
 pub struct Options {
@@ -261,7 +266,7 @@ pub struct Wm {
     /// (`victi-shell msg launcher toggle`) that asks the socket at once must
     /// find the state of that key's update (where the pointer is), not the
     /// one before it.
-    spawn_after: Vec<Vec<String>>,
+    spawn_after: Vec<Start>,
     /// Updates finished so far.
     pub(crate) updates: u64,
     /// Where the remembered sizes and places (and the scripts' stores) go,
@@ -492,8 +497,8 @@ impl Wm {
         self.watchdog.end();
         self.watchdog.begin("main loop", "the state for the shell");
         self.publish_state();
-        for command in std::mem::take(&mut self.spawn_after) {
-            (self.spawn)(&command);
+        for (command, vars) in std::mem::take(&mut self.spawn_after) {
+            (self.spawn)(&command, &vars);
         }
         self.watchdog.step("the scripts after the update");
         self.scripts_after();
@@ -586,12 +591,33 @@ impl Wm {
         }
     }
 
+    /// The variables that say a program started now was started from the
+    /// focused output ([`crate::launch`]); none without an output.
+    fn launch_vars(&self) -> Vec<(String, String)> {
+        let focused = self.model.focused_output();
+        self.model
+            .outputs()
+            .iter()
+            .find(|o| Some(o.id) == focused)
+            .map(|o| crate::launch::vars(&o.key, std::time::SystemTime::now()))
+            .unwrap_or_default()
+    }
+
     /// Runs an action (a binding's, the socket's, a script's).
     pub(crate) fn run_action(&mut self, action: victi_config::Action) {
         match actions::dispatch(&action) {
             actions::Dispatch::Model(command) => self.model.apply(Input::Command(command)),
-            actions::Dispatch::Spawn(command) if self.in_update => self.spawn_after.push(command),
-            actions::Dispatch::Spawn(command) => (self.spawn)(&command),
+            // Started from the focused output, as it is now: its windows
+            // open there (`crate::launch`), even if the focus moves before
+            // they come.
+            actions::Dispatch::Spawn(command) => {
+                let vars = self.launch_vars();
+                if self.in_update {
+                    self.spawn_after.push((command, vars));
+                } else {
+                    (self.spawn)(&command, &vars);
+                }
+            }
             actions::Dispatch::Chrome(action) => self.chrome_action(action, None),
             actions::Dispatch::Named(named) => {
                 if let Some(command) = actions::resolve(&self.model, &named) {

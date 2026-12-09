@@ -13,6 +13,7 @@ mod features;
 mod frames;
 mod fullscreen;
 mod gestures;
+mod launch;
 mod menu;
 mod popups;
 mod repeat;
@@ -44,6 +45,9 @@ use wayland_server::protocol::wl_output::WlOutput;
 use wayland_server::{Client, Display, DisplayHandle, Resource};
 
 use fake::{Fake, LayerData, OutputGlobal, Req, WindowData, WindowState};
+
+/// The variables a program was started with besides metator's environment.
+type Vars = Vec<(String, String)>;
 
 const SUPER: u32 = 64;
 const KEY_SPACE: u32 = 0x20;
@@ -79,6 +83,9 @@ struct Harness {
     client: Option<Client>,
     wm: Option<JoinHandle<Result<Exit, metator::Error>>>,
     spawned: Arc<Mutex<Vec<Vec<String>>>>,
+    /// The variables each program was started with besides metator's
+    /// environment, in the order of `spawned`.
+    spawned_vars: Arc<Mutex<Vec<Vars>>>,
     /// Globals created so far; their protocol names are 1, 2, ... in order.
     globals: u32,
     seat: Option<LimenSeatV1>,
@@ -104,6 +111,7 @@ impl Harness {
             client: None,
             wm: None,
             spawned: Arc::default(),
+            spawned_vars: Arc::default(),
             globals: 1,
             seat: None,
             connectors: Default::default(),
@@ -130,11 +138,15 @@ impl Harness {
                 .expect("cannot insert the client"),
         );
         let spawned = self.spawned.clone();
+        let spawned_vars = self.spawned_vars.clone();
         self.wm = Some(thread::spawn(move || {
             let conn = wayland_client::Connection::from_socket(client_socket).expect("cannot use the socket");
             let mut options = Options::new(config);
             options.config_events = config_events;
-            options.spawn = Box::new(move |command| spawned.lock().unwrap().push(command.to_vec()));
+            options.spawn = Box::new(move |command, vars| {
+                spawned.lock().unwrap().push(command.to_vec());
+                spawned_vars.lock().unwrap().push(vars.to_vec());
+            });
             // Every update's requests are read: no update asked for by an
             // icon found in the background at any moment.
             options.chrome.icons_on_this_thread = true;
