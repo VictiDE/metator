@@ -217,6 +217,7 @@ fn main() -> ExitCode {
             options.scripts.plugins = metator::script::plugin_scripts(&shared.plugins);
             options.chrome.appearance = shared.appearance;
             options.chrome.palette = shared.theme.palette;
+            options.chrome.look = shared.look.id;
         }
         Err(e) => tracing::warn!("ignoring victi.toml: {e}"),
     }

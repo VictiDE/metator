@@ -25,8 +25,14 @@ pub struct FrameSizes {
     pub tiled_border: i32,
     /// The invisible margin with the resize edges.
     pub reach: i32,
-    /// The outer corner radius.
+    /// The outer radius of the top corners.
     pub radius: f64,
+    /// And of the bottom ones.
+    pub radius_bottom: f64,
+    /// The title bar's height where metator.toml leaves `[frames]
+    /// title_height` at its default (a look's, `frame_title_bar`); `None`:
+    /// the setting's.
+    pub title_height: Option<i32>,
     /// Between a title bar button and the title bar's top and bottom.
     pub button_inset: i32,
     /// Between two buttons.
@@ -40,6 +46,8 @@ impl Default for FrameSizes {
             tiled_border: 2,
             reach: 8,
             radius: 12.0,
+            radius_bottom: 12.0,
+            title_height: None,
             button_inset: 4,
             button_gap: 4,
         }
@@ -133,6 +141,9 @@ impl Sizes {
     /// default where a scene does not say. Says in the log which were not
     /// found.
     pub fn read(mut get: impl FnMut(Kind, &str) -> Option<f64>) -> Sizes {
+        // Newer than the others: a scene without them is not told of.
+        let lower = get(Kind::Frame, "frame_radius_lower").filter(|v| v.is_finite() && *v >= 0.0);
+        let bar = get(Kind::Frame, "frame_title_bar").filter(|v| v.is_finite() && (16.0..=96.0).contains(v));
         let mut missing = Vec::new();
         let mut num = |kind: Kind, name: &'static str, default: f64| -> f64 {
             match get(kind, name).filter(|v| v.is_finite() && *v >= 0.0) {
@@ -150,12 +161,16 @@ impl Sizes {
             OverviewSizes::default(),
         );
         let px = |v: f64| v.round() as i32;
+        let radius = num(Kind::Frame, "frame_radius", f.radius);
         let sizes = Sizes {
             frame: FrameSizes {
                 border: px(num(Kind::Frame, "frame_border_width", f64::from(f.border))),
                 tiled_border: px(num(Kind::Frame, "frame_tiled_border_width", f64::from(f.tiled_border))),
                 reach: px(num(Kind::Frame, "frame_reach", f64::from(f.reach))),
-                radius: num(Kind::Frame, "frame_radius", f.radius),
+                radius,
+                // An older scene with one radius: the same at the bottom.
+                radius_bottom: lower.unwrap_or(radius),
+                title_height: bar.map(px),
                 button_inset: px(num(Kind::Frame, "frame_button_inset", f64::from(f.button_inset))),
                 button_gap: px(num(Kind::Frame, "frame_button_gap", f64::from(f.button_gap))),
             },
@@ -199,5 +214,37 @@ pub fn ui(font_size: f64) -> f64 {
         font_size / 11.0
     } else {
         1.0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_scene_s_frame_sizes_are_read_and_an_older_scene_s_kept() {
+        // The frame scene of a look: its own radii and title bar.
+        let planum = Sizes::read(|kind, name| match (kind, name) {
+            (Kind::Frame, "frame_radius") => Some(3.0),
+            (Kind::Frame, "frame_radius_lower") => Some(0.0),
+            (Kind::Frame, "frame_title_bar") => Some(30.0),
+            (Kind::Frame, "frame_border_width") => Some(1.0),
+            _ => None,
+        });
+        assert_eq!(planum.frame.radius, 3.0);
+        assert_eq!(planum.frame.radius_bottom, 0.0);
+        assert_eq!(planum.frame.title_height, Some(30));
+        assert_eq!(planum.frame.border, 1);
+        // A scene with one radius and no title bar of its own.
+        let older = Sizes::read(|kind, name| match (kind, name) {
+            (Kind::Frame, "frame_radius") => Some(8.0),
+            _ => None,
+        });
+        assert_eq!(older.frame.radius_bottom, 8.0);
+        assert_eq!(older.frame.title_height, None);
+        // Out of range: none.
+        let odd = Sizes::read(|_, name| (name == "frame_title_bar").then_some(4.0));
+        assert_eq!(odd.frame.title_height, None);
+        assert_eq!(Sizes::read(|_, _| None), Sizes::default());
     }
 }

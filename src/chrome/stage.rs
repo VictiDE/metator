@@ -291,4 +291,12 @@ pub trait Stage {
         let _ = (kind, name);
         false
     }
+
+    /// The applied look's style (`None`: the installed scenes), for the
+    /// scenes started from now on ([`super::look`]). Whether they change:
+    /// then metator reads their sizes again and starts every part again.
+    fn restyle(&mut self, style: Option<&super::look::Style>) -> bool {
+        let _ = style;
+        false
+    }
 }

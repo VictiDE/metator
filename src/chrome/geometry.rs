@@ -89,8 +89,10 @@ pub struct Metrics {
     pub tiled_border: i32,
     /// The invisible margin around the frame where the resize edges are.
     pub reach: i32,
-    /// Radius of the frame's outer corners.
+    /// Radius of the frame's outer top corners.
     pub radius: f64,
+    /// And of its bottom ones.
+    pub radius_bottom: f64,
     /// Side of a title bar button.
     pub button: i32,
     /// Space between two buttons.
@@ -113,8 +115,14 @@ impl Metrics {
         Metrics::with(&FrameSizes::default(), title_height, font_size)
     }
 
-    /// The metrics with the frame scene's own sizes.
+    /// The metrics with the frame scene's own sizes. A title bar height
+    /// left at its default ([`TITLE_HEIGHT`]) is the scene's where it says
+    /// one (the applied look's, [`FrameSizes::title_height`]).
     pub fn with(s: &FrameSizes, title_height: i32, font_size: f64) -> Metrics {
+        let title_height = match s.title_height {
+            Some(h) if title_height == TITLE_HEIGHT => h,
+            _ => title_height,
+        };
         let text = (font_size * PT * TYPE_SMALL).ceil() as i32;
         let title = title_height.max(text + 18).max(20);
         let button = (title - 2 * s.button_inset).max(12);
@@ -124,6 +132,7 @@ impl Metrics {
             tiled_border: s.tiled_border,
             reach: s.reach,
             radius: s.radius,
+            radius_bottom: s.radius_bottom,
             button,
             button_gap: s.button_gap,
         }
@@ -137,7 +146,7 @@ impl Metrics {
     /// How far into a corner the corner zones reach, from the frame's outer
     /// corner (outside it by the reach, inside it by the radius).
     pub fn corner(&self) -> i32 {
-        self.reach + self.radius.ceil() as i32
+        self.reach + self.radius.max(self.radius_bottom).ceil() as i32
     }
 }
 
@@ -268,7 +277,7 @@ pub fn clip(look: Look, m: &Metrics, inner: Size) -> Option<Clip> {
         Look::None => None,
         Look::Full => {
             // The title bar is above: square top corners.
-            let r = (m.radius - f64::from(m.border)).max(0.0);
+            let r = (m.radius_bottom - f64::from(m.border)).max(0.0);
             Some(Clip {
                 size: inner,
                 radii: [0.0, 0.0, r, r],
@@ -276,9 +285,10 @@ pub fn clip(look: Look, m: &Metrics, inner: Size) -> Option<Clip> {
         }
         Look::Border => {
             let r = (m.radius - f64::from(m.tiled_border)).max(0.0);
+            let b = (m.radius_bottom - f64::from(m.tiled_border)).max(0.0);
             Some(Clip {
                 size: inner,
-                radii: [r, r, r, r],
+                radii: [r, r, b, b],
             })
         }
     }

@@ -45,6 +45,7 @@ pub mod geometry;
 pub mod hold;
 pub mod icons;
 pub mod keys;
+pub mod look;
 pub mod lookup;
 pub mod menu;
 pub mod overview;
@@ -117,6 +118,11 @@ pub struct ChromeOptions {
     /// update's requests: a background answer asks for an update at any
     /// time). Off by default: the lookup reads files, see `icons::Finder`.
     pub icons_on_this_thread: bool,
+    /// victi.toml's `[look] id`: the look whose style the scenes are drawn
+    /// in ([`look`]).
+    pub look: String,
+    /// How a look's style is found: the installed looks without one.
+    pub style_of: Option<look::StyleOf>,
 }
 
 /// A message for the chrome from another thread (through the inbox).
@@ -451,6 +457,9 @@ pub struct Chrome {
     bindings: bindings::ChromeBindings,
     /// Kept to be forwarded through the inbox (see [`Wm::chrome_start_watchers`]).
     watchers: Option<Option<Receiver<ConfigEvent<SharedConfig>>>>,
+    /// The applied look ([`look`]) and how its style is found.
+    look: String,
+    style_of: look::StyleOf,
     /// What the scenes say about their sizes.
     sizes: sizes::Sizes,
     /// What the scenes can show beyond what every version of them has.
@@ -502,6 +511,8 @@ pub struct Can {
     /// The overview names the program it was opened for
     /// (`ov.app_filter`).
     pub overview_app: bool,
+    /// The frame rounds its bottom corners apart (`frame.radius_b`).
+    pub radius_bottom: bool,
 }
 
 impl Can {
@@ -513,6 +524,7 @@ impl Can {
             overview_drop: stage.declares(Kind::Overview, "ws.drop"),
             overview_names: stage.declares(Kind::Overview, "ws.0.name"),
             overview_app: stage.declares(Kind::Overview, "ov.app_filter"),
+            radius_bottom: stage.declares(Kind::Frame, "frame.radius_b"),
         }
     }
 }
@@ -597,8 +609,13 @@ impl Chrome {
             },
         };
         let input = input::Input::new(globals, qh, stage.is_some());
-        // The sizes the scenes decide (`sizes.rs`), from their own lets.
+        // The scenes in the applied look's style.
+        let style_of = options.style_of.unwrap_or_else(|| Box::new(look::installed_style));
         let mut stage = stage;
+        if let Some(stage) = stage.as_mut() {
+            stage.restyle(style_of(&options.look).as_ref());
+        }
+        // The sizes the scenes decide (`sizes.rs`), from their own lets.
         let sizes = match stage.as_mut() {
             Some(stage) => sizes::Sizes::read(|kind, name| stage.let_value(kind, name)),
             None => sizes::Sizes::default(),
@@ -654,6 +671,8 @@ impl Chrome {
             input,
             watchers: Some(options.appearance_events),
             icons_on_this_thread: options.icons_on_this_thread,
+            look: options.look,
+            style_of,
             sizes,
             can,
             finder: icons::Finder::new(),
@@ -912,6 +931,60 @@ impl Wm {
             tracing::info!("ipc: the frames' palette changed");
             self.palette_changed();
         }
+        // The shell pushes the palette when a look is applied: the look may
+        // be a new one under the same id.
+        self.chrome_restyle();
+    }
+
+    /// The scenes in the applied look's style, again: when it changed,
+    /// every part metator draws starts again on the scenes in the new
+    /// style, with their sizes read again ([`look`]). A frame keeps its
+    /// last picture until its new scene has drawn one.
+    pub(crate) fn chrome_restyle(&mut self) {
+        let style = (self.chrome.style_of)(&self.chrome.look);
+        let Some(stage) = self.chrome.stage.as_mut() else {
+            return;
+        };
+        if !stage.restyle(style.as_ref()) {
+            return;
+        }
+        tracing::info!("chrome: the look's style changed: every part starts again");
+        self.chrome.sizes = sizes::Sizes::read(|kind, name| stage.let_value(kind, name));
+        self.chrome.can = Can::read(stage.as_mut());
+        self.chrome.metrics = Metrics::with(
+            &self.chrome.sizes.frame,
+            self.chrome.settings.title_height,
+            self.chrome.appearance.font_size,
+        );
+        for (scene, part) in self.running_parts() {
+            self.let_go_of_part(scene, part);
+        }
+        self.chrome.theme_changed = true;
+        self.manager.update_dirty();
+    }
+
+    /// Every part's running scene.
+    fn running_parts(&self) -> Vec<(SceneId, Part)> {
+        let c = &self.chrome;
+        let mut out: Vec<(SceneId, Part)> = c.frames.iter().map(|(id, f)| (f.scene, Part::Frame(*id))).collect();
+        if let Some(scene) = c.menu.as_ref().and_then(|m| m.popup.as_ref()).and_then(|p| p.scene) {
+            out.push((scene, Part::Menu));
+        }
+        if let Some(s) = &c.switcher_shell {
+            out.push((s.scene, Part::Switcher));
+        }
+        if let Some(o) = &c.overview_surfaces {
+            if let Some(s) = &o.backdrop {
+                out.push((s.scene, Part::Backdrop));
+            }
+            if let Some(s) = &o.overlay {
+                out.push((s.scene, Part::Overlay));
+            }
+        }
+        if let Some(h) = &c.hint {
+            out.push((h.scene, Part::Hint));
+        }
+        out
     }
 
     /// Every scene hears the palette again with the next update.
@@ -945,6 +1018,11 @@ impl Wm {
                     tracing::info!("the frames' palette changed");
                     self.chrome.palette_file = shared.theme.palette;
                     self.palette_changed();
+                }
+                if shared.look.id != self.chrome.look {
+                    tracing::info!("the look changed: {}", shared.look.id);
+                    self.chrome.look = shared.look.id;
+                    self.chrome_restyle();
                 }
             }
             ChromeMessage::Appearance(ConfigEvent::Failed(e)) => {
@@ -1161,6 +1239,14 @@ impl Wm {
                 ms => format!("in {ms} ms"),
             }
         );
+        self.let_go_of_part(scene, part);
+        self.wake_at(again);
+    }
+
+    /// A part lets go of its scene, which is stopped, and is started again
+    /// at the next update (if [`revive`] lets it).
+    fn let_go_of_part(&mut self, scene: SceneId, part: Part) {
+        let now = Instant::now();
         // Its render has stopped: nothing draws on its surfaces any more,
         // which may go at once (below).
         if let Some(stage) = self.chrome.stage.as_mut() {
@@ -1258,7 +1344,6 @@ impl Wm {
             self.unfocus_shell();
         }
         self.manager.update_dirty();
-        self.wake_at(again);
     }
 
     /// Whether a part may be started (again) now; if not, a wake-up is
@@ -2021,6 +2106,12 @@ impl Wm {
                 focused,
                 urgent,
             );
+            if chrome.can.radius_bottom {
+                values.push(Value::fact(
+                    "frame.radius_b",
+                    if target.maximized { 0.0 } else { metrics.radius_bottom },
+                ));
+            }
             values.extend(theme);
             values.extend(tabs);
             let p = geometry::placement(look, &metrics, inner);
@@ -2889,7 +2980,10 @@ impl Wm {
                 .and_then(|w| w.dimensions)
                 .filter(|d| d.w > 0 && d.h > 0);
             let row_box = switcher::thumb_box(&self.chrome.sizes.switcher, font_size, &card, i);
-            let fitted = content.map(|c| switcher::fit(row_box, c));
+            // A switcher without miniatures (a look's list) has no box.
+            let fitted = content
+                .filter(|_| self.chrome.sizes.switcher.thumb_w >= 1.0)
+                .map(|c| switcher::fit(row_box, c));
             values.push(Value::text(format!("sw.{i}.title"), title));
             values.push(Value::text(format!("sw.{i}.app"), e.app_id.clone()));
             values.push(Value::fact(format!("sw.{i}.has_icon"), !icon.is_empty()));
