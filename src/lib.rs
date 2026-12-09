@@ -25,6 +25,7 @@ pub mod clients;
 pub mod config;
 pub mod conn;
 pub mod corners;
+pub mod effect_hooks;
 pub mod effects;
 pub mod effects_wire;
 pub mod geom;

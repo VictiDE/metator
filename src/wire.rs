@@ -82,6 +82,8 @@ pub struct Wire {
     pub(crate) switch_params: crate::switch_motion::Params,
     /// limen.toml's `[motion]` (`Options::motion`, then its watcher).
     pub(crate) motion: victi_config::MotionConfig,
+    /// The look's effects at limen's hooks (`crate::effect_hooks`).
+    pub(crate) hooks: crate::effect_hooks::State,
     /// The transition due when the main loop last asked for an update to
     /// end it, so it asks once.
     pub(crate) switch_asked: Option<std::time::Duration>,
@@ -174,6 +176,7 @@ impl Wire {
             switches: Default::default(),
             switch_params: Default::default(),
             motion: Default::default(),
+            hooks: Default::default(),
             switch_asked: None,
             fade_jumps: Vec::new(),
             opacity_springs_due: BTreeSet::new(),
@@ -703,6 +706,7 @@ impl Wm {
                 self.wire.proposals.remove(&id);
                 self.wire.sent_opacity.remove(&id);
                 self.wire.effects.forget(id);
+                self.wire.hooks.forget(id);
                 self.wire.direct.remove(&id);
                 self.chrome_forget(id);
                 self.model.window(id)?;

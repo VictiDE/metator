@@ -413,6 +413,79 @@ fn focus_workspace_twice_lands_where_it_landed_once() {
     assert!(model.outputs()[0].active_workspace().unwrap().is_empty());
 }
 
+/// A place named on an output (a pager's click, the overview's pick,
+/// `focus-workspace N OUTPUT`) is the workspace at that place now, also
+/// right after the binding's N left the workspace before it empty and the
+/// places moved up: only the binding again keeps what it showed.
+#[test]
+fn a_place_named_on_an_output_is_the_workspace_there_now() {
+    let mut model = model(Mode::Scrolling);
+    // 1: window 1; 2: empty and shown; 3: window 3; 4: empty.
+    add(&mut model, 1);
+    for n in 2..=3 {
+        command(&mut model, Command::SwitchWorkspace(Vertical::Down));
+        add(&mut model, n);
+    }
+    command(&mut model, Command::FocusWorkspace(2));
+    model.apply(Input::WindowClosed { id: w(2) });
+    model.targets();
+    let third = model.outputs()[0].workspaces[2].id;
+    let last = model.outputs()[0].workspaces[3].id;
+
+    // The binding's 3: the third one, which is the second now.
+    command(&mut model, Command::FocusWorkspace(3));
+    model.targets();
+    assert_eq!(model.outputs()[0].active_workspace().unwrap().id, third);
+    assert_eq!(shown(&model, 0), 1);
+    let place = |workspace| Command::FocusWorkspaceOn {
+        output: OutputId(1),
+        workspace,
+    };
+    // Place 3 of the output: the empty one at the end, which is there now.
+    command(&mut model, place(3));
+    model.targets();
+    assert_eq!(model.outputs()[0].active_workspace().unwrap().id, last);
+    assert_eq!(shown(&model, 0), 2);
+    // And place 2: the one the binding showed; the same place again: nothing.
+    for _ in 0..2 {
+        command(&mut model, place(2));
+        model.targets();
+        assert_eq!(model.outputs()[0].active_workspace().unwrap().id, third);
+        assert_eq!(model.focus(), Some(w(3)));
+    }
+}
+
+/// The binding's N again changes nothing only while the places are the
+/// ones its first press left: once they moved for another reason (a
+/// workspace before it emptied and went), N is the workspace there now.
+#[test]
+fn focus_workspace_again_after_the_places_moved_is_the_place_now() {
+    let mut model = model(Mode::Scrolling);
+    // 1: window 1; 2: window 2, shown by the binding; 3: empty.
+    add(&mut model, 1);
+    command(&mut model, Command::SwitchWorkspace(Vertical::Down));
+    add(&mut model, 2);
+    command(&mut model, Command::FocusWorkspace(1));
+    command(&mut model, Command::FocusWorkspace(2));
+    model.targets();
+    let second = model.outputs()[0].workspaces[1].id;
+    let last = model.outputs()[0].workspaces[2].id;
+    command(&mut model, Command::FocusWorkspace(2));
+    model.targets();
+    assert_eq!(model.outputs()[0].active_workspace().unwrap().id, second);
+
+    // The first one empties while it is not shown and goes: the one shown
+    // is the first now, the empty one the second.
+    model.apply(Input::WindowClosed { id: w(1) });
+    model.targets();
+    assert_eq!(model.outputs()[0].workspaces.len(), 2);
+    assert_eq!(shown(&model, 0), 0);
+    command(&mut model, Command::FocusWorkspace(2));
+    model.targets();
+    assert_eq!(model.outputs()[0].active_workspace().unwrap().id, last);
+    assert_eq!(shown(&model, 0), 1);
+}
+
 // 7. No tile collapses to nothing ---------------------------------------
 
 /// A narrow output with large gaps: columns of a tenth of its width would

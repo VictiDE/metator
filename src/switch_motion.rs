@@ -54,6 +54,9 @@ impl From<victi_config::WorkspaceMotion> for Kind {
             victi_config::WorkspaceMotion::Slide => Kind::Slide,
             victi_config::WorkspaceMotion::Fade => Kind::Fade,
             victi_config::WorkspaceMotion::None => Kind::None,
+            // limen's to draw when it has an effect for it
+            // (`crate::effect_hooks`), else a slide.
+            victi_config::WorkspaceMotion::Look => Kind::Slide,
         }
     }
 }

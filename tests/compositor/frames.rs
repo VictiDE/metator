@@ -40,6 +40,9 @@ pub struct StageLog {
     pub emitted: Vec<(SceneId, String)>,
     /// Buttons metator handed a scene: scene, button, pressed.
     pub buttons: Vec<(SceneId, u32, bool)>,
+    /// Each look's style the scenes were drawn in from then on (its
+    /// tokens; `None`: the installed scenes).
+    pub restyled: Vec<Option<String>>,
 }
 
 /// A redraw that missed its update: scene, surface, size.
@@ -75,6 +78,8 @@ pub struct Shared {
     /// The stage reads metator's connection on a thread of its own, as
     /// scaena's reader of the connection does (set before connecting).
     pub reads: Arc<std::sync::atomic::AtomicBool>,
+    /// The frame scene's sizes in the look's style ([`Stage::let_value`]).
+    lets: Arc<Mutex<HashMap<String, f64>>>,
 }
 
 /// A size and a scale (in thousandths) a scene was asked to draw at.
@@ -197,6 +202,8 @@ struct TestStage {
     surfaces: HashMap<SceneId, Vec<WlSurface>>,
     wake: UnixStream,
     next: u64,
+    /// The look's style the scenes are in (its tokens).
+    style: Option<String>,
 }
 
 /// A redraw that missed its update: done once the test says so.
@@ -398,6 +405,32 @@ impl Stage for TestStage {
     fn declares(&mut self, _: Kind, _: &str) -> bool {
         true
     }
+
+    fn let_value(&mut self, _: Kind, name: &str) -> Option<f64> {
+        self.shared.lets.lock().unwrap().get(name).copied()
+    }
+
+    /// As the frame scene does: its lets from the look's frame tokens.
+    fn restyle(&mut self, style: Option<&metator::chrome::look::Style>) -> bool {
+        let print = style.map(|s| format!("{:?}", s.tokens));
+        if print == self.style {
+            return false;
+        }
+        let mut lets = self.shared.lets.lock().unwrap();
+        lets.clear();
+        for (token, name) in [
+            ("frame_radius_top", "frame_radius"),
+            ("frame_radius_bottom", "frame_radius_lower"),
+            ("frame_title_height", "frame_title_bar"),
+        ] {
+            if let Some(v) = style.and_then(|s| s.tokens.get(token)).and_then(|v| v.as_integer()) {
+                lets.insert(name.to_owned(), v as f64);
+            }
+        }
+        self.style = print.clone();
+        self.shared.log.lock().unwrap().restyled.push(print);
+        true
+    }
 }
 
 impl Harness {
@@ -455,6 +488,7 @@ impl Harness {
                     surfaces: HashMap::new(),
                     wake,
                     next: 0,
+                    style: None,
                 }) as Box<dyn Stage>)
             }));
         });
@@ -1919,5 +1953,98 @@ fn an_update_start_another_thread_read_is_handled_at_once() {
         assert!(took < Duration::from_secs(2), "update {i} took {took:?}");
         h.resize("w1", 400 + i, 300);
     }
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+fn last_clip(log: &[Req], name: &str) -> Option<[f64; 4]> {
+    log.iter().rev().find_map(|r| match r {
+        Req::Clip(w, _, _, radii) if w == name => Some(*radii),
+        _ => None,
+    })
+}
+
+/// A look's frame tokens reach the frames: drawn in its style from the
+/// start, in another one as soon as victi.toml names another look (every
+/// frame starts again on the scenes in the new style), and VictiDE's own
+/// (no style) gives the frames they always had.
+#[test]
+fn the_frames_wear_the_look_s_style_and_change_with_it() {
+    use victi_config::{ConfigEvent, SharedConfig};
+    const SQUARE: &str = "org.example.square";
+    fn square() -> metator::chrome::look::Style {
+        let mut s = metator::chrome::look::Style::default();
+        for (k, v) in [
+            ("frame_radius_top", 4),
+            ("frame_radius_bottom", 0),
+            ("frame_title_height", 40),
+        ] {
+            s.tokens.insert(k.to_owned(), toml::Value::Integer(v));
+        }
+        s
+    }
+    let (themes, theme_events) = std::sync::mpsc::channel();
+    let (mut h, stage) = Harness::with_stage_and(move |o| {
+        o.chrome.appearance_events = Some(theme_events);
+        o.chrome.look = SQUARE.to_owned();
+        o.chrome.style_of = Some(Box::new(|id: &str| (id == SQUARE).then(square)));
+    });
+    assert_eq!(
+        stage.log.lock().unwrap().restyled.len(),
+        1,
+        "in the look's style from the start"
+    );
+    h.update(); // bindings
+    h.add_window("w1");
+    let log = h.update();
+    let surface = decoration_surface(&log, "w1");
+    let first = stage.scene_on(surface);
+    let (w, h_) = propose(&log, "w1").unwrap();
+    h.resize("w1", w, h_);
+    let log = h.update();
+    // Tiled: the 2 px border, its corners 4 px at the top and square below,
+    // the window's clip concentric.
+    assert_eq!(last_clip(&log, "w1"), Some([2.0, 2.0, 0.0, 0.0]), "{log:?}");
+    let values = |scene: SceneId| -> Vec<Value> {
+        stage
+            .log
+            .lock()
+            .unwrap()
+            .values
+            .iter()
+            .filter(|(s, _)| *s == scene)
+            .map(|(_, v)| v.clone())
+            .collect()
+    };
+    let told = values(first);
+    assert!(told.contains(&Value::fact("frame.radius", 4.0)), "{told:?}");
+    assert!(told.contains(&Value::fact("frame.radius_b", 0.0)), "{told:?}");
+
+    // victi.toml names VictiDE's look: no style, the scenes as installed.
+    let mut shared = SharedConfig::default();
+    shared.look.id = "victi".into();
+    themes.send(ConfigEvent::Updated(shared.clone())).unwrap();
+    h.settle_stage();
+    let log = h.update();
+    assert_eq!(stage.log.lock().unwrap().restyled.last(), Some(&None));
+    assert!(
+        stage.log.lock().unwrap().stopped.contains(&first),
+        "the frame starts again"
+    );
+    let second = stage.scene_on(decoration_surface(&log, "w1"));
+    assert_ne!(second, first);
+    let (w, h_) = propose(&log, "w1").unwrap_or((w, h_));
+    h.resize("w1", w, h_);
+    // The clip in VictiDE's style: with the frame's new start, or once the
+    // window has taken its new size.
+    let log = [log, h.update()].concat();
+    assert_eq!(last_clip(&log, "w1"), Some([10.0; 4]), "VictiDE's frames: {log:?}");
+    let told = values(second);
+    assert!(told.contains(&Value::fact("frame.radius", 12.0)), "{told:?}");
+    assert!(told.contains(&Value::fact("frame.radius_b", 12.0)), "{told:?}");
+    // The same look again: nothing starts again (nor asks for an update).
+    themes.send(ConfigEvent::Updated(shared)).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    h.update();
+    assert_eq!(stage.log.lock().unwrap().restyled.len(), 2);
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }

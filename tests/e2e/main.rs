@@ -31,6 +31,7 @@ mod effects;
 mod frames;
 mod fullscreen;
 mod gestures;
+mod look_effects;
 mod maximize;
 mod menu;
 mod mode_burst;

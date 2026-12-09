@@ -227,7 +227,16 @@ pub struct Output {
     pub(crate) last_shown: Option<WorkspaceId>,
     /// The last `focus-workspace N` and the workspace it showed, while that
     /// one is shown (`Model::focus_workspace_numbered`).
-    pub(crate) numbered: Option<(usize, WorkspaceId)>,
+    pub(crate) numbered: Option<Numbered>,
+}
+
+/// What a binding's `focus-workspace N` left: the workspace it showed and
+/// the output's workspaces in order, as they were then.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Numbered {
+    pub n: usize,
+    pub workspace: WorkspaceId,
+    pub places: Vec<WorkspaceId>,
 }
 
 impl Output {

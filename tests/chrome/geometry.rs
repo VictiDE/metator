@@ -119,6 +119,42 @@ fn the_clip_is_concentric_with_the_frame() {
     assert!(clip(Look::None, &m, Size::new(400, 300)).is_none());
 }
 
+/// A look's frame tokens (`frame_radius_top`, `frame_radius_bottom`,
+/// `frame_title_height`), as the frame scene says them: the top and the
+/// bottom corners apart, and its title bar height where metator.toml keeps
+/// the default; VictiDE's own sizes give what they always did.
+#[test]
+fn a_look_s_frame_sizes_shape_the_frame() {
+    use metator::chrome::geometry::TITLE_HEIGHT;
+    use metator::chrome::sizes::FrameSizes;
+    let victi = Metrics::with(&FrameSizes::default(), TITLE_HEIGHT, 11.0);
+    assert_eq!(victi, Metrics::default(), "the default is unchanged");
+    assert_eq!((victi.title, victi.radius, victi.radius_bottom), (32, 12.0, 12.0));
+
+    let planum = FrameSizes {
+        border: 1,
+        radius: 3.0,
+        radius_bottom: 0.0,
+        title_height: Some(30),
+        ..FrameSizes::default()
+    };
+    let m = Metrics::with(&planum, TITLE_HEIGHT, 11.0);
+    // 30 px, grown so an 11 pt title fits (9 px above and below it).
+    assert_eq!(m.title, 31);
+    assert_eq!((m.radius, m.radius_bottom), (3.0, 0.0));
+    assert_eq!(clip(Look::Full, &m, Size::new(400, 300)).unwrap().radii, [0.0; 4]);
+    let tiled = clip(Look::Border, &m, Size::new(400, 300)).unwrap();
+    assert_eq!(tiled.radii, [1.0, 1.0, 0.0, 0.0]);
+    assert_eq!(m.corner(), m.reach + 3, "the corner zones reach past the larger radius");
+    // A title bar height of the person's own wins over the look's.
+    assert_eq!(Metrics::with(&planum, 40, 11.0).title, 40);
+    let rounder = FrameSizes {
+        radius_bottom: 20.0,
+        ..planum
+    };
+    assert_eq!(Metrics::with(&rounder, TITLE_HEIGHT, 11.0).corner(), m.reach + 20);
+}
+
 #[test]
 fn button_layouts_parse() {
     assert_eq!(

@@ -230,3 +230,89 @@ fn windows_are_dragged_across_outputs() {
     );
     wait_outputs(&mut s, "b on HEADLESS-3's workspace", |o| o[2].1 == 2);
 }
+
+/// The place shown on the first output (from 1) and how many it has, as
+/// metator says them.
+fn place(s: &Session) -> (usize, usize) {
+    let state = s.ipc().request("state")["state"].clone();
+    let list = state["outputs"][0]["workspaces"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    (
+        list.iter().position(|w| w["active"] == true).map_or(0, |i| i + 1),
+        list.len(),
+    )
+}
+
+fn wait_place(s: &mut Session, what: &str, want: (usize, usize)) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    loop {
+        s.settle();
+        let now = place(s);
+        if now == want {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}: place {now:?}, want {want:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// `focus-workspace N OUTPUT` is the workspace at place N now, also right
+/// after the binding's N moved the places (the workspace shown before was
+/// left empty and went); the binding's N again keeps what it showed, until
+/// the places move for another reason.
+#[test]
+fn a_place_named_on_an_output_is_the_workspace_there_now() {
+    let bin = match binaries() {
+        Ok(bin) => bin,
+        Err(why) => {
+            eprintln!("skipping the end-to-end test against limen: {why}");
+            return;
+        }
+    };
+    let mut s = start(&bin, "places", "1280x720", CONFIG);
+    s.settle();
+    let mut ipc = s.ipc();
+    // Places 1 to 4 with a window each (a, x, c, d), the empty one last.
+    s.open_window("a", "ff0000");
+    for (n, name) in [(2, "x"), (3, "c"), (4, "d")] {
+        ipc.request(&format!("action focus-workspace {n}"));
+        wait_place(&mut s, "the next empty workspace", (n, n));
+        s.open_window(name, "0000ff");
+        wait_place(&mut s, "a new empty workspace after it", (n, n + 1));
+    }
+    // The second shown and emptied: it stays while it is shown.
+    ipc.request("action focus-workspace 2");
+    wait_place(&mut s, "the second", (2, 5));
+    s.close_stub("x");
+    wait_place(&mut s, "the second, empty", (2, 5));
+
+    // The binding's 3: c, which is the second now; again: still c.
+    ipc.request("action focus-workspace 3");
+    s.wait_for("c shown", |st| visible(st, "c"));
+    wait_place(&mut s, "c at place 2", (2, 4));
+    ipc.request("action focus-workspace 3");
+    ipc.request("action focus-workspace 3");
+    wait_place(&mut s, "the binding again", (2, 4));
+    let st = s.settle();
+    assert!(visible(&st, "c") && !visible(&st, "d"), "the binding's 3 again keeps c");
+
+    // Place 3 named on the output: d, which is there now.
+    ipc.request("action focus-workspace 3 HEADLESS-1");
+    s.wait_for("d shown", |st| visible(st, "d") && !visible(st, "c"));
+    wait_place(&mut s, "d at place 3", (3, 4));
+
+    // The binding's 3 shows d (it is shown); then the first workspace
+    // empties and goes, d is the second: 3 is the empty one at the end.
+    ipc.request("action focus-workspace 3");
+    wait_place(&mut s, "d still", (3, 4));
+    s.close_stub("a");
+    wait_place(&mut s, "the first gone", (2, 3));
+    ipc.request("action focus-workspace 3");
+    s.wait_for("d hidden", |st| !visible(st, "d"));
+    wait_place(&mut s, "the empty one at the end", (3, 3));
+}

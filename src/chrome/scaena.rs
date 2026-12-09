@@ -131,7 +131,9 @@ const DETACHED_KEPT: usize = 256;
 pub struct ScaenaStage {
     host: Arc<Host>,
     events: Arc<Events>,
-    root: PathBuf,
+    /// Where the scenes are read from: the installed root, or a copy in
+    /// the applied look's style ([`super::look`]).
+    roots: super::look::Roots,
     scenes: HashMap<Kind, Scene>,
     shared: Arc<Mutex<Shared>>,
     /// Written by a scene's thread when a start failed: the main loop polls
@@ -282,7 +284,7 @@ impl ScaenaStage {
         Ok(ScaenaStage {
             host: Arc::new(host),
             events: Arc::new(events),
-            root,
+            roots: super::look::Roots::new(root),
             scenes: HashMap::new(),
             shared: Arc::default(),
             wake: (wake, Arc::new(waker)),
@@ -297,7 +299,7 @@ impl ScaenaStage {
         if let Some(scene) = self.scenes.get(&kind) {
             return Ok(scene.clone());
         }
-        let path = self.root.join(kind.path());
+        let path = self.roots.root().join(kind.path());
         let t0 = Instant::now();
         let scene = Scene::load(&path, Options::default()).map_err(|e| format!("{}: {e}", path.display()))?;
         tracing::info!("scaena: read {} in {} ms", path.display(), t0.elapsed().as_millis());
@@ -927,6 +929,16 @@ impl Stage for ScaenaStage {
 
     fn declares(&mut self, kind: Kind, name: &str) -> bool {
         self.scene(kind).is_ok_and(|scene| scene.declares(name))
+    }
+
+    fn restyle(&mut self, style: Option<&super::look::Style>) -> bool {
+        let changed = self.roots.set(style);
+        if changed {
+            // Read again when next started: the instances running keep what
+            // they read.
+            self.scenes.clear();
+        }
+        changed
     }
 }
 
