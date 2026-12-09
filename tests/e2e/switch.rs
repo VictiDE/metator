@@ -67,10 +67,15 @@ struct Switched {
 fn switch_down(s: &mut Session, label: &str) -> Switched {
     s.open_window("upper", "c84040");
     let mut ipc = s.ipc();
+    let shown = |name: &'static str, visible: bool| {
+        move |st: &serde_json::Value| window(st, name).map(|w| w["visible"] == true) == Some(visible)
+    };
     ipc.request("action switch-workspace-down");
+    s.wait_for("the empty workspace below", shown("upper", false));
     s.settle();
     s.open_window("lower", "4040c8");
     ipc.request("action switch-workspace-up");
+    s.wait_for("back up", shown("upper", true));
     s.settle();
     // Past metator's own end of the motion.
     std::thread::sleep(Duration::from_millis(700));
@@ -82,6 +87,9 @@ fn switch_down(s: &mut Session, label: &str) -> Switched {
     s.debug("record-frames");
     let started = Instant::now();
     ipc.request("action switch-workspace-down");
+    // Hidden once out of sight: the transition is over (a settle alone may
+    // come before metator has even started it).
+    s.wait_for("the switch down", shown("upper", false));
     s.settle();
     let seconds = started.elapsed().as_secs_f64();
     let dir = s.out.join(format!("{label}-frames"));
