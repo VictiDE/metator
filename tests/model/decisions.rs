@@ -1,4 +1,4 @@
-//! Window behaviour decided (2026-12-01) on questions a model
+//! Window behaviour decided (2026-12-01) on questions a review
 //! of the model raised: each test pins the decision (`docs/architecture.md`,
 //! "Decided behaviour").
 
