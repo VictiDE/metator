@@ -355,9 +355,11 @@ pub enum Command {
     /// to the left or right; focus follows it.
     MoveWindowToOutput(Horizontal),
     /// Show a workspace of the focused output, counted from 1; past the
-    /// last one, the empty one at the end.
+    /// last one, the empty one at the end. The binding's command: the
+    /// same N again keeps what it showed (`Model::focus_workspace_numbered`).
     FocusWorkspace(usize),
-    /// Focuses an output and shows its workspace N (from 1).
+    /// Focuses an output and shows its workspace N (from 1), as the
+    /// workspaces are numbered now.
     FocusWorkspaceOn {
         output: OutputId,
         workspace: usize,
@@ -2266,9 +2268,12 @@ impl Model {
                 self.focus_workspace_fixed(n)
             }
             Command::FocusWorkspace(n) => self.focus_workspace_numbered(n),
+            // A place named on an output (a pager, the overview, a
+            // workspace by its name) is what is at that place now; only
+            // the binding's N keeps what it showed.
             Command::FocusWorkspaceOn { output, workspace } => {
                 if self.focus_output_id(output) {
-                    self.focus_workspace_numbered(workspace);
+                    self.focus_workspace(workspace);
                 }
             }
             Command::FocusWorkspaceId(ws) => self.focus_workspace_id(ws),
@@ -2762,7 +2767,7 @@ impl Model {
             let now = output.workspaces.get(output.active).map(|w| w.id);
             // `focus-workspace N` counts as it does now once another
             // workspace was shown.
-            if output.numbered.is_some_and(|(_, ws)| Some(ws) != now) {
+            if output.numbered.as_ref().is_some_and(|kept| Some(kept.workspace) != now) {
                 output.numbered = None;
             }
             if now != output.last_shown {
@@ -3210,20 +3215,32 @@ impl Model {
     /// `focus-workspace N`: workspace N of the focused output, numbered as
     /// the workspaces are now; but N again while the workspace it showed is
     /// still shown changes nothing, also when an empty workspace before it
-    /// went meanwhile (the one shown before, left empty) and N now names
-    /// the next one: the same binding twice lands where it landed once.
+    /// went with that press (the one shown before, left empty) and N now
+    /// names the next one: the same binding twice lands where it landed
+    /// once. Only while the places are the ones that press left: after they
+    /// moved for another reason, N is the workspace at that place now.
+    /// A place named on an output (`Command::FocusWorkspaceOn`) is not
+    /// held to this: it is the workspace at that place now.
     fn focus_workspace_numbered(&mut self, n: usize) {
         let Some(o) = self.focused_output_index() else {
             return;
         };
         let output = &self.outputs[o];
         let shown = output.active_workspace().map(|w| w.id);
-        if output.numbered.is_some_and(|(m, ws)| m == n && Some(ws) == shown) {
+        if output.numbered.as_ref().is_some_and(|kept| {
+            kept.n == n
+                && Some(kept.workspace) == shown
+                && output.workspaces.iter().map(|w| w.id).eq(kept.places.iter().copied())
+        }) {
             return;
         }
         self.focus_workspace(n);
         let output = &mut self.outputs[o];
-        output.numbered = output.active_workspace().map(|w| (n, w.id));
+        output.numbered = output.active_workspace().map(|w| workspace::Numbered {
+            n,
+            workspace: w.id,
+            places: output.workspaces.iter().map(|w| w.id).collect(),
+        });
     }
 
     fn focus_workspace(&mut self, n: usize) {

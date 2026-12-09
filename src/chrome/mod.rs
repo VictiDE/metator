@@ -3665,12 +3665,14 @@ impl Wm {
             overview::Outcome::Workspace(k) => {
                 // The overview's output (the shell may open it on one that
                 // does not have focus).
-                let command = match self.chrome.overview_output {
-                    Some(output) if self.model.focused_output() != Some(output) => Command::FocusWorkspaceOn {
+                // A place picked on screen is the workspace drawn there,
+                // never the one a binding's number showed before.
+                let command = match self.chrome.overview_output.or(self.model.focused_output()) {
+                    Some(output) => Command::FocusWorkspaceOn {
                         output,
                         workspace: k + 1,
                     },
-                    _ => Command::FocusWorkspace(k + 1),
+                    None => Command::FocusWorkspace(k + 1),
                 };
                 self.pending.push(Pending::Input(Input::Command(command)));
                 self.manager.update_dirty();

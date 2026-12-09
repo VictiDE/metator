@@ -3,7 +3,7 @@ name = "metator"
 version = "0.3.0-dev"
 edition = "2024"
 rust-version = "1.85"
-description = "The VictiDE window manager: tells limen where windows go"
+description = "The VictiDE window manager: scrolling, tiling and stacking; frames, switcher and overview"
 license = "GPL-3.0-only"
 publish = false
 
