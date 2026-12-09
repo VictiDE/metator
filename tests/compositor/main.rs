@@ -22,6 +22,7 @@ mod rev5;
 mod rev6;
 mod script;
 mod sizing;
+mod switch;
 mod takeover;
 mod wm2;
 
@@ -150,6 +151,9 @@ impl Harness {
             // Every update's requests are read: no update asked for by an
             // icon found in the background at any moment.
             options.chrome.icons_on_this_thread = true;
+            // A switch of workspace is a cut, unless a test asks for its
+            // transition (`switch.rs`).
+            options.motion.workspace = victi_config::WorkspaceMotion::None;
             setup(&mut options);
             metator::run(conn, options)
         }));
