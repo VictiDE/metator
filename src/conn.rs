@@ -490,6 +490,7 @@ impl Wm {
         self.watchdog.step("windows, stacking and focus");
         self.sync_strips(&targets, qh);
         self.sync_gesture();
+        self.sync_hooks(&targets);
         self.sync_windows(&targets, qh);
         self.drop_strips();
         self.sync_stack(&targets);
@@ -733,6 +734,7 @@ impl Wm {
                 self.wire.switches.cut_all();
             }
         }
+        let params = self.look_switch(params);
         self.wire.switch_params = params;
         // The overview lays the windows out itself: a switch while it is
         // open (or in the update that closes it) is a cut.
@@ -1211,7 +1213,7 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
                 // Each output's transform and modes for the shell's state,
                 // and taskbars' requests as such (`crate::clients`).
                 use limen_window_manager_v1::Capabilities as C;
-                let wanted = C::OutputDetails | C::ToplevelManagement;
+                let wanted = C::OutputDetails | C::ToplevelManagement | C::EffectHooks;
                 let have = C::from_bits_truncate(bits) & wanted;
                 if !have.is_empty() {
                     wm.manager.enable_features(have);
@@ -1253,6 +1255,10 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
                 if !wm.bindings.set_locked(true) {
                     wm.pending.retain(|p| !matches!(p, Pending::Repeat(_)));
                 }
+            }
+            Event::EffectHooks { hooks } => {
+                tracing::debug!("the look's effects ready at hooks {hooks:#x}");
+                wm.wire.hooks.ready = hooks;
             }
             Event::SessionUnlocked => {
                 tracing::info!("session unlocked");
