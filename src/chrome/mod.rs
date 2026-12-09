@@ -1573,6 +1573,11 @@ impl Wm {
     }
 
     /// The output the overview is open on, if it is.
+    /// victi.toml's appearance as metator has it (reduced motion).
+    pub(crate) fn chrome_appearance(&self) -> &Appearance {
+        &self.chrome.appearance
+    }
+
     pub(crate) fn chrome_overview_output(&self) -> Option<crate::model::OutputId> {
         self.chrome.overview_output.filter(|_| self.chrome.overview.open)
     }
