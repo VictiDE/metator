@@ -1166,6 +1166,60 @@ fn extremes_hold() {
     }
 }
 
+/// Found by `every_invariant_holds_after_every_update` (2026-12-10, a seed
+/// of its own): three fixed workspaces, a third monitor plugged in with the
+/// key of the second, a window sent to it, and a restart put that window
+/// back on the first monitor, the focus left on the other.
+#[test]
+#[ignore = "pending (I-R1, I-R3, I-F2): docs/invariants.md, 'A window moved to a monitor plugged in with another's name'"]
+fn a_window_moved_to_a_monitor_plugged_in_again_stays_there_after_a_restart() {
+    use arb::GeomSpec;
+    use metator::layout::Horizontal;
+    use metator::model::Vertical;
+    let geom = |x, w, h, mode, scale, beside| GeomSpec {
+        x,
+        y: 0,
+        w,
+        h,
+        bar: 0,
+        mode,
+        scale,
+        transform: 0,
+        beside,
+    };
+    let steps = [
+        Step::Output(Out::Add {
+            slot: 0,
+            geom: geom(0, 640, 480, (640, 480), 1.0, None),
+            key: 0,
+            identity: Some(0),
+        }),
+        Step::Output(Out::Add {
+            slot: 1,
+            geom: geom(0, 291, 182, (320, 200), 1.1, Some(0)),
+            key: 1,
+            identity: Some(1),
+        }),
+        Step::Open(plain()),
+        Step::Command(Command::SwitchWorkspace(Vertical::Down)),
+        Step::Open(plain()),
+        Step::Open(plain()),
+        Step::Config(Cfg::Fixed(3)),
+        Step::Output(Out::Add {
+            slot: 0,
+            geom: geom(-1920, 320, 200, (320, 200), 1.0, None),
+            key: 1,
+            identity: None,
+        }),
+        Step::Open(plain()),
+        Step::Command(Command::MoveWindowToOutput(Horizontal::Left)),
+        Step::Restart,
+    ];
+    if let Err(e) = run(Mode::Scrolling, &steps) {
+        panic!("{e}");
+    }
+}
+
 fn plain() -> arb::OpenSpec {
     arb::OpenSpec {
         parent: None,
