@@ -23,6 +23,9 @@ pub enum Kind {
     Switcher,
     Overview,
     Hint,
+    /// A plugin's keyboard mode: one transparent pixel holding the
+    /// keyboard (`keymode.rs`).
+    Keymode,
 }
 
 impl Kind {
@@ -34,6 +37,7 @@ impl Kind {
             Kind::Switcher => "switcher",
             Kind::Overview => "overview",
             Kind::Hint => "hint",
+            Kind::Keymode => "keymode",
         }
     }
 
@@ -45,6 +49,7 @@ impl Kind {
             Kind::Switcher => "wm/switcher/switcher.scn",
             Kind::Overview => "wm/overview/overview.scn",
             Kind::Hint => "wm/hint/hint.scn",
+            Kind::Keymode => "wm/keymode/keymode.scn",
         }
     }
 }
@@ -104,6 +109,12 @@ pub struct Typed {
     pub text: Option<String>,
     /// A dead key or a Compose sequence has begun and waits for more keys.
     pub composing: bool,
+    /// The keysym it makes now (`xkb_state_key_get_one_sym`).
+    pub keysym: u32,
+    /// The keysym on its first level in the keymap's first layout: the key
+    /// it is, whatever layout is active (what a plugin's keyboard mode
+    /// matches, as bindings do).
+    pub base: u32,
 }
 
 /// What a scene's window is to assistive technologies (AT-SPI).

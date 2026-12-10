@@ -87,6 +87,18 @@ pub enum Request {
     /// action whose name only a script may know; answered by the main
     /// loop.
     Script(crate::inbox::ScriptRequest),
+    /// `plugin-keys [CHORD PLUGIN ACTION]...`: the enabled plugins'
+    /// shortcuts (the shell's, which has checked them against every other
+    /// binding); a chord the configuration or a script uses stays theirs.
+    PluginKeys(Vec<(victi_config::Chord, String, String)>),
+    /// `plugin-remaps [PLUGIN APP LAYER[@ACTION] FROM>TO,…]…`: the enabled
+    /// plugins' approved key remap tables, from the shell
+    /// (`crate::remaps`); none: there are none.
+    PluginRemaps(Vec<victi_config::plugin::remap::Table>),
+    /// `plugin-mode PLUGIN TIMEOUT_MS end|swallow [KEY ACTION]...` and
+    /// `plugin-mode-end PLUGIN|*`: a plugin's keyboard mode, from the shell
+    /// (`chrome::keymode`); answered by the main loop.
+    PluginMode(crate::chrome::keymode::Request),
     /// `corner trigger OUTPUT CORNER`: runs that hot corner now, as if the
     /// pointer had rested there (for tests); answered by the main loop.
     Corner(String, victi_config::Corner),
@@ -342,7 +354,7 @@ pub fn parse(line: &str) -> Result<Request, String> {
                 Bound::Action(action) => Ok(Request::Action(action)),
                 Bound::Script(Call::SetLayout { name }) => Ok(Request::Script(ScriptRequest::SetLayout(name))),
                 Bound::Script(Call::Action { name, args }) => Ok(Request::Script(ScriptRequest::Action { name, args })),
-                Bound::Script(Call::Binding { .. }) => Err(format!("unknown action \"{name}\"")),
+                Bound::Script(Call::Binding { .. }) | Bound::Plugin { .. } => Err(format!("unknown action \"{name}\"")),
             }
         }
         "corners" => no_args(Request::Corners),
@@ -422,6 +434,28 @@ pub fn parse(line: &str) -> Result<Request, String> {
                 Ok(Request::Corner(output.clone(), corner))
             }
             _ => Err("usage: corner trigger OUTPUT top-left|top-right|bottom-left|bottom-right".into()),
+        },
+        // The enabled plugins' shortcuts, from the shell, as triples:
+        // `plugin-keys CHORD PLUGIN ACTION ...` (none: there are none).
+        "plugin-keys" => {
+            if rest.len() % 3 != 0 || rest.len() > 3 * 256 {
+                return Err("usage: plugin-keys [CHORD PLUGIN ACTION]...".into());
+            }
+            let mut keys = Vec::new();
+            for t in rest.chunks(3) {
+                let chord: victi_config::Chord = t[0].parse()?;
+                keys.push((chord, t[1].clone(), t[2].clone()));
+            }
+            Ok(Request::PluginKeys(keys))
+        }
+        "plugin-remaps" => victi_config::plugin::remap::parse_wire(rest).map(Request::PluginRemaps),
+        "plugin-mode" => crate::chrome::keymode::Spec::parse(rest)
+            .map(|s| Request::PluginMode(crate::chrome::keymode::Request::Enter(s))),
+        "plugin-mode-end" => match rest {
+            [plugin] => Ok(Request::PluginMode(crate::chrome::keymode::Request::End(
+                plugin.clone(),
+            ))),
+            _ => Err("usage: plugin-mode-end PLUGIN|*".into()),
         },
         "script" => {
             use crate::inbox::ScriptRequest;
@@ -598,6 +632,22 @@ impl Server {
     /// subscriber hears it at once.
     pub fn bell(&self, window: Option<String>) {
         let line = json!({ "event": "bell", "window": window }).to_string();
+        let mut inner = self.shared.inner.lock().expect("ipc state lock");
+        inner.subscribers.retain(|tx| offer(tx, &line));
+    }
+
+    /// A plugin's shortcut was pressed: its action's name, to every
+    /// subscriber at once (the shell hands it to the plugin).
+    pub fn plugin_key(&self, plugin: &str, action: &str) {
+        let line = json!({ "event": "plugin-key", "plugin": plugin, "action": action }).to_string();
+        let mut inner = self.shared.inner.lock().expect("ipc state lock");
+        inner.subscribers.retain(|tx| offer(tx, &line));
+    }
+
+    /// An event for the shell (a plugin's keyboard mode): to every
+    /// subscriber at once.
+    pub fn plugin_event(&self, event: Value) {
+        let line = event.to_string();
         let mut inner = self.shared.inner.lock().expect("ipc state lock");
         inner.subscribers.retain(|tx| offer(tx, &line));
     }
@@ -866,6 +916,29 @@ fn serve_connection(stream: UnixStream, shared: &Shared, owner: crate::clients::
                     json!({ "ok": false, "error": "metator is shutting down" })
                 }
             }
+            Ok(Request::PluginMode(request)) => {
+                let (tx, rx) = mpsc::channel();
+                if shared.inbox.send(Inbound::PluginMode(request, tx)) {
+                    rx.recv_timeout(std::time::Duration::from_secs(5))
+                        .unwrap_or_else(|_| json!({ "ok": false, "error": "metator did not answer" }))
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
+            Ok(Request::PluginKeys(keys)) => {
+                if shared.inbox.send(Inbound::PluginKeys(keys)) {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
+            Ok(Request::PluginRemaps(tables)) => {
+                if shared.inbox.send(Inbound::PluginRemaps(tables)) {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
             Ok(Request::Script(request)) => {
                 let (tx, rx) = mpsc::channel();
                 if shared.inbox.send(Inbound::Script(request, tx)) {
@@ -921,6 +994,49 @@ mod tests {
         );
         assert_eq!(split_words(r#"a "" b"#).unwrap(), ["a", "", "b"]);
         assert!(split_words(r#"a "b"#).is_err());
+    }
+
+    /// The shell's plugin shortcuts: triples, each chord checked; a
+    /// malformed or oversized request is refused whole.
+    #[test]
+    fn plugin_keys_parse_as_triples() {
+        match parse("plugin-keys Super+grave org.x switch Super+Alt+R org.x resize").unwrap() {
+            Request::PluginKeys(k) => {
+                assert_eq!(k.len(), 2);
+                assert_eq!(k[0].0.to_string(), "Super+grave");
+                assert_eq!((k[1].1.as_str(), k[1].2.as_str()), ("org.x", "resize"));
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(parse("plugin-keys").unwrap(), Request::PluginKeys(k) if k.is_empty()));
+        assert!(parse("plugin-keys Super+grave org.x").is_err());
+        assert!(parse("plugin-keys Hyper+Q org.x a").is_err());
+        let many = "Super+Q p a ".repeat(257);
+        assert!(parse(&format!("plugin-keys {many}")).is_err());
+    }
+
+    /// The shell's remap tables: groups of four words, checked again here
+    /// (no reserved combination, no modifier key, a layer with its action).
+    #[test]
+    fn plugin_remaps_parse_as_groups() {
+        match parse("plugin-remaps org.x * base CapsLock>Escape,Ctrl+h>BackSpace org.x * nav@nav h>Left").unwrap() {
+            Request::PluginRemaps(t) => {
+                assert_eq!(t.len(), 2);
+                assert_eq!(t[1].action.as_deref(), Some("nav"));
+                assert_eq!(t[0].rules.len(), 2);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(parse("plugin-remaps").unwrap(), Request::PluginRemaps(t) if t.is_empty()));
+        for bad in [
+            "plugin-remaps org.x * base",
+            "plugin-remaps org.x * base Ctrl+Alt+Delete>a",
+            "plugin-remaps org.x * base a>Super+l",
+            "plugin-remaps org.x * base Shift_L>a",
+            "plugin-remaps org.x * base Escape>a",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

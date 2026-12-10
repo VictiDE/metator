@@ -50,6 +50,8 @@ pub enum Owner {
     Overview,
     Backdrop,
     Hint,
+    /// A plugin's keyboard mode (`keymode.rs`).
+    Keymode,
 }
 
 /// The pointer and keyboard as far as metator's surfaces see them.
@@ -476,6 +478,7 @@ impl Dispatch<WlKeyboard, ()> for Wm {
                 match wm.owner_of(&surface) {
                     Some(Owner::Switcher) => wm.chrome_switcher_lost_keyboard(),
                     Some(Owner::Overview) => wm.chrome_overview_lost_keyboard(),
+                    Some(Owner::Keymode) => wm.keymode_left(),
                     _ => {}
                 }
             }
@@ -506,6 +509,15 @@ impl Dispatch<WlKeyboard, ()> for Wm {
                     Some(stage) => stage.key(to, key, pressed),
                     None => return,
                 };
+                // A plugin's keyboard mode takes every key by what it is
+                // (`keymode.rs`), the text it types never.
+                if wm.chrome.input.keyboard_on == Some(Owner::Keymode) {
+                    if pressed {
+                        let mods = wm.chrome.input.mods;
+                        wm.keymode_key(typed.base, typed.keysym, mods);
+                    }
+                    return;
+                }
                 let k = Key::from_code(key);
                 if pressed && (k.is_some() || typed.text.is_some()) {
                     wm.key_pressed(k, typed.text);

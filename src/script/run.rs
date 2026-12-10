@@ -40,6 +40,8 @@ fn apply_at(model: &mut Model, scripts: &Scripts, orders: Vec<Order>, depth: usi
                     tracing::info!("scripts: {e}");
                 }
             }
+            // A script cannot press a plugin's shortcut.
+            Order::Run(Bound::Plugin { .. }) => {}
         }
     }
 }

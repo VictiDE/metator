@@ -295,6 +295,11 @@ pub struct Wm {
     recent: std::collections::VecDeque<Input>,
     focus_lost_said: bool,
     exit: Option<Exit>,
+    /// The plugins' shortcuts the shell sent last (`plugin-keys`), until
+    /// the next update registers them.
+    pub(crate) plugin_keys: Option<Vec<(victi_config::Chord, String, String)>>,
+    /// The plugins' key remap tables (`crate::remaps`).
+    pub(crate) remaps: crate::remaps::Remaps,
 }
 
 impl Wm {
@@ -345,6 +350,8 @@ impl Wm {
             chrome,
             script: crate::script::glue::Glue::default(),
             watchdog: Watchdog::new(),
+            plugin_keys: None,
+            remaps: crate::remaps::Remaps::default(),
             config,
             pending_config: None,
             spawn,
@@ -452,6 +459,7 @@ impl Wm {
                 Pending::Gesture(event) => self.gesture_event(event),
                 Pending::Repeat(crate::bindings::Bound::Action(action)) => self.run_action(action),
                 Pending::Repeat(crate::bindings::Bound::Script(call)) => self.scripts_call(&call),
+                Pending::Repeat(crate::bindings::Bound::Plugin { .. }) => {}
             }
         }
         // The first update brought back the windows the previous metator
@@ -468,6 +476,7 @@ impl Wm {
         // The scripts' hooks for what this update changed; their bindings.
         self.watchdog.step("the scripts' hooks");
         self.scripts_end(before, qh);
+        self.plugin_keys_end(qh);
         self.watchdog.step("the targets");
 
         for (&id, seat) in &mut self.mirror.seats {
@@ -495,6 +504,7 @@ impl Wm {
         self.drop_strips();
         self.sync_stack(&targets);
         self.sync_focus(&targets);
+        self.sync_remaps(&targets);
         self.sync_more(&targets, qh);
         self.watchdog.step("the model's effects");
         for effect in self.model.take_effects() {
@@ -1213,7 +1223,8 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
                 // Each output's transform and modes for the shell's state,
                 // and taskbars' requests as such (`crate::clients`).
                 use limen_window_manager_v1::Capabilities as C;
-                let wanted = C::OutputDetails | C::ToplevelManagement | C::EffectHooks;
+                let wanted =
+                    C::OutputDetails | C::ToplevelManagement | C::EffectHooks | C::KeyRemaps | C::CaptureIdentifiers;
                 let have = C::from_bits_truncate(bits) & wanted;
                 if !have.is_empty() {
                     wm.manager.enable_features(have);
@@ -1394,7 +1405,7 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
     );
 
     let policy = Policy::from_config(&options.config).unwrap_or_else(|e| {
-        tracing::warn!("{e}; using no rules and the default focus and pointer settings");
+        tracing::warn!("{e}; using the default rules, focus and pointer settings");
         Policy::default()
     });
     let wire_options = WireOptions {

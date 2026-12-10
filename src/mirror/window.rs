@@ -102,6 +102,9 @@ pub struct MirrorWindow {
     pub urgent: bool,
     /// The process of its client (`pid`), when limen knows it.
     pub pid: Option<u32>,
+    /// The identifier `ext-foreign-toplevel-list-v1` gives it
+    /// (`capture_identifier`): what the shell captures it by.
+    pub capture_id: Option<String>,
     /// The output its program was started from (`crate::launch`), read
     /// from the process when limen says the pid.
     pub launched_on: Option<String>,
@@ -129,6 +132,7 @@ impl MirrorWindow {
             icon_serial: 0,
             urgent: false,
             pid: None,
+            capture_id: None,
             launched_on: None,
             sent: Sent::default(),
         }
@@ -280,6 +284,7 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
             }
             Event::Modal { modal } => window.modal = modal != 0,
             // The client's credentials; a pid that is not one is no pid.
+            Event::CaptureIdentifier { identifier } => window.capture_id = Some(identifier),
             Event::Pid { pid, .. } => {
                 window.pid = u32::try_from(pid).ok().filter(|&p| p > 0);
                 window.launched_on = window.pid.and_then(crate::launch::of_process);

@@ -45,6 +45,18 @@ pub enum Inbound {
     },
     /// `clear-struts NAME`.
     ClearStruts(String),
+    /// `plugin-keys ...`: the enabled plugins' shortcuts, (chord, plugin,
+    /// action) each, registered in the next update.
+    PluginKeys(Vec<(victi_config::Chord, String, String)>),
+    /// `plugin-remaps ...`: the enabled plugins' key remap tables
+    /// (`crate::remaps`), given to limen from the next update on.
+    PluginRemaps(Vec<victi_config::plugin::remap::Table>),
+    /// `plugin-mode ...` or `plugin-mode-end ...`: a plugin's keyboard
+    /// mode (`chrome::keymode`), answered in the next update.
+    PluginMode(
+        crate::chrome::keymode::Request,
+        std::sync::mpsc::Sender<serde_json::Value>,
+    ),
     /// What held struts went (a process ended, a connection closed): they
     /// go.
     OwnerGone(crate::clients::Owner),

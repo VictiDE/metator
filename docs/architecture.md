@@ -57,6 +57,13 @@ metator/
       snap.rs          snap zones, the arrows between them, magnetic edges
     transition.rs      targets for a mode switch (later: for the overview)
     rules.rs           window rules: matching and merging
+    remaps.rs          plugins' key remap tables (`plugin-remaps`): the rules
+                       for the focused window (its app's, its layer's, the
+                       first plugin's first), given to limen with the focus
+                       (`set_key_remaps`); none while metator holds the
+                       keyboard or a protected prompt has the focus; layers
+                       switched on the plugin's shortcut; the panic
+                       combination (`key_panic`) drops them
     script/            the user's Luau scripts (docs/scripting.md)
       mod.rs           all scripts: loading, what they define, failures, the store
       engine.rs        one script: its sandboxed VM, budgets, the metator table
@@ -87,6 +94,10 @@ metator/
       switcher.rs  overview.rs  menu.rs   their state and layout (plain data)
       hold.rs          when the switcher and the overview get the keyboard,
                        and close without it
+      keymode.rs       a plugin's keyboard mode (`plugin-mode`): the keyboard
+                       held on a surface of metator's own, keys matched to the
+                       plugin's table, the bindings resting but the ones that
+                       cannot be inhibited
       settings.rs      [frames] of metator.toml as the chrome takes it, and the theme
       look.rs          the scenes in the applied look's style (a restyled copy)
       sizes.rs         the sizes the scenes decide, read from their lets
@@ -361,6 +372,8 @@ always_on_top = true             # kept above the other windows
 all_workspaces = true            # on every workspace of its output (and free)
 snap = "left"                    # its free geometry: "left" | "right" | "top-left" | "top-right" | "bottom-left" | "bottom-right" | "maximize"
 ```
+
+One more is not about placing: `secret = true` marks the windows it matches as never shown to a plugin. It is not applied at open like the others but read with every state (`rules::is_secret`, over the current rules and the window's app id and title now), so a rule added while the window is open counts at once; a password, polkit or secret prompt or a portal picker (victi-config's `PROTECTED_APPS`) is secret without a rule. The state says it per window (`windows[].secret`, docs/ipc.md), beside the window's capture identifier (`windows[].capture`, from limen's `limen_window_v1.capture_identifier`), which victi-shell's window thumbnails capture it by. victi-config's defaults are one `secret` rule per well-known password manager (`SECRET_APPS`); a file's own `[[rules]]` replace them.
 
 Regular expressions are compiled here, not in victi-config, which has no regex dependency and only checks their delimiters. So a configuration that victi-config accepts can still be refused by metator when an expression does not compile (`rules[N]: invalid regular expression ...`). It is then treated like any invalid file: at start metator uses the default configuration, on a reload it keeps the last good one, and the error is logged. A rule that matches every window is written `app_id = "*"` (victi-config requires a matcher).
 

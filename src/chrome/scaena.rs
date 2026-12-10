@@ -172,7 +172,14 @@ fn kinds_to_break() -> (Vec<Kind>, Vec<Kind>) {
     let Ok(list) = std::env::var(TEST_BREAK_VAR) else {
         return (Vec::new(), Vec::new());
     };
-    let all = [Kind::Frame, Kind::Menu, Kind::Switcher, Kind::Overview, Kind::Hint];
+    let all = [
+        Kind::Frame,
+        Kind::Menu,
+        Kind::Switcher,
+        Kind::Overview,
+        Kind::Hint,
+        Kind::Keymode,
+    ];
     let (mut broken, mut hung) = (Vec::new(), Vec::new());
     for item in list.split(',') {
         let (name, hang) = match item.trim().split_once(':') {
@@ -724,6 +731,8 @@ impl Stage for ScaenaStage {
             t.map(|t| Typed {
                 text: t.text,
                 composing: t.composing,
+                keysym: t.keysym,
+                base: t.base,
             })
             .unwrap_or_default()
         };

@@ -1086,6 +1086,23 @@ impl Wm {
         }
     }
 
+    /// A plugin's shortcut was pressed: its subscribers (the shell) hear
+    /// the action's name.
+    pub(crate) fn tell_plugin_key(&self, plugin: &str, action: &str) {
+        tracing::debug!("plugin shortcut: {plugin} {action}");
+        if let Some(server) = &self.wire.ipc {
+            server.plugin_key(plugin, action);
+        }
+    }
+
+    /// An event for the shell alone (a plugin's keyboard mode,
+    /// `chrome::keymode`), to every subscriber at once.
+    pub(crate) fn tell_shell(&self, event: serde_json::Value) {
+        if let Some(server) = &self.wire.ipc {
+            server.plugin_event(event);
+        }
+    }
+
     /// After `update_finish`: the shell learns the new state, and the
     /// bells rung.
     pub(crate) fn publish_state(&mut self) {
@@ -1105,6 +1122,16 @@ impl Wm {
             });
             state.overlays = self.chrome_overlays();
             state.corners = self.wire.corners.state();
+            // Each window's name in the capture protocols, for the shell's
+            // thumbnails (capability `capture_identifiers`).
+            for entry in &mut state.windows {
+                entry.capture = self
+                    .mirror
+                    .windows
+                    .values()
+                    .find(|w| w.identifier.is_some() && w.identifier == entry.id)
+                    .and_then(|w| w.capture_id.clone());
+            }
             // What limen says of each output beyond the model's (capability
             // `output_details`).
             for output in &mut state.outputs {
@@ -1272,6 +1299,20 @@ impl Wm {
                         tracing::warn!("limen.toml not applied, keeping the last good [motion]: {e}");
                     }
                 },
+                Inbound::PluginMode(request, reply) => {
+                    self.keymode_request(request, reply);
+                    dirty = true;
+                }
+                Inbound::PluginKeys(keys) => {
+                    tracing::info!("ipc: {} plugin shortcuts", keys.len());
+                    self.plugin_keys = Some(keys);
+                    dirty = true;
+                }
+                Inbound::PluginRemaps(tables) => {
+                    tracing::info!("ipc: {} plugin key remap tables", tables.len());
+                    self.remaps.set(tables);
+                    dirty = true;
+                }
                 message @ (Inbound::ScriptsChanged | Inbound::ScriptTimer | Inbound::Script(..)) => {
                     dirty |= self.scripts_inbound(message);
                 }
