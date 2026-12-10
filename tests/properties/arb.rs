@@ -925,6 +925,7 @@ pub fn rule() -> impl Strategy<Value = Rule> {
                     always_on_top,
                     all_workspaces,
                     snap,
+                    secret: None,
                     effects: Default::default(),
                 }
             },

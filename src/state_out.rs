@@ -173,6 +173,15 @@ pub struct WindowEntry {
     /// the more recent; 0 for a window that never had it. Sorting by it
     /// gives the most recently used order (across workspaces and outputs).
     pub focused_at: u64,
+    /// Its content must never be shown or sampled by plugins: a window
+    /// rule says `secret = true`, or it is a password, polkit or secret
+    /// prompt or a portal picker (`crate::rules::is_secret`).
+    pub secret: bool,
+    /// The identifier the compositor's capture protocols give it
+    /// (`limen_window_v1.capture_identifier`), for the shell's thumbnails;
+    /// none until the compositor said it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub capture: Option<String>,
 }
 
 /// A window, as the shell names it.
@@ -454,6 +463,8 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
                     scratchpad: window.scratch,
                     pid: window.info.pid,
                     focused_at: window.focused_at,
+                    secret: crate::rules::is_secret(model.rules(), &window.info),
+                    capture: None,
                 });
             }
         }

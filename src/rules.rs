@@ -156,6 +156,10 @@ pub struct Rule {
     /// Effects over the window (`crate::effects`). Unlike the rest, they
     /// follow the configuration: applied at every update, not once.
     pub effects: crate::effects::EffectRule,
+    /// Its content is never shown or sampled by plugins (window
+    /// thumbnails, the screen's colours). Like the effects, it follows the
+    /// window's app id and title at every update.
+    pub secret: Option<bool>,
 }
 
 impl Rule {
@@ -217,6 +221,22 @@ pub fn resolve(rules: &[Rule], info: &WindowInfo) -> Resolved {
     out
 }
 
+/// Whether plugins must never see this window's content: the last rule
+/// that matches it and says `secret` decides; a password, polkit or secret
+/// prompt or a portal picker (victi-config's `plugin::keys::protected_app`)
+/// is secret whatever the rules say.
+pub fn is_secret(rules: &[Rule], info: &WindowInfo) -> bool {
+    if victi_config::plugin::keys::protected_app(info.app_id.as_deref().unwrap_or("")) {
+        return true;
+    }
+    rules
+        .iter()
+        .rev()
+        .find(|r| r.secret.is_some() && r.matches(info))
+        .and_then(|r| r.secret)
+        .unwrap_or(false)
+}
+
 /// The effect keys of the rules that match a window, merged.
 pub fn resolve_effects(rules: &[Rule], info: &WindowInfo) -> crate::effects::EffectRule {
     let mut out = crate::effects::EffectRule::default();
@@ -229,6 +249,36 @@ pub fn resolve_effects(rules: &[Rule], info: &WindowInfo) -> crate::effects::Eff
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `secret`: the last matching rule that says it decides, following
+    /// the title; the protected prompts are secret whatever the rules say.
+    #[test]
+    fn secret_windows_by_rule_and_the_protected_prompts_always() {
+        let info = |app: &str, title: &str| WindowInfo {
+            app_id: Some(app.into()),
+            title: Some(title.into()),
+            ..WindowInfo::default()
+        };
+        let rule = |app: &str, title: Option<&str>, secret: bool| Rule {
+            app_id: Some(Pattern::parse(app).unwrap()),
+            title: title.map(|t| Pattern::parse(t).unwrap()),
+            secret: Some(secret),
+            ..Rule::default()
+        };
+        let rules = vec![
+            rule("org.keepassxc.KeePassXC", None, true),
+            rule("firefox", Some("/Private Browsing/"), true),
+            rule("org.keepassxc.KeePassXC", Some("About*"), false),
+        ];
+        assert!(is_secret(&rules, &info("org.keepassxc.KeePassXC", "db.kdbx")));
+        assert!(!is_secret(&rules, &info("org.keepassxc.KeePassXC", "About KeePassXC")));
+        assert!(!is_secret(&rules, &info("firefox", "News")));
+        assert!(is_secret(&rules, &info("firefox", "News - Private Browsing")));
+        assert!(!is_secret(&[], &info("foot", "~")));
+        for app in ["gcr-prompter", "pinentry-qt", "polkit-gnome-authentication-agent-1"] {
+            assert!(is_secret(&[rule(app, None, false)], &info(app, "")), "{app}");
+        }
+    }
 
     #[test]
     fn globs_match_the_whole_value() {

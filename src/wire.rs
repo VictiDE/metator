@@ -1122,6 +1122,16 @@ impl Wm {
             });
             state.overlays = self.chrome_overlays();
             state.corners = self.wire.corners.state();
+            // Each window's name in the capture protocols, for the shell's
+            // thumbnails (capability `capture_identifiers`).
+            for entry in &mut state.windows {
+                entry.capture = self
+                    .mirror
+                    .windows
+                    .values()
+                    .find(|w| w.identifier.is_some() && w.identifier == entry.id)
+                    .and_then(|w| w.capture_id.clone());
+            }
             // What limen says of each output beyond the model's (capability
             // `output_details`).
             for output in &mut state.outputs {

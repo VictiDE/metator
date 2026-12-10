@@ -1223,7 +1223,8 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
                 // Each output's transform and modes for the shell's state,
                 // and taskbars' requests as such (`crate::clients`).
                 use limen_window_manager_v1::Capabilities as C;
-                let wanted = C::OutputDetails | C::ToplevelManagement | C::EffectHooks | C::KeyRemaps;
+                let wanted =
+                    C::OutputDetails | C::ToplevelManagement | C::EffectHooks | C::KeyRemaps | C::CaptureIdentifiers;
                 let have = C::from_bits_truncate(bits) & wanted;
                 if !have.is_empty() {
                     wm.manager.enable_features(have);
@@ -1404,7 +1405,7 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
     );
 
     let policy = Policy::from_config(&options.config).unwrap_or_else(|e| {
-        tracing::warn!("{e}; using no rules and the default focus and pointer settings");
+        tracing::warn!("{e}; using the default rules, focus and pointer settings");
         Policy::default()
     });
     let wire_options = WireOptions {

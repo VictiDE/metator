@@ -75,7 +75,12 @@ pub struct Policy {
 impl Default for Policy {
     fn default() -> Self {
         Policy {
-            rules: Vec::new(),
+            // The default rules: the password managers' windows, secret
+            // (plain globs: they always compile).
+            rules: victi_config::default_rules()
+                .iter()
+                .filter_map(|r| rule(r).ok())
+                .collect(),
             focus: FocusPolicy::default(),
             pointer_bindings: default_pointer_bindings(),
             effects: Default::default(),
@@ -131,6 +136,7 @@ fn rule(rule: &victi_config::Rule) -> Result<Rule, String> {
         always_on_top: rule.always_on_top,
         all_workspaces: rule.all_workspaces,
         snap: rule.snap.map(Into::into),
+        secret: rule.secret,
         effects: crate::effects::EffectRule {
             inactive_opacity: rule.inactive_opacity,
             blur: rule.blur,
