@@ -122,7 +122,7 @@ impl Session {
 /// happen: the threads, descriptors and compositor objects metator has once
 /// those renders are done are counted against those before the burst.
 #[test]
-fn the_soaks_u1_sequence_keeps_metator() {
+fn a_burst_of_late_first_frames_and_a_theme_change_keeps_metator() {
     let Some((bin, scenes)) = setup() else {
         return;
     };
@@ -203,7 +203,7 @@ fn the_soaks_u1_sequence_keeps_metator() {
     let awaited = count_in(&s.out, "metator.log", "had not let go of");
     let (longest, stuck) = watchdog(&s.out, "metator.log");
     eprintln!(
-        "U1 replay: longest update metator reported {}, limen's in_update longest {} ms ({samples} samples); \
+        "replay: longest update metator reported {}, limen's in_update longest {} ms ({samples} samples); \
          `did not let go` {let_go_late} times, `had not let go` {awaited} times; \
          metator threads {} -> {}, descriptors {} -> {}; its objects in limen {objects_before} -> {objects_after}",
         longest.map_or("under 500 ms".into(), |ms| format!("{ms} ms")),
