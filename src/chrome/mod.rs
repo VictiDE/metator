@@ -129,7 +129,8 @@ pub struct ChromeOptions {
 /// A message for the chrome from another thread (through the inbox).
 #[derive(Debug, Clone)]
 pub enum ChromeMessage {
-    Appearance(ConfigEvent<SharedConfig>),
+    /// victi.toml read again (boxed: it is large, and rare).
+    Appearance(Box<ConfigEvent<SharedConfig>>),
     /// A timer ran out: a stopped scene may start again, a window held
     /// for its frame waited long enough.
     Wake,
@@ -914,7 +915,7 @@ impl Wm {
                 "metator-theme",
                 Box::new(move || {
                     for e in events {
-                        if !sender.send(crate::inbox::Inbound::Chrome(ChromeMessage::Appearance(e))) {
+                        if !sender.send(crate::inbox::Inbound::Chrome(ChromeMessage::Appearance(Box::new(e)))) {
                             return;
                         }
                     }
@@ -1004,8 +1005,13 @@ impl Wm {
 
     /// A message from the inbox.
     pub(crate) fn chrome_message(&mut self, message: ChromeMessage) {
-        match message {
-            ChromeMessage::Appearance(ConfigEvent::Updated(shared)) => {
+        // victi.toml read again, or (none) a wake-up.
+        let appearance = match message {
+            ChromeMessage::Appearance(e) => Some(*e),
+            ChromeMessage::Wake => None,
+        };
+        match appearance {
+            Some(ConfigEvent::Updated(shared)) => {
                 // The plugins' scripts: loaded again in the next update when
                 // what is enabled (or its options) changed.
                 if let Some(scripts) = self.model.scripts().cloned()
@@ -1031,10 +1037,10 @@ impl Wm {
                     self.chrome_restyle();
                 }
             }
-            ChromeMessage::Appearance(ConfigEvent::Failed(e)) => {
+            Some(ConfigEvent::Failed(e)) => {
                 tracing::warn!("victi.toml not applied, keeping the last good one: {e}")
             }
-            ChromeMessage::Wake => {
+            None => {
                 if self.chrome.timer.is_some_and(|t| t <= Instant::now()) {
                     self.chrome.timer = None;
                 }
