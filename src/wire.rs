@@ -1095,6 +1095,14 @@ impl Wm {
         }
     }
 
+    /// An event for the shell alone (a plugin's keyboard mode,
+    /// `chrome::keymode`), to every subscriber at once.
+    pub(crate) fn tell_shell(&self, event: serde_json::Value) {
+        if let Some(server) = &self.wire.ipc {
+            server.plugin_event(event);
+        }
+    }
+
     /// After `update_finish`: the shell learns the new state, and the
     /// bells rung.
     pub(crate) fn publish_state(&mut self) {
@@ -1281,6 +1289,10 @@ impl Wm {
                         tracing::warn!("limen.toml not applied, keeping the last good [motion]: {e}");
                     }
                 },
+                Inbound::PluginMode(request, reply) => {
+                    self.keymode_request(request, reply);
+                    dirty = true;
+                }
                 Inbound::PluginKeys(keys) => {
                     tracing::info!("ipc: {} plugin shortcuts", keys.len());
                     self.plugin_keys = Some(keys);

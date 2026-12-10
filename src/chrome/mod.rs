@@ -44,6 +44,7 @@
 pub mod geometry;
 pub mod hold;
 pub mod icons;
+pub mod keymode;
 pub mod keys;
 pub mod look;
 pub mod lookup;
@@ -144,6 +145,7 @@ pub(crate) enum Part {
     Backdrop,
     Overlay,
     Hint,
+    Keymode,
 }
 
 impl std::fmt::Display for Part {
@@ -155,6 +157,7 @@ impl std::fmt::Display for Part {
             Part::Backdrop => f.write_str("overview's backdrop"),
             Part::Overlay => f.write_str("overview's overlay"),
             Part::Hint => f.write_str("drop hint"),
+            Part::Keymode => f.write_str("keyboard mode's surface"),
         }
     }
 }
@@ -444,6 +447,8 @@ pub struct Chrome {
     restore_motion: Vec<WindowId>,
     springs_due: Vec<WindowId>,
     hint: Option<Shell>,
+    /// A plugin's keyboard mode ([`keymode`]).
+    pub(crate) keymode: keymode::KeyMode,
     /// Asked for, applied at the next update.
     pub(crate) actions: Vec<ChromeAction>,
     closes: Vec<WindowId>,
@@ -661,6 +666,7 @@ impl Chrome {
             restore_motion: Vec::new(),
             springs_due: Vec::new(),
             hint: None,
+            keymode: keymode::KeyMode::default(),
             actions: Vec::new(),
             closes: Vec::new(),
             pending_settings: None,
@@ -1216,6 +1222,9 @@ impl Wm {
         if c.hint.as_ref().is_some_and(|s| s.scene == scene) {
             return Some(Part::Hint);
         }
+        if c.keymode.shell.as_ref().is_some_and(|s| s.scene == scene) {
+            return Some(Part::Keymode);
+        }
         None
     }
 
@@ -1338,6 +1347,15 @@ impl Wm {
                     h.shell.destroy();
                     h.surface.destroy();
                 }
+            }
+            // A mode is not started again: it ends.
+            Part::Keymode => {
+                if let Some(h) = self.chrome.keymode.shell.take() {
+                    h.node.destroy();
+                    h.shell.destroy();
+                    h.surface.destroy();
+                }
+                self.chrome.keymode.ending = Some(keymode::Why::NoKeyboard);
             }
         }
         if had_keyboard {
@@ -1768,6 +1786,8 @@ impl Wm {
             self.sync_switcher(qh);
             self.watchdog.step("the drop hint");
             self.sync_hint(qh);
+            self.watchdog.step("the keyboard mode");
+            self.sync_keymode(qh);
             self.chrome.theme_changed = false;
         }
         let mut refeed = false;
@@ -2505,6 +2525,7 @@ impl Wm {
         self.chrome.switcher_focused
             || self.chrome.overview_surfaces.as_ref().is_some_and(|s| s.focused)
             || self.chrome.menu.as_ref().is_some_and(|m| m.focused)
+            || self.keymode_focused()
     }
 
     /// Gives the keyboard to one of metator's shell surfaces.
@@ -3630,6 +3651,7 @@ impl Wm {
         match owner {
             Some(input::Owner::Switcher) => self.chrome.switcher_hold.entered(),
             Some(input::Owner::Overview) => self.chrome.overview_hold.entered(),
+            Some(input::Owner::Keymode) => self.keymode_entered(),
             _ => {}
         }
     }
@@ -3920,6 +3942,15 @@ impl Wm {
         if self.chrome.hint.as_ref().is_some_and(|s| &s.surface == surface) {
             return Some(input::Owner::Hint);
         }
+        if self
+            .chrome
+            .keymode
+            .shell
+            .as_ref()
+            .is_some_and(|s| &s.surface == surface)
+        {
+            return Some(input::Owner::Keymode);
+        }
         None
     }
 
@@ -3949,6 +3980,7 @@ impl Wm {
                 .and_then(|s| s.backdrop.as_ref())
                 .map(|s| (s.scene, 0)),
             input::Owner::Hint => self.chrome.hint.as_ref().map(|s| (s.scene, 0)),
+            input::Owner::Keymode => self.chrome.keymode.shell.as_ref().map(|s| (s.scene, 0)),
         }
     }
 

@@ -104,6 +104,9 @@ struct Registered {
     /// repeat, not at the lock screen).
     repeat: bool,
     when_locked: bool,
+    /// It cannot be inhibited (`allow_inhibiting = false`): it stays on in
+    /// a plugin's keyboard mode too.
+    keep_in_mode: bool,
 }
 
 /// A binding whose key is held and which repeats.
@@ -156,6 +159,9 @@ pub struct KeyBindings {
     /// [`set_escape`]: KeyBindings::set_escape
     escape: Vec<(SeatId, LimenKeyBindingV1)>,
     escape_on: bool,
+    /// A plugin's keyboard mode holds the keyboard
+    /// ([`KeyBindings::set_mode_layer`]).
+    mode_layer: bool,
 }
 
 /// One binding as registered: chord, what it runs, its switches.
@@ -195,6 +201,7 @@ impl KeyBindings {
             locked: false,
             escape: Vec::new(),
             escape_on: false,
+            mode_layer: false,
         }
     }
 
@@ -284,7 +291,9 @@ impl KeyBindings {
                 continue;
             };
             let proxy = seat.get_key_binding(keysym, Modifiers::from_bits_truncate(modifiers), qh, ());
-            proxy.enable();
+            if !self.mode_layer || entry.not_inhibitable {
+                proxy.enable();
+            }
             // `allow_when_locked` and `allow_inhibiting` are the
             // compositor's to apply (limen's docs/lock-security.md); none
             // is its default.
@@ -301,6 +310,7 @@ impl KeyBindings {
                     modifiers,
                     repeat: entry.repeat,
                     when_locked: entry.when_locked,
+                    keep_in_mode: entry.not_inhibitable,
                 },
             );
         }
@@ -330,6 +340,33 @@ impl KeyBindings {
                 proxy.disable();
             }
         }
+    }
+
+    /// A plugin's keyboard mode holds the keyboard (`chrome::keymode`), or
+    /// gave it back: the mode is a layer above the bindings, so every
+    /// binding steps aside but those that cannot be inhibited (the lock,
+    /// the session menu, the way out of a window that takes every key);
+    /// a repeat running stops. Enabling is update state: inside an update.
+    pub fn set_mode_layer(&mut self, on: bool) {
+        if self.mode_layer == on {
+            return;
+        }
+        self.mode_layer = on;
+        if on {
+            self.stop_repeat("a keyboard mode took the keyboard");
+        }
+        for r in self.registered.values().filter(|r| !r.keep_in_mode) {
+            if on {
+                r.proxy.disable();
+            } else {
+                r.proxy.enable();
+            }
+        }
+    }
+
+    /// Whether a keyboard mode has the bindings stepped aside.
+    pub fn mode_layer(&self) -> bool {
+        self.mode_layer
     }
 
     /// Whether this binding is the Escape of [`KeyBindings::set_escape`].
@@ -466,6 +503,11 @@ impl KeyBindings {
         let r = self.registered.get(id)?;
         if self.locked && !r.when_locked {
             tracing::debug!("binding pressed while the session is locked: ignored");
+            return None;
+        }
+        // Pressed before limen applied the disabling update.
+        if self.mode_layer && !r.keep_in_mode {
+            tracing::debug!("binding pressed during a keyboard mode: ignored");
             return None;
         }
         if r.repeat && self.repeat.rate > 0 {
@@ -633,5 +675,38 @@ mod plugin_tests {
             .find(|x| matches!(x.action, Bound::Plugin { .. }))
             .unwrap();
         assert!(!entry.repeat && !entry.when_locked && !entry.not_inhibitable);
+    }
+
+    /// During a plugin's keyboard mode only the bindings that cannot be
+    /// inhibited stay (`set_mode_layer` keeps those `not_inhibitable`): of
+    /// the defaults, the lock, the session menu and the inhibitor's switch;
+    /// never a plugin's or a script's.
+    #[test]
+    fn a_mode_keeps_only_the_keys_that_cannot_be_inhibited() {
+        let mut b = KeyBindings::new(victi_config::MetatorConfig::default().bindings);
+        b.plugins = vec![(
+            "Super+Alt+G".parse().unwrap(),
+            Bound::Plugin {
+                plugin: "org.x".into(),
+                action: "go".into(),
+            },
+        )];
+        let kept: Vec<Entry> = b.entries().into_iter().filter(|e| e.not_inhibitable).collect();
+        assert!(!kept.is_empty());
+        for e in &kept {
+            match &e.action {
+                Bound::Action(Action::ToggleKeyboardShortcutsInhibit) => {}
+                Bound::Action(Action::Spawn { command }) => {
+                    let line = command.join(" ");
+                    assert!(line.contains("victi-lock") || line.contains("session"), "{line}");
+                }
+                other => panic!("{other:?} stays during a mode"),
+            }
+        }
+        assert!(
+            kept.iter()
+                .any(|e| matches!(e.action, Bound::Action(Action::ToggleKeyboardShortcutsInhibit)))
+        );
+        assert!(kept.iter().any(|e| matches!(&e.action, Bound::Action(Action::Spawn { command }) if command.join(" ").contains("victi-lock"))));
     }
 }

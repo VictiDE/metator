@@ -87,6 +87,10 @@ metator/
       switcher.rs  overview.rs  menu.rs   their state and layout (plain data)
       hold.rs          when the switcher and the overview get the keyboard,
                        and close without it
+      keymode.rs       a plugin's keyboard mode (`plugin-mode`): the keyboard
+                       held on a surface of metator's own, keys matched to the
+                       plugin's table, the bindings resting but the ones that
+                       cannot be inhibited
       settings.rs      [frames] of metator.toml as the chrome takes it, and the theme
       look.rs          the scenes in the applied look's style (a restyled copy)
       sizes.rs         the sizes the scenes decide, read from their lets

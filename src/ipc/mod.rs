@@ -91,6 +91,10 @@ pub enum Request {
     /// shortcuts (the shell's, which has checked them against every other
     /// binding); a chord the configuration or a script uses stays theirs.
     PluginKeys(Vec<(victi_config::Chord, String, String)>),
+    /// `plugin-mode PLUGIN TIMEOUT_MS end|swallow [KEY ACTION]...` and
+    /// `plugin-mode-end PLUGIN|*`: a plugin's keyboard mode, from the shell
+    /// (`chrome::keymode`); answered by the main loop.
+    PluginMode(crate::chrome::keymode::Request),
     /// `corner trigger OUTPUT CORNER`: runs that hot corner now, as if the
     /// pointer had rested there (for tests); answered by the main loop.
     Corner(String, victi_config::Corner),
@@ -440,6 +444,14 @@ pub fn parse(line: &str) -> Result<Request, String> {
             }
             Ok(Request::PluginKeys(keys))
         }
+        "plugin-mode" => crate::chrome::keymode::Spec::parse(rest)
+            .map(|s| Request::PluginMode(crate::chrome::keymode::Request::Enter(s))),
+        "plugin-mode-end" => match rest {
+            [plugin] => Ok(Request::PluginMode(crate::chrome::keymode::Request::End(
+                plugin.clone(),
+            ))),
+            _ => Err("usage: plugin-mode-end PLUGIN|*".into()),
+        },
         "script" => {
             use crate::inbox::ScriptRequest;
             let request = match rest {
@@ -623,6 +635,14 @@ impl Server {
     /// subscriber at once (the shell hands it to the plugin).
     pub fn plugin_key(&self, plugin: &str, action: &str) {
         let line = json!({ "event": "plugin-key", "plugin": plugin, "action": action }).to_string();
+        let mut inner = self.shared.inner.lock().expect("ipc state lock");
+        inner.subscribers.retain(|tx| offer(tx, &line));
+    }
+
+    /// An event for the shell (a plugin's keyboard mode): to every
+    /// subscriber at once.
+    pub fn plugin_event(&self, event: Value) {
+        let line = event.to_string();
         let mut inner = self.shared.inner.lock().expect("ipc state lock");
         inner.subscribers.retain(|tx| offer(tx, &line));
     }
@@ -886,6 +906,15 @@ fn serve_connection(stream: UnixStream, shared: &Shared, owner: crate::clients::
                 let (tx, rx) = mpsc::channel();
                 if shared.inbox.send(Inbound::Corner(output, corner, tx)) {
                     rx.recv_timeout(std::time::Duration::from_secs(10))
+                        .unwrap_or_else(|_| json!({ "ok": false, "error": "metator did not answer" }))
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
+            Ok(Request::PluginMode(request)) => {
+                let (tx, rx) = mpsc::channel();
+                if shared.inbox.send(Inbound::PluginMode(request, tx)) {
+                    rx.recv_timeout(std::time::Duration::from_secs(5))
                         .unwrap_or_else(|_| json!({ "ok": false, "error": "metator did not answer" }))
                 } else {
                     json!({ "ok": false, "error": "metator is shutting down" })

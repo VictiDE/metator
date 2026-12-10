@@ -48,6 +48,12 @@ pub enum Inbound {
     /// `plugin-keys ...`: the enabled plugins' shortcuts, (chord, plugin,
     /// action) each, registered in the next update.
     PluginKeys(Vec<(victi_config::Chord, String, String)>),
+    /// `plugin-mode ...` or `plugin-mode-end ...`: a plugin's keyboard
+    /// mode (`chrome::keymode`), answered in the next update.
+    PluginMode(
+        crate::chrome::keymode::Request,
+        std::sync::mpsc::Sender<serde_json::Value>,
+    ),
     /// What held struts went (a process ended, a connection closed): they
     /// go.
     OwnerGone(crate::clients::Owner),
