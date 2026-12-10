@@ -23,8 +23,7 @@
 //! binding of metator.toml, of the scripts and of the plugins is disabled,
 //! except those that cannot be inhibited (the lock, the session menu, the
 //! way out of a window that takes every key: `allow_inhibiting = false`).
-//! limen's own keys (VT switching, the remap panic combination) never pass
-//! through metator.
+//! limen's own keys (VT switching) never pass through metator.
 //!
 //! It never starts while the session is locked, while another mode is on
 //! (the first wins), while the switcher, the overview or a window menu is
