@@ -158,6 +158,8 @@ pub enum Why {
     Ended,
     /// Its surface did not draw or did not get the keyboard.
     NoKeyboard,
+    /// The panic combination (Ctrl+Alt+Shift+Escape).
+    Panic,
 }
 
 impl Why {
@@ -171,6 +173,7 @@ impl Why {
             Why::Protected => "protected",
             Why::Ended => "ended",
             Why::NoKeyboard => "no-keyboard",
+            Why::Panic => "panic",
         }
     }
 }

@@ -1298,6 +1298,11 @@ impl Wm {
                     self.plugin_keys = Some(keys);
                     dirty = true;
                 }
+                Inbound::PluginRemaps(tables) => {
+                    tracing::info!("ipc: {} plugin key remap tables", tables.len());
+                    self.remaps.set(tables);
+                    dirty = true;
+                }
                 message @ (Inbound::ScriptsChanged | Inbound::ScriptTimer | Inbound::Script(..)) => {
                     dirty |= self.scripts_inbound(message);
                 }

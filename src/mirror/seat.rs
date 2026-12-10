@@ -30,6 +30,8 @@ pub struct MirrorSeat {
     /// The lock keys that are on (`keyboard_locks`: 1 Caps Lock, 2 Num
     /// Lock).
     pub locks: u32,
+    /// The key remaps last given (`set_key_remaps`), as sent.
+    pub sent_remaps: Option<Vec<u8>>,
 }
 
 impl Mirror {
@@ -48,6 +50,7 @@ impl Mirror {
                 layouts: Vec::new(),
                 layout: None,
                 locks: 0,
+                sent_remaps: None,
             },
         );
         id
@@ -119,6 +122,9 @@ impl Dispatch<LimenSeatV1, ()> for Wm {
                 };
                 wm.wire.corners.report(region, block, std::time::Instant::now());
             }
+            // The panic combination: plugins' remaps and keyboard mode
+            // dropped until the shell sends them again (`crate::remaps`).
+            Event::KeyPanic => wm.key_panic(),
             Event::PointerWindow { window } => {
                 let under = window.and_then(|w| wm.mirror.window_id(&w.id()));
                 if let Some(seat) = wm.mirror.seats.get_mut(&id) {

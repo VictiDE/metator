@@ -91,6 +91,10 @@ pub enum Request {
     /// shortcuts (the shell's, which has checked them against every other
     /// binding); a chord the configuration or a script uses stays theirs.
     PluginKeys(Vec<(victi_config::Chord, String, String)>),
+    /// `plugin-remaps [PLUGIN APP LAYER[@ACTION] FROM>TO,…]…`: the enabled
+    /// plugins' approved key remap tables, from the shell
+    /// (`crate::remaps`); none: there are none.
+    PluginRemaps(Vec<victi_config::plugin::remap::Table>),
     /// `plugin-mode PLUGIN TIMEOUT_MS end|swallow [KEY ACTION]...` and
     /// `plugin-mode-end PLUGIN|*`: a plugin's keyboard mode, from the shell
     /// (`chrome::keymode`); answered by the main loop.
@@ -444,6 +448,7 @@ pub fn parse(line: &str) -> Result<Request, String> {
             }
             Ok(Request::PluginKeys(keys))
         }
+        "plugin-remaps" => victi_config::plugin::remap::parse_wire(rest).map(Request::PluginRemaps),
         "plugin-mode" => crate::chrome::keymode::Spec::parse(rest)
             .map(|s| Request::PluginMode(crate::chrome::keymode::Request::Enter(s))),
         "plugin-mode-end" => match rest {
@@ -927,6 +932,13 @@ fn serve_connection(stream: UnixStream, shared: &Shared, owner: crate::clients::
                     json!({ "ok": false, "error": "metator is shutting down" })
                 }
             }
+            Ok(Request::PluginRemaps(tables)) => {
+                if shared.inbox.send(Inbound::PluginRemaps(tables)) {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
             Ok(Request::Script(request)) => {
                 let (tx, rx) = mpsc::channel();
                 if shared.inbox.send(Inbound::Script(request, tx)) {
@@ -1001,6 +1013,30 @@ mod tests {
         assert!(parse("plugin-keys Hyper+Q org.x a").is_err());
         let many = "Super+Q p a ".repeat(257);
         assert!(parse(&format!("plugin-keys {many}")).is_err());
+    }
+
+    /// The shell's remap tables: groups of four words, checked again here
+    /// (no reserved combination, no modifier key, a layer with its action).
+    #[test]
+    fn plugin_remaps_parse_as_groups() {
+        match parse("plugin-remaps org.x * base CapsLock>Escape,Ctrl+h>BackSpace org.x * nav@nav h>Left").unwrap() {
+            Request::PluginRemaps(t) => {
+                assert_eq!(t.len(), 2);
+                assert_eq!(t[1].action.as_deref(), Some("nav"));
+                assert_eq!(t[0].rules.len(), 2);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(matches!(parse("plugin-remaps").unwrap(), Request::PluginRemaps(t) if t.is_empty()));
+        for bad in [
+            "plugin-remaps org.x * base",
+            "plugin-remaps org.x * base Ctrl+Alt+Delete>a",
+            "plugin-remaps org.x * base a>Super+l",
+            "plugin-remaps org.x * base Shift_L>a",
+            "plugin-remaps org.x * base Escape>a",
+        ] {
+            assert!(parse(bad).is_err(), "{bad}");
+        }
     }
 
     #[test]

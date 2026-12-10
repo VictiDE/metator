@@ -298,6 +298,8 @@ pub struct Wm {
     /// The plugins' shortcuts the shell sent last (`plugin-keys`), until
     /// the next update registers them.
     pub(crate) plugin_keys: Option<Vec<(victi_config::Chord, String, String)>>,
+    /// The plugins' key remap tables (`crate::remaps`).
+    pub(crate) remaps: crate::remaps::Remaps,
 }
 
 impl Wm {
@@ -349,6 +351,7 @@ impl Wm {
             script: crate::script::glue::Glue::default(),
             watchdog: Watchdog::new(),
             plugin_keys: None,
+            remaps: crate::remaps::Remaps::default(),
             config,
             pending_config: None,
             spawn,
@@ -501,6 +504,7 @@ impl Wm {
         self.drop_strips();
         self.sync_stack(&targets);
         self.sync_focus(&targets);
+        self.sync_remaps(&targets);
         self.sync_more(&targets, qh);
         self.watchdog.step("the model's effects");
         for effect in self.model.take_effects() {
@@ -1219,7 +1223,7 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
                 // Each output's transform and modes for the shell's state,
                 // and taskbars' requests as such (`crate::clients`).
                 use limen_window_manager_v1::Capabilities as C;
-                let wanted = C::OutputDetails | C::ToplevelManagement | C::EffectHooks;
+                let wanted = C::OutputDetails | C::ToplevelManagement | C::EffectHooks | C::KeyRemaps;
                 let have = C::from_bits_truncate(bits) & wanted;
                 if !have.is_empty() {
                     wm.manager.enable_features(have);

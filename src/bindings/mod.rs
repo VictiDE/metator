@@ -590,6 +590,11 @@ impl Wm {
             // Only the action's name, to the shell (never repeated: a
             // plugin's binding has no repeat).
             Bound::Plugin { plugin, action } => {
+                // A layer of its remaps switched here, so it works while the
+                // plugin's process does not (`crate::remaps`).
+                if self.remaps.shortcut(&plugin, &action) {
+                    self.manager.update_dirty();
+                }
                 self.tell_plugin_key(&plugin, &action);
                 return;
             }

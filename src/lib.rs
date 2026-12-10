@@ -39,6 +39,7 @@ pub mod mirror;
 pub mod model;
 pub mod motion;
 pub mod policy;
+pub mod remaps;
 pub mod resume_file;
 pub mod rules;
 pub mod script;

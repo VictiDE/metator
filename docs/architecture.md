@@ -57,6 +57,13 @@ metator/
       snap.rs          snap zones, the arrows between them, magnetic edges
     transition.rs      targets for a mode switch (later: for the overview)
     rules.rs           window rules: matching and merging
+    remaps.rs          plugins' key remap tables (`plugin-remaps`): the rules
+                       for the focused window (its app's, its layer's, the
+                       first plugin's first), given to limen with the focus
+                       (`set_key_remaps`); none while metator holds the
+                       keyboard or a protected prompt has the focus; layers
+                       switched on the plugin's shortcut; the panic
+                       combination (`key_panic`) drops them
     script/            the user's Luau scripts (docs/scripting.md)
       mod.rs           all scripts: loading, what they define, failures, the store
       engine.rs        one script: its sandboxed VM, budgets, the metator table
