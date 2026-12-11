@@ -3235,6 +3235,11 @@ impl Model {
             return;
         }
         self.focus_workspace(n);
+        // The sticky windows come along now, not at the next update: the
+        // workspace one of them leaves empty goes, and the places noted
+        // below are those that remain (else the same binding again counted
+        // without it and landed on the next one).
+        self.settle_sticky();
         let output = &mut self.outputs[o];
         output.numbered = output.active_workspace().map(|w| workspace::Numbered {
             n,

@@ -486,6 +486,39 @@ fn focus_workspace_again_after_the_places_moved_is_the_place_now() {
     assert_eq!(shown(&model, 0), 1);
 }
 
+/// A sticky window alone on the workspace the binding leaves comes along,
+/// and that workspace, empty now, goes: the binding again still lands
+/// where it landed (found by the property that stating a fact twice is
+/// stating it once). Its places are those left once the window came along.
+#[test]
+fn focus_workspace_twice_lands_where_it_landed_with_a_sticky_window_along() {
+    let mut model = model(Mode::Scrolling);
+    // 1: window 1, sticky, shown; 2: window 2; 3: empty.
+    add(&mut model, 1);
+    command(&mut model, Command::SwitchWorkspace(Vertical::Down));
+    add(&mut model, 2);
+    command(&mut model, Command::FocusWorkspace(1));
+    command(&mut model, Command::FocusWindow(w(1)));
+    command(&mut model, Command::ToggleSticky);
+    model.targets();
+    assert!(model.window(w(1)).unwrap().sticky);
+    let second = model.outputs()[0].workspaces[1].id;
+
+    command(&mut model, Command::FocusWorkspace(2));
+    model.targets();
+    assert_eq!(model.outputs()[0].active_workspace().unwrap().id, second);
+    // The first one, left empty by the sticky window, went.
+    assert_eq!(model.outputs()[0].workspaces.len(), 2);
+    command(&mut model, Command::FocusWorkspace(2));
+    let targets = model.targets();
+    assert_eq!(
+        model.outputs()[0].active_workspace().unwrap().id,
+        second,
+        "the same binding again lands on the same workspace"
+    );
+    assert!(visible(&targets, 1) && visible(&targets, 2));
+}
+
 // 7. No tile collapses to nothing ---------------------------------------
 
 /// A narrow output with large gaps: columns of a tenth of its width would
