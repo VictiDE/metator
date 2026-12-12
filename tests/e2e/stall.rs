@@ -140,7 +140,7 @@ fn no_update_stays_open_through_a_real_sessions_sequence() {
         s.wait_for("the switcher gone", |st| shells(st) == 0);
         // The overview, there and back.
         s.ipc().request("action toggle-overview");
-        s.wait_for("the overview", |st| shells(st) == 2);
+        s.wait_for("the overview", |st| shells(st) >= super::frames::zoom_shells(1, 2));
         s.ipc().request("action toggle-overview");
         s.wait_for("the overview gone", |st| shells(st) == 0);
         // The window menu on the focused window's title, then Escape.
@@ -186,7 +186,7 @@ fn no_update_stays_open_through_a_real_sessions_sequence() {
 }
 
 /// A scene whose render does not answer (`METATOR_TEST_BREAK=KIND:hang`:
-/// starting the first overview and the first switcher each take 30 s)
+/// starting the overview's first surface and the first switcher each take 30 s)
 /// holds no update open: the overview and the switcher open and close, and
 /// a new window is shown with its frame while both still hang. Decided by
 /// events, not by how fast a loaded machine is: the window must be framed
@@ -209,7 +209,7 @@ fn a_scene_that_hangs_holds_no_update_open() {
             config: "",
             scenes: Some(&scenes),
             files: &[],
-            env: &[("METATOR_TEST_BREAK", "overview:hang,switcher:hang")],
+            env: &[("METATOR_TEST_BREAK", "zoom:hang,switcher:hang")],
         },
     );
     let out = s.out.clone();
@@ -222,7 +222,7 @@ fn a_scene_that_hangs_holds_no_update_open() {
     let mut ipc = s.ipc();
     ipc.request("action toggle-overview");
     s.wait_for("the overview's scene to hang", |st| {
-        shells(st) == 2 && logged("this overview scene hangs as it starts")
+        shells(st) >= super::frames::zoom_shells(1, 2) && logged("this zoom scene hangs as it starts")
     });
     ipc.request("action toggle-overview");
     s.wait_for("the overview gone", |st| shells(st) == 0);

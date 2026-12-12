@@ -52,6 +52,8 @@ pub enum Owner {
     Hint,
     /// A plugin's keyboard mode (`keymode.rs`).
     Keymode,
+    /// The overview's overlay on an output (`zoomed.rs`).
+    Zoom(crate::model::OutputId),
 }
 
 /// The pointer and keyboard as far as metator's surfaces see them.
@@ -80,6 +82,13 @@ pub struct Input {
     /// after the press: by then the pointer may be elsewhere (on the menu a
     /// press before opened, off the frame), and the menu is the press's.
     frame_press: Option<(WindowId, (f64, f64), u32)>,
+    /// The source of this pointer frame's scrolling (`axis_source`): a
+    /// wheel's notches are counted, fingers' pixels added up.
+    axis_source: Option<wl_pointer::AxisSource>,
+    /// Scrolling of this pointer frame (across, down), in pixels and in
+    /// notches.
+    axis: (f64, f64),
+    axis_discrete: (i32, i32),
 }
 
 impl Input {
@@ -115,6 +124,9 @@ impl Input {
             mods: 0,
             press_serial: 0,
             frame_press: None,
+            axis_source: None,
+            axis: (0.0, 0.0),
+            axis_discrete: (0, 0),
         }
     }
 
@@ -205,6 +217,14 @@ impl Input {
         }
     }
 
+    fn add_discrete(&mut self, axis: WEnum<wl_pointer::Axis>, steps: i32) {
+        match axis {
+            WEnum::Value(wl_pointer::Axis::HorizontalScroll) => self.axis_discrete.0 += steps,
+            WEnum::Value(wl_pointer::Axis::VerticalScroll) => self.axis_discrete.1 += steps,
+            _ => {}
+        }
+    }
+
     pub fn teardown(&mut self) {
         if let Some(c) = self.cursor.take() {
             c.destroy();
@@ -281,6 +301,7 @@ impl Wm {
                     self.overview_outcome(o);
                 }
             }
+            Some(Owner::Zoom(output)) => self.zoom_pointer_moved(output, at),
             _ => {}
         }
     }
@@ -312,6 +333,7 @@ impl Wm {
                     self.overview_outcome(o);
                 }
             }
+            Some(Owner::Zoom(output)) if button == BTN_LEFT => self.zoom_pressed(output, at),
             _ => {}
         }
     }
@@ -319,6 +341,10 @@ impl Wm {
     fn pointer_released(&mut self) {
         self.chrome.input.move_armed = None;
         self.chrome.input.press = None;
+        if let Some(Owner::Zoom(output)) = self.chrome.input.pointer_on {
+            let at = self.chrome.input.at;
+            self.zoom_released(output, at);
+        }
         if self.chrome.input.pointer_on == Some(Owner::Overview)
             && let Some(p) = self.global(self.chrome.input.at)
         {
@@ -337,6 +363,7 @@ impl Wm {
                 let o = self.chrome.switcher.key(key, shift);
                 self.switcher_outcome(o);
             }
+            (Some(Owner::Zoom(_)), key) => self.zoom_key(key, text),
             (Some(Owner::Overview), key) => {
                 let o = match (key, text) {
                     (Some(key), _) if self.chrome.overview.takes(key) => self.chrome.overview.key(key),
@@ -433,13 +460,59 @@ impl Dispatch<WlPointer, ()> for Wm {
                     }
                 }
             }
-            wl_pointer::Event::AxisValue120 { value120, .. } => {
+            wl_pointer::Event::AxisValue120 { axis, value120 } => {
                 let owner = wm.chrome.input.pointer_on;
                 wm.send_to_stage(owner, Pointer::Wheel(-value120 as f32 / 120.0));
+                // Whole notches only (a high-resolution wheel's parts add up).
+                wm.chrome
+                    .input
+                    .add_discrete(axis, value120.signum() * i32::from(value120.abs() >= 60));
             }
-            wl_pointer::Event::AxisDiscrete { discrete, .. } => {
+            wl_pointer::Event::AxisDiscrete { axis, discrete } => {
                 let owner = wm.chrome.input.pointer_on;
                 wm.send_to_stage(owner, Pointer::Wheel(-discrete as f32));
+                wm.chrome.input.add_discrete(axis, discrete);
+            }
+            // The overview's own scrolling: workspaces up and down, windows
+            // along the row (`zoom.rs`), by a frame's sum.
+            wl_pointer::Event::AxisSource {
+                axis_source: WEnum::Value(source),
+            } => wm.chrome.input.axis_source = Some(source),
+            wl_pointer::Event::Axis { axis, value, .. } => {
+                let input = &mut wm.chrome.input;
+                match axis {
+                    WEnum::Value(wl_pointer::Axis::HorizontalScroll) => input.axis.0 += value,
+                    WEnum::Value(wl_pointer::Axis::VerticalScroll) => input.axis.1 += value,
+                    _ => {}
+                }
+            }
+            wl_pointer::Event::AxisStop { .. } => {
+                if let Some(Owner::Zoom(_)) = wm.chrome.input.pointer_on {
+                    wm.zoom_scroll_stop();
+                }
+            }
+            wl_pointer::Event::Frame => {
+                let input = &mut wm.chrome.input;
+                let source = input.axis_source.take();
+                let axis = std::mem::take(&mut input.axis);
+                let discrete = std::mem::take(&mut input.axis_discrete);
+                if let Some(Owner::Zoom(output)) = input.pointer_on {
+                    let wheel = matches!(
+                        source,
+                        Some(wl_pointer::AxisSource::Wheel | wl_pointer::AxisSource::WheelTilt)
+                    ) || discrete != (0, 0);
+                    if wheel {
+                        if discrete != (0, 0) {
+                            wm.zoom_scrolled(output, f64::from(discrete.0), f64::from(discrete.1), true);
+                        } else if axis != (0.0, 0.0) {
+                            // A wheel whose notches were not told: its
+                            // direction, once.
+                            wm.zoom_scrolled(output, axis.0.signum(), axis.1.signum(), true);
+                        }
+                    } else if axis != (0.0, 0.0) {
+                        wm.zoom_scrolled(output, axis.0, axis.1, false);
+                    }
+                }
             }
             _ => {}
         }
@@ -478,6 +551,7 @@ impl Dispatch<WlKeyboard, ()> for Wm {
                 match wm.owner_of(&surface) {
                     Some(Owner::Switcher) => wm.chrome_switcher_lost_keyboard(),
                     Some(Owner::Overview) => wm.chrome_overview_lost_keyboard(),
+                    Some(Owner::Zoom(_)) => wm.zoom_lost_keyboard(),
                     Some(Owner::Keymode) => wm.keymode_left(),
                     _ => {}
                 }

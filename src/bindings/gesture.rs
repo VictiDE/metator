@@ -14,12 +14,16 @@
 //!   mode a swipe long or quick enough focuses the window on that side.
 //! - **Three fingers up or down**: the workspace below or above (as the
 //!   content follows the fingers: up shows the one below).
-//! - **Four fingers up**: the overview opens; **down**: it closes.
+//! - **Four fingers up**: the overview opens; **down**: it closes. The
+//!   overview follows the fingers one to one as they go (`chrome::zoom`)
+//!   and settles with its spring when they lift. `[overview]
+//!   gesture_fingers` makes it three fingers (the workspaces' swipe up and
+//!   down is then the overview's) or none.
 //!
 //! A swipe's axis is decided once the fingers moved [`LOCK`] pixels; it
 //! keeps it to the end. A cancelled gesture (a finger more or less) does
-//! nothing, and a strip it moved springs back. Gestures are not
-//! configurable: `metator.toml` has no place for them yet.
+//! nothing, and a strip it moved springs back (and an overview it moved
+//! goes back to where it was).
 
 use std::collections::{HashMap, HashSet};
 
@@ -36,7 +40,8 @@ use crate::model::{StripView, Vertical, WorkspaceId};
 
 /// The fingers of the swipe that scrolls the strip and switches workspaces.
 pub const SWIPE_FINGERS: u32 = 3;
-/// The fingers of the swipe that opens and closes the overview.
+/// The fingers of the swipe that opens and closes the overview, unless
+/// `[overview] gesture_fingers` says otherwise.
 pub const OVERVIEW_FINGERS: u32 = 4;
 /// Logical pixels the fingers move before the swipe's axis is decided.
 pub const LOCK: f64 = 16.0;
@@ -89,6 +94,14 @@ pub enum Outcome {
     Workspace(Vertical),
     /// Open (true) or close the overview.
     Overview(bool),
+}
+
+impl Gesture {
+    /// Whether this is the overview's swipe (with `overview` fingers):
+    /// once it goes up or down, the overview follows it.
+    pub fn is_overview(&self, overview: Option<u32>) -> bool {
+        overview == Some(self.fingers) && self.axis == Some(Axis::Down)
+    }
 }
 
 /// One gesture from its begin to its end.
@@ -201,6 +214,13 @@ struct Registered {
 pub struct Gestures {
     registered: HashMap<ObjectId, Registered>,
     seats: HashSet<SeatId>,
+    /// The fingers of the overview's swipe (`[overview] gesture_fingers`);
+    /// `None`: no swipe opens it.
+    overview: Option<u32>,
+    /// Whether [`Gestures::overview`] was set (the default before).
+    overview_set: bool,
+    /// The overview's progress when its swipe began (0 closed, 1 open).
+    pub overview_from: Option<f64>,
     /// The gesture under way, from its begin to its end.
     pub active: Option<Gesture>,
     /// The strip a gesture holds in direct mode, and where it was last put.
@@ -216,10 +236,37 @@ impl Gestures {
         self.seats.contains(&seat)
     }
 
+    /// The fingers of the overview's swipe.
+    pub fn overview_fingers(&self) -> Option<u32> {
+        if self.overview_set {
+            self.overview
+        } else {
+            Some(OVERVIEW_FINGERS)
+        }
+    }
+
+    /// Sets the overview's fingers: the bindings are made again on every
+    /// seat when they change (at the next update's `sync_more`).
+    pub fn set_overview_fingers(&mut self, fingers: Option<u32>) {
+        if self.overview_set && self.overview == fingers {
+            return;
+        }
+        let changed = self.overview_fingers() != fingers;
+        self.overview = fingers;
+        self.overview_set = true;
+        if changed {
+            self.destroy_all();
+        }
+    }
+
     /// Creates and enables the bindings on a seat (update state).
     pub fn register_seat(&mut self, seat_id: SeatId, seat: &LimenSeatV1, qh: &QueueHandle<Wm>) {
         self.seats.insert(seat_id);
-        for fingers in [SWIPE_FINGERS, OVERVIEW_FINGERS] {
+        let mut all = vec![SWIPE_FINGERS];
+        if let Some(f) = self.overview_fingers().filter(|f| *f != SWIPE_FINGERS) {
+            all.push(f);
+        }
+        for fingers in all {
             let proxy = seat.get_gesture_binding(GestureKind::Swipe, fingers, Modifiers::empty(), qh, ());
             proxy.enable();
             self.registered.insert(

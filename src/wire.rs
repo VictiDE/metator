@@ -95,6 +95,9 @@ pub struct Wire {
     pub(crate) opacity_springs_due: BTreeSet<WindowId>,
     /// The output the overview was open on at the last update.
     pub(crate) overview_was: Option<OutputId>,
+    /// The overview of every workspace was open (or closing) in the last
+    /// update: a switch in the update that closes it is a cut as well.
+    pub(crate) zoom_was: bool,
     /// A keyboard layout asked for from the shell's socket, sent in the
     /// next update.
     pub(crate) switch_layout: Option<crate::inbox::LayoutChoice>,
@@ -181,6 +184,7 @@ impl Wire {
             fade_jumps: Vec::new(),
             opacity_springs_due: BTreeSet::new(),
             overview_was: None,
+            zoom_was: false,
             switch_layout: None,
             toggle_inhibitor: false,
             after: Vec::new(),
@@ -977,22 +981,55 @@ impl Wm {
     pub(crate) fn gesture_event(&mut self, event: crate::bindings::gesture::GestureEvent) {
         use crate::bindings::gesture::{Gesture, GestureEvent, Outcome, SWIPE_FINGERS};
         use crate::model::Command;
-        let overview = self.chrome_overview_output().is_some();
+        let overview = self.chrome_overview_output().is_some() || self.zoom_active();
+        let fingers_of_overview = self.wire.gestures.overview_fingers();
         match event {
             GestureEvent::Begin { fingers } => {
                 // The overview lays the windows out itself: no strip moves.
                 let strip = if overview { None } else { self.model.strip_view() };
                 self.wire.gestures.active = Some(Gesture::new(fingers, strip));
+                self.wire.gestures.overview_from = None;
             }
             GestureEvent::Update { dx, dy } => {
                 if let Some(g) = &mut self.wire.gestures.active {
                     g.moved(dx, dy);
+                }
+                // The overview's swipe: it follows the fingers one to one.
+                if let Some(g) = self.wire.gestures.active.as_ref()
+                    && g.is_overview(fingers_of_overview)
+                {
+                    let dy = g.dy;
+                    let from = match self.wire.gestures.overview_from {
+                        Some(from) => from,
+                        None => {
+                            let from = self.zoom_progress_now();
+                            self.wire.gestures.overview_from = Some(from);
+                            from
+                        }
+                    };
+                    self.zoom_track(crate::chrome::zoom::swipe_progress(from, dy));
                 }
             }
             GestureEvent::End { cancelled, vx, vy } => {
                 let Some(g) = self.wire.gestures.active.take() else {
                     return;
                 };
+                if let Some(from) = self.wire.gestures.overview_from.take() {
+                    // Let go: open or closed with its spring, from where the
+                    // fingers left it; a cancelled swipe goes back.
+                    let at = crate::chrome::zoom::swipe_progress(from, g.dy);
+                    let open = if cancelled {
+                        from >= 0.5
+                    } else {
+                        crate::chrome::zoom::swipe_opens(from, at, vy)
+                    };
+                    tracing::debug!(
+                        "overview swipe let go at {at:.2}: {}",
+                        if open { "open" } else { "closed" }
+                    );
+                    self.zoom_release(open);
+                    return;
+                }
                 if let Some((ws, _)) = self.wire.gestures.held.take() {
                     // Handed to its spring with its speed (the fingers', less
                     // past its ends), towards where this update puts it.
@@ -1005,6 +1042,11 @@ impl Wm {
                 if g.fingers == SWIPE_FINGERS && (overview || self.chrome_switcher_open()) {
                     return;
                 }
+                // Another number of fingers than the overview's opens
+                // nothing (`Outcome::Overview` is the default's four).
+                if g.fingers != SWIPE_FINGERS && fingers_of_overview != Some(g.fingers) {
+                    return;
+                }
                 let command = match outcome {
                     Outcome::Nothing => None,
                     // Only on the strip it moved, if that is still the one
@@ -1014,12 +1056,9 @@ impl Wm {
                     .then_some(Command::FlickStrip { moved, projected }),
                     Outcome::Focus(side) => Some(Command::Focus(side.direction())),
                     Outcome::Workspace(side) => Some(Command::SwitchWorkspace(side)),
-                    Outcome::Overview(open) => {
-                        if open != overview {
-                            self.chrome_action(crate::chrome::settings::ChromeAction::ToggleOverview, None);
-                        }
-                        None
-                    }
+                    // (The overview's swipe ended above, as it followed the
+                    // fingers; one too short to be decided does nothing.)
+                    Outcome::Overview(_) => None,
                 };
                 if let Some(command) = command {
                     self.model.apply(Input::Command(command));

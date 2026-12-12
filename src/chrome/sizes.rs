@@ -2,7 +2,8 @@
 //! a frame's border is (it is part of the window's box), how large the
 //! switcher's card, its rows and thumbnails are (metator makes the surface
 //! and places the live thumbnails), the menu's rows (metator hit-tests
-//! them), the overview's grid.
+//! them), the overview's grid, and the gap between the workspaces of the
+//! overview of every workspace.
 //!
 //! They are the scenes' own: each scene says them as `let`s at its top
 //! (`wm/frame/frame.scn`: `frame_border`…; `wm/switcher/switcher.scn`:
@@ -127,6 +128,30 @@ impl Default for OverviewSizes {
     }
 }
 
+/// The overview of every workspace (`wm/zoom/zoom.scn`), in logical
+/// pixels on screen when it is open.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ZoomSizes {
+    /// Between two workspaces (`ov_ws_gap`, a look's token).
+    pub gap: f64,
+    /// Round a workspace's tile on its surface, for its shadow
+    /// (`ov_tile_margin`).
+    pub margin: f64,
+    /// The band of a workspace's name above its tile, at 11 pt
+    /// (`ov_label_band`).
+    pub label: f64,
+}
+
+impl Default for ZoomSizes {
+    fn default() -> ZoomSizes {
+        ZoomSizes {
+            gap: 48.0,
+            margin: 24.0,
+            label: 32.0,
+        }
+    }
+}
+
 /// Everything, read from the scenes.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]
 pub struct Sizes {
@@ -134,6 +159,7 @@ pub struct Sizes {
     pub menu: CardSizes,
     pub switcher: SwitcherSizes,
     pub overview: OverviewSizes,
+    pub zoom: ZoomSizes,
 }
 
 impl Sizes {
@@ -160,6 +186,7 @@ impl Sizes {
             SwitcherSizes::default(),
             OverviewSizes::default(),
         );
+        let z = ZoomSizes::default();
         let px = |v: f64| v.round() as i32;
         let radius = num(Kind::Frame, "frame_radius", f.radius);
         let sizes = Sizes {
@@ -195,6 +222,11 @@ impl Sizes {
                 strip: num(Kind::Overview, "ov_strip", o.strip),
                 pill_w: num(Kind::Overview, "ov_pill_w", o.pill_w),
                 pill_h: num(Kind::Overview, "ov_pill_h", o.pill_h),
+            },
+            zoom: ZoomSizes {
+                gap: num(Kind::Zoom, "ov_ws_gap", z.gap),
+                margin: num(Kind::Zoom, "ov_tile_margin", z.margin),
+                label: num(Kind::Zoom, "ov_label_band", z.label),
             },
         };
         if !missing.is_empty() {

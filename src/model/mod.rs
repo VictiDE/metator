@@ -14,6 +14,7 @@ pub mod focus;
 pub mod grab;
 pub mod mode;
 mod open;
+mod overview;
 mod placed;
 pub mod resume;
 pub mod saved;
@@ -512,6 +513,26 @@ pub enum Command {
     SetMaximizedId(WindowId, bool),
     /// The same for fullscreen (`toggle-fullscreen`).
     SetFullscreenId(WindowId, bool),
+    /// A window dropped in the overview onto workspace `workspace` (from
+    /// 0) of `output`, with the point `at` of that workspace, as it is laid
+    /// out when shown, under the pointer (a free window: under its
+    /// corner). A tiled window goes where the layout puts a window dropped
+    /// there, on its own workspace too; a free one goes to that point.
+    /// What is shown stays.
+    OverviewDrop {
+        window: WindowId,
+        output: OutputId,
+        workspace: usize,
+        at: PointF,
+    },
+    /// A window dropped in the overview between two workspaces of `output`:
+    /// it goes to a new workspace made at `before` (from 0). Nothing with
+    /// fixed workspaces.
+    OverviewDropNew {
+        window: WindowId,
+        output: OutputId,
+        before: usize,
+    },
 }
 
 /// Where the focused output's strip of columns is, for a swipe that moves
@@ -2384,6 +2405,13 @@ impl Model {
                     self.focus_workspace_of_output(self.focused_output);
                 }
             }
+            Command::OverviewDrop {
+                window,
+                output,
+                workspace,
+                at,
+            } => self.drop_window(window, output, workspace, at),
+            Command::OverviewDropNew { window, output, before } => self.drop_window_new(window, output, before),
             Command::ToggleOnTop => self.toggle_on_top(),
             Command::ToggleSticky => self.toggle_sticky(),
             Command::MoveColumnToWorkspace(direction) => {

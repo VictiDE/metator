@@ -167,6 +167,18 @@ pub struct Corners {
     asked: bool,
     fired: u64,
     last: Option<Fired>,
+    /// Where the compositor last said the pointer is.
+    pointer: Option<(f64, f64)>,
+    /// Where it was when corners were first declared (or the first place
+    /// said after, if none was said before), until the first report after
+    /// that: a corner the pointer is found in without having moved since
+    /// (or with no place said at all, as after a restart of metator) was
+    /// not entered but was there already (limen starts the pointer at the
+    /// layout's top-left corner, where the overview's corner is by
+    /// default), and does not run.
+    pointer_at_declare: Option<Option<(f64, f64)>>,
+    /// Corners were declared at least once (not an empty list).
+    corners_declared: bool,
 }
 
 impl Default for Corners {
@@ -188,6 +200,9 @@ impl Corners {
             asked: false,
             fired: 0,
             last: None,
+            pointer: None,
+            pointer_at_declare: None,
+            corners_declared: false,
         }
     }
 
@@ -245,8 +260,23 @@ impl Corners {
     /// corner it is still in keeps its entry (its time and whether it ran),
     /// as the next report finds it.
     pub fn declared(&mut self) {
+        if !self.regions.is_empty() && !self.corners_declared {
+            self.pointer_at_declare = Some(self.pointer);
+            self.corners_declared = true;
+        }
         self.declared = self.regions.clone();
         self.declared_once = true;
+    }
+
+    /// The compositor said where the pointer is (`pointer_position`, sent
+    /// before the region it is in).
+    pub fn pointer_at(&mut self, x: f64, y: f64) {
+        self.pointer = Some((x, y));
+        // Not known yet when the corners were declared: the first place
+        // the compositor gives is where it started.
+        if self.pointer_at_declare == Some(None) {
+            self.pointer_at_declare = Some(self.pointer);
+        }
     }
 
     /// The four int32 of each rectangle, as `set_pointer_regions` takes
@@ -268,6 +298,7 @@ impl Corners {
             .map(|r| (r.output.clone(), r.corner));
         let Some((output, corner)) = found else {
             self.at = None;
+            self.pointer_at_declare = None;
             return;
         };
         let same = self
@@ -284,7 +315,7 @@ impl Corners {
                 output,
                 corner,
                 since: now,
-                spent: block != 0,
+                spent: block != 0 || self.pointer_at_declare.take().is_some_and(|p| p == self.pointer),
                 block,
             });
         }

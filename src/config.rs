@@ -9,6 +9,27 @@ use crate::layout::{Centre, Kind, LayoutParams, Orientation, Presets};
 use crate::model::{Mode, NamedWorkspace};
 use crate::stack::snap::{SnapSettings, Zone};
 
+/// `[hot_corners]` as metator runs it: the person's entries, and the
+/// overview's corner (`[overview] hot_corner`) as one more entry for every
+/// output with `toggle-overview`, unless an entry of every output for that
+/// corner is there already (an entry of one output wins on that output
+/// anyway, `crate::corners`).
+pub fn hot_corners(config: &MetatorConfig) -> victi_config::HotCornersConfig {
+    let mut corners = config.hot_corners.clone();
+    if let Some(corner) = config.overview.hot_corner.corner()
+        && !corners
+            .corners
+            .iter()
+            .any(|c| c.corner == corner && c.on_output.is_none())
+    {
+        corners.corners.push(victi_config::HotCorner::new(
+            corner,
+            victi_config::Action::ToggleOverview,
+        ));
+    }
+    corners
+}
+
 impl From<victi_config::LayoutKind> for Kind {
     fn from(kind: victi_config::LayoutKind) -> Kind {
         use victi_config::LayoutKind as K;

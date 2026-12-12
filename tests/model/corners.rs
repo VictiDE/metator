@@ -32,13 +32,17 @@ fn corner(at: Corner, action: Action) -> HotCorner {
     HotCorner::new(at, action)
 }
 
-/// Corners as metator keeps them, declared on the reference layout.
+/// Corners as metator keeps them, declared on the reference layout, the
+/// pointer in the middle of the left monitor then and moving since (limen
+/// says where it is before each region it enters).
 fn declared(entries: Vec<HotCorner>) -> Corners {
     let mut corners = Corners::new(config(entries));
     corners.set_available(true);
     corners.set_outputs(owners());
     assert!(corners.to_declare().is_some());
+    corners.pointer_at(960.0, 540.0);
     corners.declared();
+    corners.pointer_at(1.0, 1.0);
     corners
 }
 
@@ -239,6 +243,47 @@ fn a_corner_runs_once_per_entry() {
     c.report(1, 0, t + ms(70_000));
     assert!(c.poll(t + ms(80_000), &nothing()).is_none());
     assert_eq!(c.fired(), 1);
+}
+
+/// A corner the pointer is in when the corners are first declared, without
+/// having moved (limen starts it at the top-left corner), or found with no
+/// place said at all (metator started again while it rests there), was not
+/// entered: nothing runs until it leaves and comes back.
+#[test]
+fn a_corner_the_pointer_did_not_come_to_runs_nothing() {
+    let entries = vec![corner(Corner::TopLeft, Action::ToggleOverview)];
+    let start = |at: Option<(f64, f64)>| {
+        let mut c = Corners::new(config(entries.clone()));
+        c.set_available(true);
+        c.set_outputs(owners());
+        if let Some((x, y)) = at {
+            c.pointer_at(x, y);
+        }
+        c.declared();
+        c
+    };
+    for at in [Some((0.0, 0.0)), None] {
+        let mut c = start(at);
+        let t = Instant::now();
+        c.report(1, 0, t);
+        assert!(c.poll(t + ms(1000), &nothing()).is_none(), "there already ({at:?})");
+        c.pointer_at(400.0, 300.0);
+        c.report(0, 0, t + ms(1100));
+        c.pointer_at(1.0, 1.0);
+        c.report(1, 0, t + ms(1200));
+        assert!(c.poll(t + ms(1400), &nothing()).is_some(), "brought there ({at:?})");
+    }
+    // No place known when declared: the first one said is where it starts.
+    let mut c = start(None);
+    c.pointer_at(0.5, 0.5);
+    let t = Instant::now();
+    c.report(1, 0, t);
+    assert!(c.poll(t + ms(1000), &nothing()).is_none(), "its first place");
+    // Brought there from elsewhere after the corners were declared: it runs.
+    let mut c = start(Some((960.0, 540.0)));
+    c.pointer_at(1.0, 1.0);
+    c.report(1, 0, t);
+    assert!(c.poll(t + ms(1000), &nothing()).is_some(), "brought there");
 }
 
 /// Leave and come back: it runs again; leave before the delay: nothing.

@@ -1479,3 +1479,64 @@ fn fixed_workspaces_come_back_where_they_were_after_a_restart() {
         }
     }
 }
+
+proptest! {
+    #![proptest_config(config(1024))]
+
+    /// I-O1: a window dropped in the overview, onto any workspace at any
+    /// point or between any two, leaves every output showing the workspace
+    /// it showed and every other window on its workspace (windows on all
+    /// workspaces and dialogs aside: the targets carry them); dropped
+    /// between two with dynamic workspaces, it is on a workspace that was
+    /// not there before (or, on an output that is not there, where it was). Every invariant holds after it (`play`).
+    #[test]
+    fn an_overview_drop_moves_only_the_window_dropped(
+        mode in mode(),
+        steps in arb::steps(40),
+        window in 0..8usize,
+        slot in 0..3usize,
+        workspace in 0..6usize,
+        x in -100.0..2100.0f64,
+        y in -100.0..1300.0f64,
+        between in any::<bool>(),
+    ) {
+        let Some(mut world) = settled(mode, &steps)? else { return Ok(()) };
+        let Some(id) = world.window(window) else { return Ok(()) };
+        let shown = |model: &Model| -> BTreeMap<OutputId, metator::model::WorkspaceId> {
+            model.outputs().iter().filter_map(|o| Some((o.id, o.workspaces.get(o.active)?.id))).collect()
+        };
+        let placed = |model: &Model| -> BTreeMap<WindowId, metator::model::WorkspaceId> {
+            model.windows().filter(|w| w.id != id && !w.sticky && w.info.parent.is_none()).map(|w| (w.id, w.workspace)).collect()
+        };
+        let all_workspaces = |model: &Model| -> BTreeSet<metator::model::WorkspaceId> {
+            model.outputs().iter().flat_map(|o| o.workspaces.iter()).chain(model.homeless()).map(|w| w.id).collect()
+        };
+        let shown_before = shown(&world.model);
+        let placed_before = placed(&world.model);
+        let workspaces_before = all_workspaces(&world.model);
+        let fixed = world.model.fixed_workspaces();
+        let movable = world.model.window(id).is_some_and(|w| !w.minimized && w.info.placed.is_none());
+        let was_on = world.model.window(id).map(|w| w.workspace);
+        let drop = if between {
+            Command::OverviewDropNew { window: WindowId(window as u64), output: OutputId(slot as u64), before: workspace }
+        } else {
+            Command::OverviewDrop {
+                window: WindowId(window as u64),
+                output: OutputId(slot as u64),
+                workspace,
+                at: metator::geom::PointF::new(x, y),
+            }
+        };
+        play(&mut world, &Step::Command(drop)).map_err(TestCaseError::fail)?;
+        world.targets();
+        prop_assert_eq!(&shown_before, &shown(&world.model), "what each output shows");
+        prop_assert_eq!(&placed_before, &placed(&world.model), "where the other windows are");
+        // (Dropped on an output that is not there, it stays where it was.)
+        if between && !fixed && movable {
+            let now = world.model.window(id).map(|w| w.workspace);
+            if let Some(now) = now.filter(|now| Some(*now) != was_on) {
+                prop_assert!(!workspaces_before.contains(&now), "on a new workspace, not {:?}", now);
+            }
+        }
+    }
+}

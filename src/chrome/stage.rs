@@ -22,6 +22,9 @@ pub enum Kind {
     Menu,
     Switcher,
     Overview,
+    /// The overview of every workspace (`zoomed.rs`): its backdrop, tiles
+    /// and overlay.
+    Zoom,
     Hint,
     /// A plugin's keyboard mode: one transparent pixel holding the
     /// keyboard (`keymode.rs`).
@@ -36,6 +39,7 @@ impl Kind {
             Kind::Menu => "menu",
             Kind::Switcher => "switcher",
             Kind::Overview => "overview",
+            Kind::Zoom => "zoom",
             Kind::Hint => "hint",
             Kind::Keymode => "keymode",
         }
@@ -48,6 +52,7 @@ impl Kind {
             Kind::Menu => "wm/menu/menu.scn",
             Kind::Switcher => "wm/switcher/switcher.scn",
             Kind::Overview => "wm/overview/overview.scn",
+            Kind::Zoom => "wm/zoom/zoom.scn",
             Kind::Hint => "wm/hint/hint.scn",
             Kind::Keymode => "wm/keymode/keymode.scn",
         }

@@ -263,7 +263,7 @@ fn numbers(v: &Value) -> Vec<i64> {
 /// title, holding its buttons by name (Close, Maximize, Minimize) where the
 /// frame shows them on the screen; Close pressed over AT-SPI closes the
 /// window. The overview is a window "Overview" whose items are the windows
-/// by title. Frames are lazy: on the bus only while an assistive technology
+/// on screen by title and whose tabs are the workspaces. Frames are lazy: on the bus only while an assistive technology
 /// listens.
 #[test]
 fn frames_and_the_overview_are_read_and_pressed_over_at_spi() {
@@ -354,7 +354,9 @@ fn frames_and_the_overview_are_read_and_pressed_over_at_spi() {
     // The overview: its windows by title.
     let mut ipc = s.ipc();
     ipc.request("action toggle-overview");
-    s.wait_for("the overview", |st| super::frames::shells(st) == 2);
+    s.wait_for("the overview", |st| {
+        super::frames::shells(st) >= super::frames::zoom_shells(1, 2)
+    });
     buses.wait_window("Overview");
     let item = |n: &Value| n["name"] == "stub b" && (n["role"] == "list item" || n["role"] == "menu item");
     let nodes = buses.tree_until("Overview", |n| n.iter().any(item));
@@ -417,8 +419,6 @@ fn heard(from: &std::sync::mpsc::Receiver<(String, String)>, name: &str) -> Resu
 
 const KEY_HOME: u32 = 102;
 const KEY_UP: u32 = 103;
-const KEY_LEFT: u32 = 105;
-const KEY_RIGHT: u32 = 106;
 const KEY_END: u32 = 107;
 const KEY_DOWN: u32 = 108;
 
@@ -498,7 +498,7 @@ fn the_switcher_the_overview_and_the_menu_say_where_their_selection_is() {
     // The overview: the focused window is selected; the arrows move it.
     s.ipc().request("action toggle-overview");
     s.wait_for("the overview", |st| {
-        super::frames::shells(st) == 2 && super::frames::shell_focused(st)
+        super::frames::shells(st) >= super::frames::zoom_shells(1, 2) && super::frames::shell_focused(st)
     });
     buses.wait_window("Overview");
     assert_eq!(
@@ -506,18 +506,22 @@ fn the_switcher_the_overview_and_the_menu_say_where_their_selection_is() {
         Some("stub c"),
         "the overview's selection"
     );
-    let moved = |n: &str| n.starts_with("stub ") && n != "stub c";
-    tap(&mut s, KEY_RIGHT);
-    let mut other = focused_node(&buses, "Overview", moved);
-    if !other.as_deref().is_some_and(moved) {
-        // c was the last cell: the selection moves left instead.
-        tap(&mut s, KEY_LEFT);
-        other = focused_node(&buses, "Overview", moved);
-    }
-    let other = other
+    // An arrow moves it as the same key does outside: these free windows
+    // lie over one another, so Down goes to the next window below if there
+    // is one, else to the empty workspace below, whose tab is selected.
+    let moved = |n: &str| n != "stub c" && (n.starts_with("stub ") || n.starts_with("Workspace "));
+    tap(&mut s, KEY_DOWN);
+    let other = focused_node(&buses, "Overview", moved)
         .filter(|n| moved(n))
         .expect("the overview's selection moved by an arrow");
     heard(&events, &other).unwrap_or_else(|h| panic!("the screen reader heard {h:?}, not {other}"));
+    // Up again: back to c, which leaving keeps focused.
+    tap(&mut s, KEY_UP);
+    assert_eq!(
+        focused_node(&buses, "Overview", stub("c")).as_deref(),
+        Some("stub c"),
+        "the overview's selection back on c"
+    );
     tap(&mut s, KEY_ESC);
     s.wait_for("the overview left", |st| super::frames::shells(st) == 0);
 
@@ -574,8 +578,13 @@ fn keymap_dir(name: &str, layout: &str, variant: &str) -> PathBuf {
     dir
 }
 
-fn shown(st: &Value, app_id: &str) -> bool {
-    window(st, app_id).is_some_and(|w| w["visible"] == true)
+/// How many windows of the program are drawn.
+fn shown_of(st: &Value, app_id: &str) -> usize {
+    st["windows"].as_array().map_or(0, |w| {
+        w.iter()
+            .filter(|w| w["app_id"] == app_id && w["visible"] == true)
+            .count()
+    })
 }
 
 fn tap(s: &mut Session, code: u32) {
@@ -584,19 +593,24 @@ fn tap(s: &mut Session, code: u32) {
     s.settle();
 }
 
-/// Typing into the overview's filter with limen's keymap: on US
-/// international a dead acute and an e type one é (only the window whose
-/// name has it stays); on a Russian layout the keys type Cyrillic.
+/// Typing into the filter of a program's overview (the dock's Show All
+/// Windows; the overview of every workspace has none, typing leaves it)
+/// with limen's keymap: on US international a dead acute and an e type one
+/// é; on a Russian layout the keys type Cyrillic. Two windows of a program
+/// named so: what was typed keeps them, a key more that is in neither name
+/// hides them, Backspace brings them back only if what is left is the name.
 #[test]
 fn the_overview_filter_takes_composed_and_non_latin_text() {
     let Some((bin, scenes)) = setup() else {
         return;
     };
-    for (name, layout, variant, windows, keys) in [
+    const KEY_Q: u32 = 16;
+    const KEY_BACKSPACE: u32 = 14;
+    for (name, layout, variant, app, keys) in [
         // ' then e: é.
-        ("keys-intl", "us", "intl", ["café", "cafe"], &[40u32, 18][..]),
+        ("keys-intl", "us", "intl", "café", &[40u32, 18][..]),
         // L, J, V: д, о, м.
-        ("keys-ru", "ru", "", ["дом", "dom"], &[38, 36, 47][..]),
+        ("keys-ru", "ru", "", "дом", &[38, 36, 47][..]),
     ] {
         let dir = keymap_dir(name, layout, variant);
         let cfg = dir.to_string_lossy().into_owned();
@@ -612,29 +626,34 @@ fn the_overview_filter_takes_composed_and_non_latin_text() {
                 env: &[],
             },
         );
-        for (id, colour) in windows.iter().zip(["c84040", "4060c8"]) {
-            s.open_window(id, colour);
-        }
+        let window = format!("{app}=c84040");
+        s.stub("one", &["--window", &window]);
+        let window = format!("{app}=4060c8");
+        s.stub("two", &["--window", &window]);
+        let both = move |st: &Value| shown_of(st, app) == 2;
+        s.wait_for("both windows", both);
         let mut ipc = s.ipc();
-        ipc.request("action toggle-overview");
+        let reply = ipc.request(&format!("action overview --app {app}"));
+        assert_eq!(reply["overview"], "open", "{reply}");
         s.wait_for("the overview", |st| {
             super::frames::shells(st) == 2
                 && super::frames::shells_shown(st)
                 && super::frames::shell_focused(st)
-                && shown(st, windows[1])
+                && both(st)
         });
         for code in keys {
             tap(&mut s, *code);
         }
-        s.wait_for(&format!("only {}", windows[0]), |st| {
-            shown(st, windows[0]) && !shown(st, windows[1])
-        });
+        tap(&mut s, KEY_Q);
+        s.wait_for("none for a key more", |st| shown_of(st, app) == 0);
+        tap(&mut s, KEY_BACKSPACE);
+        s.wait_for(&format!("both again: the filter is {app}"), both);
         let log = std::fs::read_to_string(s.out.join("metator.log")).unwrap_or_default();
         assert!(!log.contains("no text from keys"), "{log}");
         s.picture(&format!("{name}-filter"));
-        // Escape clears the filter: both again.
+        // Escape clears the filter: both stay.
         tap(&mut s, KEY_ESC);
-        s.wait_for("both again", |st| shown(st, windows[0]) && shown(st, windows[1]));
+        s.wait_for("both after Escape", both);
         drop(s);
         let _ = std::fs::remove_dir_all(&dir);
     }
