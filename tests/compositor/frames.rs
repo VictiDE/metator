@@ -748,51 +748,79 @@ fn minimize_hides_until_the_switcher_brings_it_back() {
     );
 }
 
+/// The overview zooms every workspace out: a backdrop and a tile per
+/// workspace below the windows, an overlay above them with the keyboard,
+/// the windows themselves scaled (no picture of them taken, no new size
+/// proposed). Leaving: the overlay goes at once, the windows go back to
+/// scale 1 where they were, the rest goes once they are there.
 #[test]
-fn the_overview_scales_the_windows_and_comes_back() {
+fn the_overview_zooms_the_workspaces_out_and_comes_back() {
     let (mut h, stage) = Harness::with_stage();
     h.add_window("w1");
     h.add_window("w2");
     h.update();
     h.resize("w1", 944, 1020);
     h.resize("w2", 944, 1020);
-    h.update();
+    let before = h.update();
     h.press(0xff09, 64); // Super+Tab
     let log = h.update();
-    // Two shell surfaces: the backdrop at the bottom, the overlay on top
-    // with the keyboard; both windows scaled down.
-    let shells: Vec<u32> = log
-        .iter()
-        .filter_map(|r| match r {
-            Req::ShellSurface(n, _) => Some(*n),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(shells.len(), 2, "{log:?}");
-    assert!(log.contains(&Req::PlaceBottom(format!("shell {}", shells[0]))));
-    assert!(log.contains(&Req::PlaceTop(format!("shell {}", shells[1]))));
-    assert!(log.contains(&Req::FocusShell(shells[1])));
+    // The backdrop, the two workspaces' tiles (the windows' and the empty
+    // one at the end), the overlay.
+    let shells = overview_shells(&log);
+    assert_eq!(shells.len(), 4, "{log:?}");
+    for n in &shells[..3] {
+        assert!(log.contains(&Req::PlaceBottom(format!("shell {n}"))), "{log:?}");
+    }
+    let overlay = shells[3];
+    assert!(log.contains(&Req::PlaceTop(format!("shell {overlay}"))));
+    assert!(log.contains(&Req::FocusShell(overlay)));
     for w in ["w1", "w2"] {
-        assert!(
-            log.iter().any(|r| matches!(r, Req::Scale(n, s) if n == w && *s < 1.0)),
-            "{w} scaled: {log:?}"
-        );
+        assert!(log.contains(&Req::Scale(s(w), 0.5)), "{w} at half size: {log:?}");
     }
     assert_eq!(
         count(&log, |r| matches!(r, Req::Propose(..))),
         0,
         "the windows keep their size"
     );
-    assert_eq!(stage.kinds().iter().filter(|k| **k == Kind::Overview).count(), 2);
+    assert_eq!(stage.kinds().iter().filter(|k| **k == Kind::Zoom).count(), 4);
+    assert_eq!(stage.kinds().iter().filter(|k| **k == Kind::Overview).count(), 0);
 
-    // Super+Tab again: back at scale 1, the surfaces go, focus comes back.
+    // Super+Tab again: the overlay goes, the windows go back.
     h.press(0xff09, 64);
     let log = h.update();
     assert!(log.contains(&Req::Scale(s("w1"), 1.0)) && log.contains(&Req::Scale(s("w2"), 1.0)));
-    assert!(log.contains(&Req::ShellDestroyed(shells[0])) && log.contains(&Req::ShellDestroyed(shells[1])));
+    assert!(log.contains(&Req::ShellDestroyed(overlay)), "{log:?}");
+    for w in ["w1", "w2"] {
+        let first = before.iter().find_map(|r| match r {
+            Req::Position(n, x, y) if n == w => Some((*x, *y)),
+            _ => None,
+        });
+        let back = log.iter().rev().find_map(|r| match r {
+            Req::Position(n, x, y) if n == w => Some((*x, *y)),
+            _ => None,
+        });
+        if let Some(first) = first {
+            assert_eq!(back, Some(first), "{w} where it was: {log:?}");
+        }
+    }
     let log2 = h.update();
     assert!(log.contains(&Req::Focus(s("w2"))) || log2.contains(&Req::Focus(s("w2"))));
+    // The backdrop and the tiles once the windows are back.
+    wait_zoom_gone(&mut h, &shells[..3]);
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}
+
+/// Updates until every one of these shell surfaces went (the overview's
+/// closing ends when its spring has settled: at most 3 s).
+fn wait_zoom_gone(h: &mut Harness, shells: &[u32]) {
+    for _ in 0..50 {
+        if shells.iter().all(|n| h.fake.log.contains(&Req::ShellDestroyed(*n))) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        h.update();
+    }
+    panic!("the overview's surfaces {shells:?} did not go: {:?}", h.fake.log);
 }
 
 /// While the overview has the keyboard a window that opens takes the
@@ -842,7 +870,7 @@ fn four_fingers_open_and_close_the_overview() {
     h.resize("w1", 944, 1020);
     h.resize("w2", 944, 1020);
     h.update();
-    let overviews = |stage: &Shared| stage.kinds().iter().filter(|k| **k == Kind::Overview).count();
+    let overviews = |stage: &Shared| stage.kinds().iter().filter(|k| **k == Kind::Zoom).count();
     // Down while it is closed: nothing.
     h.swipe_begin(4);
     h.swipe_move(4, 0.0, 200.0);
@@ -860,9 +888,11 @@ fn four_fingers_open_and_close_the_overview() {
     h.update();
     assert!(h.fake.dirty_requests > dirty);
     let log = h.update();
-    assert_eq!(overviews(&stage), 2, "backdrop and overlay");
+    assert_eq!(overviews(&stage), 4, "backdrop, two tiles and the overlay");
     assert!(
-        log.iter()
+        h.fake
+            .log
+            .iter()
             .any(|r| matches!(r, Req::Scale(w, s) if w == "w1" && *s < 1.0)),
         "the windows are scaled down: {log:?}"
     );
@@ -878,14 +908,15 @@ fn four_fingers_open_and_close_the_overview() {
     h.swipe_end(3, false, 0.0, 0.0);
     let log = h.update();
     assert!(!log.iter().any(|r| matches!(r, Req::Focus(_))), "{log:?}");
-    // Down: closed, the windows back at scale 1.
+    // Down half way: closed, the windows back at scale 1.
+    let from = h.fake.log.len();
     h.swipe_begin(4);
     h.swipe_move(4, 0.0, 150.0);
     h.update();
     h.swipe_end(4, false, 0.0, 0.0);
     h.update();
     let log = h.update();
-    assert!(log.contains(&Req::Scale(s("w1"), 1.0)), "{log:?}");
+    assert!(h.fake.log[from..].contains(&Req::Scale(s("w1"), 1.0)), "{log:?}");
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 
@@ -1185,7 +1216,8 @@ fn a_frame_whose_scene_stops_is_started_again() {
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 
-/// The overview's shell surfaces as made: (backdrop, overlay).
+/// The overview's shell surfaces as made: the backdrop, a tile per
+/// workspace, the overlay.
 fn overview_shells(log: &[Req]) -> Vec<u32> {
     log.iter()
         .filter_map(|r| match r {
@@ -1205,12 +1237,12 @@ fn the_overviews_backdrop_is_started_again() {
     h.press(0xff09, 64); // Super+Tab
     let log = h.update();
     let shells = overview_shells(&log);
-    assert_eq!(shells.len(), 2);
+    assert_eq!(shells.len(), 4, "backdrop, two tiles, overlay: {log:?}");
     let backdrop = {
         let l = stage.log.lock().unwrap();
         l.started
             .iter()
-            .filter(|(k, _, _)| *k == Kind::Overview)
+            .filter(|(k, _, _)| *k == Kind::Zoom)
             .map(|(_, id, _)| *id)
             .next()
             .unwrap()
@@ -1224,19 +1256,24 @@ fn the_overviews_backdrop_is_started_again() {
         h.fake.log.contains(&Req::ShellDestroyed(shells[0])),
         "the stopped one went"
     );
-    assert!(
-        log.contains(&Req::PlaceBottom(format!("shell {}", again[0]))),
-        "below the windows: {log:?}"
+    // Below the windows, and below the tiles: placed at the bottom last.
+    let bottom: Vec<&Req> = log.iter().filter(|r| matches!(r, Req::PlaceBottom(_))).collect();
+    assert_eq!(
+        bottom.last(),
+        Some(&&Req::PlaceBottom(format!("shell {}", again[0]))),
+        "{log:?}"
     );
-    assert!(
-        !h.fake.log.contains(&Req::ShellDestroyed(shells[1])),
-        "the overlay stays"
-    );
+    for n in &shells[1..] {
+        assert!(!h.fake.log.contains(&Req::ShellDestroyed(*n)), "the others stay");
+    }
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 
+/// The bar stays over the zoomed-out workspaces, usable; the notifications
+/// too. Over a fullscreen window, which hides the bar, the overview shows
+/// it (the window is a tile like the others), and leaving hides it again.
 #[test]
-fn the_overview_hides_the_bar_and_leaves_the_notifications() {
+fn the_overview_keeps_the_bar_and_the_notifications() {
     let (mut h, _) = Harness::with_stage_bare(|_| {});
     let output = h.add_output(30, (0, 0, 1920, 1080), (0, 40, 1920, 1040));
     h.add_seat();
@@ -1248,24 +1285,22 @@ fn the_overview_hides_the_bar_and_leaves_the_notifications() {
     h.update();
     h.press(0xff09, 64); // Super+Tab
     let log = h.update();
-    assert!(log.contains(&Req::LayerHide(s("bar"))), "{log:?}");
+    assert!(!log.contains(&Req::LayerHide(s("bar"))), "{log:?}");
     assert!(!log.contains(&Req::LayerHide(s("notifications"))));
     h.press(0xff09, 64);
     let log = h.update();
-    assert!(log.contains(&Req::LayerShow(s("bar"))), "{log:?}");
+    assert!(!log.contains(&Req::LayerHide(s("bar"))), "{log:?}");
 
-    // Over a fullscreen window the bar stays hidden when the overview goes.
+    // Over a fullscreen window: hidden, shown in the overview, hidden again.
     h.window("w1").fullscreen_requested(None);
     let log = h.update();
     assert!(log.contains(&Req::LayerHide(s("bar"))));
     h.press(0xff09, 64);
-    h.update();
+    let log = h.update();
+    assert!(log.contains(&Req::LayerShow(s("bar"))), "{log:?}");
     h.press(0xff09, 64);
     let log = h.update();
-    assert!(
-        !log.contains(&Req::LayerShow(s("bar"))),
-        "restored as it was: hidden: {log:?}"
-    );
+    assert!(log.contains(&Req::LayerHide(s("bar"))), "hidden as it was: {log:?}");
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 
@@ -1572,17 +1607,19 @@ fn an_overview_that_does_not_draw_leaves() {
             _ => None,
         })
         .collect();
-    assert_eq!(shells.len(), 2, "{log:?}");
+    assert_eq!(shells.len(), 4, "{log:?}");
     assert!(!log.iter().any(|r| matches!(r, Req::FocusShell(_))), "{log:?}");
     wait_past(&mut h, KeyHold::FIRST_FRAME);
     let log = h.update();
     let log2 = h.update();
     let both: Vec<Req> = log.into_iter().chain(log2).collect();
     assert!(both.contains(&Req::Scale(s("w1"), 1.0)), "{both:?}");
-    for n in shells {
-        assert!(both.contains(&Req::ShellDestroyed(n)), "{both:?}");
-    }
-    assert!(!both.iter().any(|r| matches!(r, Req::FocusShell(_))), "{both:?}");
+    assert!(
+        h.fake.log.contains(&Req::ShellDestroyed(shells[3])),
+        "the overlay went: {both:?}"
+    );
+    wait_zoom_gone(&mut h, &shells);
+    assert!(!h.fake.log.iter().any(|r| matches!(r, Req::FocusShell(_))), "{both:?}");
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 
@@ -1611,7 +1648,7 @@ fn an_escape_before_the_overview_holds_the_keyboard_closes_it() {
             _ => None,
         })
         .collect();
-    assert_eq!(shells.len(), 2, "{log:?}");
+    assert_eq!(shells.len(), 4, "{log:?}");
     assert!(!log.iter().any(|r| matches!(r, Req::FocusShell(_))), "{log:?}");
     assert!(
         h.fake.binding(ESCAPE, 0).is_some(),
@@ -1621,10 +1658,12 @@ fn an_escape_before_the_overview_holds_the_keyboard_closes_it() {
     let log = h.update();
     let log2 = h.update();
     let both: Vec<Req> = log.into_iter().chain(log2).collect();
-    for n in shells {
-        assert!(both.contains(&Req::ShellDestroyed(n)), "the overview left: {both:?}");
-    }
+    assert!(
+        h.fake.log.contains(&Req::ShellDestroyed(shells[3])),
+        "the overview left: {both:?}"
+    );
     assert!(both.contains(&Req::Scale(s("w1"), 1.0)), "{both:?}");
+    wait_zoom_gone(&mut h, &shells);
     assert!(h.fake.binding(ESCAPE, 0).is_none(), "Escape is the windows' again");
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
@@ -1734,10 +1773,7 @@ fn the_switcher_and_the_overview_go_when_the_keyboard_leaves_them() {
     h.settle_stage();
     let log = h.update();
     let log2 = h.update();
-    assert!(
-        log.iter().chain(&log2).any(|r| *r == Req::ShellDestroyed(overlay)),
-        "{log:?} {log2:?}"
-    );
+    assert!(h.fake.log.contains(&Req::ShellDestroyed(overlay)), "{log:?} {log2:?}");
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 

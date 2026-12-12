@@ -264,7 +264,7 @@ pub struct Wm {
     /// Says, from a thread of its own, when the main loop (an update
     /// above all) runs too long, and in which step (`watchdog.rs`).
     pub(crate) watchdog: Watchdog,
-    config: MetatorConfig,
+    pub(crate) config: MetatorConfig,
     pending_config: Option<MetatorConfig>,
     pub(crate) spawn: Spawner,
     in_update: bool,
@@ -338,7 +338,9 @@ impl Wm {
         };
         model.set_scripts(Some(scripts));
         let mut wire = wire(&mut model)?;
-        wire.corners.set_config(config.hot_corners.clone());
+        wire.corners.set_config(config::hot_corners(&config));
+        wire.gestures
+            .set_overview_fingers(config.overview.gesture_fingers.count());
         wire.clients.config_struts = config::struts(&config);
         Ok(Wm {
             manager,
@@ -500,6 +502,8 @@ impl Wm {
         self.sync_strips(&targets, qh);
         self.sync_gesture();
         self.sync_hooks(&targets);
+        // The overview's windows put where they start from, at once.
+        self.zoom_jumps(&targets);
         self.sync_windows(&targets, qh);
         self.drop_strips();
         self.sync_stack(&targets);
@@ -682,7 +686,10 @@ impl Wm {
     }
 
     fn apply_config(&mut self, config: MetatorConfig, qh: &QueueHandle<Wm>) {
-        self.wire.corners.set_config(config.hot_corners.clone());
+        self.wire.corners.set_config(config::hot_corners(&config));
+        self.wire
+            .gestures
+            .set_overview_fingers(config.overview.gesture_fingers.count());
         if config.columns != self.config.columns || config.layout != self.config.layout {
             self.model.apply(Input::Params(config::layout_params(&config)));
         }
@@ -749,8 +756,14 @@ impl Wm {
         // The overview lays the windows out itself: a switch while it is
         // open (or in the update that closes it) is a cut.
         let overview = self.chrome_overview_output();
-        let quiet: Vec<_> = overview.into_iter().chain(self.wire.overview_was).collect();
+        let mut quiet: Vec<_> = overview.into_iter().chain(self.wire.overview_was).collect();
         self.wire.overview_was = overview;
+        // The overview of every workspace: on every output.
+        let zoom = self.zoom_active();
+        if zoom || self.wire.zoom_was {
+            quiet.extend(self.model.outputs().iter().map(|o| o.id));
+        }
+        self.wire.zoom_was = zoom;
         let seen: Vec<Seen> = self
             .model
             .outputs()
@@ -862,6 +875,7 @@ impl Wm {
             }
         }
         let held = self.wire.gestures.held.map(|(ws, _)| ws);
+        let zoom = self.zoom_active();
         // Workspaces with free windows: their group is made when needed.
         let free_windows: std::collections::BTreeSet<_> = targets.windows.values().filter_map(|t| t.slides).collect();
         for (&ws, strip) in &targets.strips {
@@ -916,13 +930,16 @@ impl Wm {
                     group.offset = Some(frame);
                     group.slid = slide;
                 }
-                let area = if moving || targets.cover.contains(&strip.output) {
+                // The overview zooms the workspaces over the whole output,
+                // and keeps each output's to itself.
+                let area = if moving || zoom || targets.cover.contains(&strip.output) {
                     ConfineArea::Output
                 } else {
                     ConfineArea::UsableArea
                 };
-                // Free windows are confined only while their workspace moves.
-                let confined = (!free || moving).then_some((strip.output, area));
+                // Free windows are confined only while their workspace moves
+                // (or the overview has it).
+                let confined = (!free || moving || zoom).then_some((strip.output, area));
                 if group.confined != confined {
                     match confined.and_then(|(o, _)| self.mirror.outputs.get(&o)) {
                         Some(output) => {

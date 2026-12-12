@@ -241,13 +241,15 @@ fn the_overview_of_a_program_with_one_window_or_none() {
     assert_eq!(reply["windows"], 3, "{reply}");
     assert_eq!(last(&stage, "ov.count"), Some(Value::fact("ov.count", 3)));
     assert_eq!(state(&mut ipc)["overlays"]["overview"]["apps"], json!(["ed", "foot"]));
-    // Without programs: the shown workspace's windows, as toggle-overview.
+    // Without programs: the overview of every workspace, as
+    // toggle-overview; the program's overview gives way to it.
     let (reply, _) = h.act(&mut ipc, "action overview");
     assert_eq!(reply["windows"], 2, "{reply}");
-    assert_eq!(
-        last(&stage, "ov.app_filtering"),
-        Some(Value::fact("ov.app_filtering", false))
-    );
+    h.update();
+    assert!(stage.kinds().contains(&Kind::Zoom), "{:?}", stage.kinds());
+    let st = state(&mut ipc);
+    assert_eq!(st["overlays"]["overview"]["open"], true, "{st}");
+    assert_eq!(st["overlays"]["overview"]["apps"], json!([]), "{st}");
     // Wrong words and outputs are errors.
     assert_eq!(ipc.request("action overview --output DP-9")["ok"], false);
     assert_eq!(ipc.request("action overview --app")["ok"], false);

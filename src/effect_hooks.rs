@@ -178,7 +178,8 @@ impl Wm {
         let drawn = look
             && supported(self.mirror.capabilities)
             && self.wire.hooks.ready & (1 << WORKSPACE) != 0
-            && self.chrome_overview_output().is_none();
+            && self.chrome_overview_output().is_none()
+            && !self.zoom_active();
         let mut shown = BTreeMap::new();
         for o in self.model.outputs() {
             let Some(ws) = o.workspaces.get(o.active) else {

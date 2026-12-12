@@ -18,6 +18,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Instant;
 
+use metator::geom::PointF;
 use metator::layout::{Direction, Horizontal, Kind, Message};
 use metator::model::{Command, Mode, OutputId, OutputSide, Vertical, WindowId, WorkspaceId};
 
@@ -91,7 +92,9 @@ fn covered(command: &Command) {
         | Command::MoveWorkspaceIdToOutput(..)
         | Command::MoveWindowToWorkspaceId { .. }
         | Command::SetMaximizedId(..)
-        | Command::SetFullscreenId(..) => {}
+        | Command::SetFullscreenId(..)
+        | Command::OverviewDrop { .. }
+        | Command::OverviewDropNew { .. } => {}
     }
 }
 
@@ -237,6 +240,23 @@ pub fn commands() -> Vec<Command> {
         },
         Command::SetMaximizedId(WindowId(0), true),
         Command::SetFullscreenId(WindowId(1), true),
+        Command::OverviewDrop {
+            window: WindowId(0),
+            output: OutputId(0),
+            workspace: 1,
+            at: PointF::new(300.0, 200.0),
+        },
+        Command::OverviewDrop {
+            window: WindowId(1),
+            output: OutputId(0),
+            workspace: 0,
+            at: PointF::new(20.0, 300.0),
+        },
+        Command::OverviewDropNew {
+            window: WindowId(0),
+            output: OutputId(0),
+            before: 0,
+        },
     ];
     for side in [OutputSide::Up, OutputSide::Down, OutputSide::Next, OutputSide::Previous] {
         all.push(Command::FocusOutputTo(side));

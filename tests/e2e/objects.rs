@@ -181,7 +181,7 @@ fn the_switcher_the_overview_and_the_menu_leave_nothing_behind() {
         s.wait_for("the switcher gone", |st| shells(st) == 0);
         // The overview, there and back.
         s.ipc().request("action toggle-overview");
-        s.wait_for("the overview", |st| shells(st) == 2);
+        s.wait_for("the overview", |st| shells(st) >= super::frames::zoom_shells(1, 2));
         s.ipc().request("action toggle-overview");
         s.wait_for("the overview gone", |st| shells(st) == 0);
         // The window menu on the focused window's title, then Escape.

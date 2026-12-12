@@ -56,9 +56,11 @@ pub mod settings;
 pub mod sizes;
 pub mod stage;
 pub mod switcher;
+pub mod zoom;
 
 mod bindings;
 mod input;
+mod zoomed;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -147,6 +149,8 @@ pub(crate) enum Part {
     Overlay,
     Hint,
     Keymode,
+    /// One of the overview's surfaces on an output ([`zoomed`]).
+    Zoom(crate::model::OutputId),
 }
 
 impl std::fmt::Display for Part {
@@ -159,6 +163,7 @@ impl std::fmt::Display for Part {
             Part::Overlay => f.write_str("overview's overlay"),
             Part::Hint => f.write_str("drop hint"),
             Part::Keymode => f.write_str("keyboard mode's surface"),
+            Part::Zoom(o) => write!(f, "overview on output {}", o.0),
         }
     }
 }
@@ -399,6 +404,14 @@ struct OverviewSurfaces {
     focused: bool,
 }
 
+/// Whose way to the keyboard (`hold.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum HoldOf {
+    Switcher,
+    Overview,
+    Zoom,
+}
+
 /// An overview the shell asked for: on this output, for these programs
 /// (none: the shown workspace's windows), with their name.
 #[derive(Debug, Clone)]
@@ -450,6 +463,8 @@ pub struct Chrome {
     hint: Option<Shell>,
     /// A plugin's keyboard mode ([`keymode`]).
     pub(crate) keymode: keymode::KeyMode,
+    /// The overview: every workspace zoomed out ([`zoomed`]).
+    zoom: zoomed::ZoomState,
     /// Asked for, applied at the next update.
     pub(crate) actions: Vec<ChromeAction>,
     closes: Vec<WindowId>,
@@ -664,6 +679,7 @@ impl Chrome {
             overview_output: None,
             overview_surfaces: None,
             pending_overview: None,
+            zoom: zoomed::ZoomState::default(),
             restore_motion: Vec::new(),
             springs_due: Vec::new(),
             hint: None,
@@ -991,6 +1007,7 @@ impl Wm {
         if let Some(h) = &c.hint {
             out.push((h.scene, Part::Hint));
         }
+        out.extend(self.zoom_scenes().into_iter().map(|(scene, o)| (scene, Part::Zoom(o))));
         out
     }
 
@@ -1231,6 +1248,9 @@ impl Wm {
         if c.keymode.shell.as_ref().is_some_and(|s| s.scene == scene) {
             return Some(Part::Keymode);
         }
+        if let Some((_, o)) = self.zoom_scenes().into_iter().find(|(s, _)| *s == scene) {
+            return Some(Part::Zoom(o));
+        }
         None
     }
 
@@ -1363,6 +1383,8 @@ impl Wm {
                 }
                 self.chrome.keymode.ending = Some(keymode::Why::NoKeyboard);
             }
+            // Made again at the next update, placed where it is then.
+            Part::Zoom(_) => had_keyboard |= self.zoom_let_go(scene),
         }
         if had_keyboard {
             self.unfocus_shell();
@@ -1454,7 +1476,7 @@ impl Wm {
         for action in std::mem::take(&mut self.chrome.actions) {
             match action {
                 ChromeAction::SwitcherNext | ChromeAction::SwitcherPrevious => {
-                    if self.chrome.overview.open {
+                    if self.chrome.overview.open || self.chrome.zoom.zoom.open {
                         continue;
                     }
                     self.close_menu();
@@ -1464,11 +1486,13 @@ impl Wm {
                     let outcome = self.chrome.switcher.step(|| entries, forward, hold);
                     self.switcher_outcome(outcome);
                 }
+                // The overview of every workspace; the dock's overview of
+                // a program's windows, open, leaves instead.
                 ChromeAction::ToggleOverview => {
                     if self.chrome.overview.open {
                         self.leave_overview(None);
                     } else {
-                        self.open_overview();
+                        self.zoom_toggle();
                     }
                 }
             }
@@ -1476,7 +1500,12 @@ impl Wm {
         if let Some(asked) = self.chrome.pending_overview.take()
             && self.model.outputs().iter().any(|o| o.id == asked.output)
         {
-            self.open_overview_on(asked.output, asked.apps, asked.label);
+            if asked.apps.is_empty() {
+                self.zoom_enter();
+            } else {
+                self.zoom_leave(None);
+                self.open_overview_on(asked.output, asked.apps, asked.label);
+            }
         }
         // The switcher may hold windows that are gone: closed ones as soon
         // as limen says so (the mirror forgets them then; the model only
@@ -1669,6 +1698,7 @@ impl Wm {
             decided.insert(*id, Decision { framed, look, insets });
         }
         self.chrome.decided = decided;
+        self.zoom_prepare(&mut targets);
         if self.chrome.overview.open {
             self.lay_out_overview(&mut targets);
             // A window dragged in the overview is drawn above the others.
@@ -1786,6 +1816,7 @@ impl Wm {
             self.sync_frames(targets, qh);
             self.watchdog.step("the overview");
             self.sync_overview(targets, qh);
+            self.sync_zoom(qh);
             self.watchdog.step("the window menu");
             self.sync_menu(qh);
             self.watchdog.step("the switcher");
@@ -2416,6 +2447,7 @@ impl Wm {
         self.close_menu();
         self.destroy_switcher();
         self.destroy_overview_surfaces();
+        self.zoom_teardown();
         self.destroy_hint();
         let ids: Vec<WindowId> = self.chrome.frames.keys().copied().collect();
         for id in ids {
@@ -2532,6 +2564,7 @@ impl Wm {
             || self.chrome.overview_surfaces.as_ref().is_some_and(|s| s.focused)
             || self.chrome.menu.as_ref().is_some_and(|m| m.focused)
             || self.keymode_focused()
+            || self.zoom_has_keyboard()
     }
 
     /// Gives the keyboard to one of metator's shell surfaces.
@@ -3088,7 +3121,7 @@ impl Wm {
         // The keyboard once it has drawn; closed if it does not draw or the
         // keyboard does not come (`hold.rs`).
         let (scene, shell_proxy) = (shell.scene, shell.shell.clone());
-        match self.hold_verdict(scene, false) {
+        match self.hold_verdict(scene, HoldOf::Switcher) {
             hold::Verdict::Focus => {
                 self.chrome.switcher_focused = true;
                 self.focus_shell(&shell_proxy);
@@ -3169,17 +3202,6 @@ impl Wm {
 
     // The overview --------------------------------------------------------------
 
-    fn open_overview(&mut self) {
-        let Some(output) = self
-            .model
-            .focused_output()
-            .or_else(|| self.model.outputs().first().map(|o| o.id))
-        else {
-            return;
-        };
-        self.open_overview_on(output, Vec::new(), String::new());
-    }
-
     /// Opens the overview on an output: of its shown workspace, or, for
     /// programs (`apps`, by app id), of their windows on every workspace
     /// of the output, named `label`. Open already, it starts again with
@@ -3210,7 +3232,7 @@ impl Wm {
     /// (`hold.rs`): an Escape typed now would reach the focused window, so
     /// a binding of its own takes it (`KeyBindings::set_escape`).
     pub(crate) fn overview_waits_for_keys(&self) -> bool {
-        self.chrome.overview.open && self.chrome.overview_hold.waits_for_keys()
+        (self.chrome.overview.open && self.chrome.overview_hold.waits_for_keys()) || self.zoom_waits_for_keys()
     }
 
     /// The Escape of `KeyBindings::set_escape` was pressed: the overview
@@ -3220,6 +3242,10 @@ impl Wm {
         if self.chrome.overview.open {
             tracing::debug!("Escape before the overview held the keyboard: the overview leaves");
             self.leave_overview(None);
+        }
+        if self.chrome.zoom.zoom.open {
+            tracing::debug!("Escape before the overview held the keyboard: the overview leaves");
+            self.zoom_leave(None);
         }
     }
 
@@ -3480,7 +3506,9 @@ impl Wm {
                 .cells
                 .iter()
                 .find(|c| open && c.window == *id)
-                .map_or(1.0, |c| c.scale);
+                .map(|c| c.scale)
+                .or_else(|| self.chrome.zoom.scales.get(id).copied())
+                .unwrap_or(1.0);
             let sent = self.chrome.sent_scale.get(id).copied();
             if (scale - sent.unwrap_or(1.0)).abs() > 1e-4 {
                 if sent.is_none() && !instant.contains(id) {
@@ -3602,7 +3630,7 @@ impl Wm {
         let (scene, shell) = (overlay.scene, overlay.shell.clone());
         // The keyboard once the overlay has drawn; the overview leaves if
         // it does not draw or the keyboard does not come (`hold.rs`).
-        match self.hold_verdict(scene, true) {
+        match self.hold_verdict(scene, HoldOf::Overview) {
             hold::Verdict::Focus => {
                 if let Some(s) = self.chrome.overview_surfaces.as_mut() {
                     s.focused = true;
@@ -3619,7 +3647,7 @@ impl Wm {
 
     /// What the switcher (`overview` false) or the overview's overlay may
     /// do with the keyboard now; asks to be woken while it waits.
-    fn hold_verdict(&mut self, scene: SceneId, overview: bool) -> hold::Verdict {
+    fn hold_verdict(&mut self, scene: SceneId, of: HoldOf) -> hold::Verdict {
         let drawn = self
             .chrome
             .stage
@@ -3628,10 +3656,10 @@ impl Wm {
             .is_some_and(|(w, h)| w > 0 && h > 0);
         let keyboard = self.chrome.input.has_keyboard();
         let now = Instant::now();
-        let hold = if overview {
-            &mut self.chrome.overview_hold
-        } else {
-            &mut self.chrome.switcher_hold
+        let hold = match of {
+            HoldOf::Overview => &mut self.chrome.overview_hold,
+            HoldOf::Switcher => &mut self.chrome.switcher_hold,
+            HoldOf::Zoom => &mut self.chrome.zoom.hold,
         };
         let verdict = hold.check(now, drawn, keyboard);
         match verdict {
@@ -3657,6 +3685,7 @@ impl Wm {
         match owner {
             Some(input::Owner::Switcher) => self.chrome.switcher_hold.entered(),
             Some(input::Owner::Overview) => self.chrome.overview_hold.entered(),
+            Some(input::Owner::Zoom(_)) => self.chrome.zoom.hold.entered(),
             Some(input::Owner::Keymode) => self.keymode_entered(),
             _ => {}
         }
@@ -3806,9 +3835,11 @@ impl Wm {
                 },
             },
             overview: OverviewState {
-                open: overview.open,
+                open: overview.open || self.zoom_open(),
                 output: if overview.open {
                     key(self.chrome.overview_output)
+                } else if self.zoom_open() {
+                    key(self.model.focused_output())
                 } else {
                     None
                 },
@@ -3948,6 +3979,9 @@ impl Wm {
         if self.chrome.hint.as_ref().is_some_and(|s| &s.surface == surface) {
             return Some(input::Owner::Hint);
         }
+        if let Some(o) = self.zoom_owner_of(surface) {
+            return Some(input::Owner::Zoom(o));
+        }
         if self
             .chrome
             .keymode
@@ -3987,6 +4021,7 @@ impl Wm {
                 .map(|s| (s.scene, 0)),
             input::Owner::Hint => self.chrome.hint.as_ref().map(|s| (s.scene, 0)),
             input::Owner::Keymode => self.chrome.keymode.shell.as_ref().map(|s| (s.scene, 0)),
+            input::Owner::Zoom(o) => self.zoom_scene_of(o).map(|s| (s, 0)),
         }
     }
 

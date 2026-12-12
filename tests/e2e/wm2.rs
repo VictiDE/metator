@@ -311,8 +311,13 @@ fn snapping_under_limen() {
     s.picture("on-top");
 }
 
+/// The overview of every workspace (1280 by 720 at half size: the shown
+/// workspace's tile from y 180 to 540, the next one's from about 588): a
+/// window dragged onto the next workspace goes there, one dragged into the
+/// gap between two makes a new workspace there, a click on a window leaves
+/// and focuses it.
 #[test]
-fn the_overview_drags_filters_and_closes() {
+fn the_overview_drags_windows_between_workspaces() {
     let Some((bin, scenes)) = setup() else {
         return;
     };
@@ -322,7 +327,7 @@ fn the_overview_drags_filters_and_closes() {
             name: "overview",
             limen_args: &[],
             outputs: None,
-            // A named workspace: its pill shows the name, not "1".
+            // A named workspace: its tile's label shows the name.
             config: "[[workspaces]]\nname = \"web\"\n",
             scenes: Some(&scenes),
             files: &[],
@@ -334,75 +339,57 @@ fn the_overview_drags_filters_and_closes() {
         s.open_window(id, colour);
     }
     let mut ipc = s.ipc();
+    let counts = |ipc: &mut super::Ipc| -> Vec<u64> {
+        ipc.request("state")["state"]["outputs"][0]["workspaces"]
+            .as_array()
+            .map(|w| w.iter().map(|w| w["windows"].as_u64().unwrap_or(0)).collect())
+            .unwrap_or_default()
+    };
+    let wait_counts = |ipc: &mut super::Ipc, want: &[u64]| {
+        let deadline = std::time::Instant::now() + super::TIMEOUT;
+        loop {
+            let now = counts(ipc);
+            if now == want {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "workspaces {now:?}, not {want:?}");
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+    };
     ipc.request("action toggle-overview");
-    let st = s.wait_for("the overview", |st| {
-        super::frames::shells(st) == 2 && super::frames::shells_shown(st) && rect(st, "a")[2] < 600
-    });
-    // The strip as metator lays it out: two workspaces (a, b and c's, and
-    // the empty one at the end).
-    let strip = metator::chrome::overview::layout(
-        metator::geom::IRect::new(0, 0, 1280, 720),
-        &[],
-        2,
-        &metator::chrome::overview::Metrics::default(),
-    )
-    .strip;
-    let pill = strip[1];
-    let to = (f64::from(pill.x + pill.w / 2), f64::from(pill.y + pill.h / 2));
-    let [x, y, w, h] = rect(&st, "a");
-    let from = ((x + w / 2) as f64, (y + h / 2) as f64);
+    let open = |st: &Value| super::frames::shells(st) == super::frames::zoom_shells(1, 2) && rect(st, "a")[2] < 600;
+    let st = s.wait_for("the overview", open);
+    let centre = |st: &Value, id: &str| {
+        let [x, y, w, h] = rect(st, id);
+        ((x + w / 2) as f64, (y + h / 2) as f64)
+    };
 
-    // a dragged onto the second workspace's pill: it moves there.
-    s.debug(&format!("pointer {} {}", from.0, from.1));
-    s.settle();
-    s.debug(&format!("button {BTN_LEFT} press"));
-    s.settle();
-    for i in 1..=12 {
-        let t = f64::from(i) / 12.0;
-        s.debug(&format!(
-            "pointer {} {}",
-            from.0 + (to.0 - from.0) * t,
-            from.1 + (to.1 - from.1) * t
-        ));
-        s.settle();
-    }
+    // a onto the next workspace (the empty one): it goes there, a new empty
+    // one after it.
+    drag(&mut s, centre(&st, "a"), (640.0, 660.0), 12);
     s.picture("overview-drag");
     s.debug(&format!("button {BTN_LEFT} release"));
-    let deadline = std::time::Instant::now() + super::TIMEOUT;
-    loop {
-        let st = ipc.request("state")["state"].clone();
-        if st["outputs"][0]["workspaces"][1]["windows"] == 1 {
-            break;
-        }
-        assert!(std::time::Instant::now() < deadline, "a never moved: {st}");
-        std::thread::sleep(std::time::Duration::from_millis(30));
-    }
-    s.wait_for("a gone from the grid", |st| !visible(st, "a") && visible(st, "b"));
+    wait_counts(&mut ipc, &[2, 1, 0]);
+
+    // b into the gap between the two: a new workspace there.
+    let st = s.settle();
+    drag(&mut s, centre(&st, "b"), (640.0, 563.0), 12);
+    s.picture("overview-drop-between");
+    s.debug(&format!("button {BTN_LEFT} release"));
+    wait_counts(&mut ipc, &[1, 1, 1, 0]);
+    let st = s.settle();
     assert_eq!(
-        ipc.request("state")["state"]["outputs"][0]["workspaces"][0]["windows"],
-        2
+        super::frames::shells(&st),
+        super::frames::zoom_shells(1, 4),
+        "still in the overview, a tile more"
     );
 
-    // Typing filters: "c" leaves only c.
-    const KEY_C: u32 = 46;
-    s.key(KEY_C, true);
-    s.key(KEY_C, false);
-    s.wait_for("only c", |st| !visible(st, "b") && visible(st, "c"));
-    s.picture("overview-filter");
-    // Escape clears the filter (and stays).
-    s.key(super::frames::KEY_ESC, true);
-    s.key(super::frames::KEY_ESC, false);
-    let st = s.wait_for("b back", |st| visible(st, "b") && visible(st, "c"));
-    assert_eq!(super::frames::shells(&st), 2, "still in the overview");
-
-    // A middle click closes b.
-    const BTN_MIDDLE: u32 = 274;
-    let [x, y, w, h] = rect(&st, "b");
-    s.click(((x + w / 2) as f64, (y + h / 2) as f64), BTN_MIDDLE);
-    s.wait_for("b closed", |st| window(st, "b").is_none());
-    s.key(super::frames::KEY_ESC, true);
-    s.key(super::frames::KEY_ESC, false);
-    s.wait_for("the overview left", |st| super::frames::shells(st) == 0);
+    // A click on c leaves and focuses it.
+    let st = s.wait_for("c drawn", |st| visible(st, "c"));
+    s.click(centre(&st, "c"), BTN_LEFT);
+    s.wait_for("the overview left, c focused", |st| {
+        super::frames::shells(st) == 0 && super::frames::focused(st, "c")
+    });
 }
 
 /// A drag with the left button from one point to another, in `steps`.
@@ -422,10 +409,10 @@ fn drag(s: &mut Session, from: (f64, f64), to: (f64, f64), steps: u32) {
     }
 }
 
-/// The tabs of a tabbed column, a zone's preview and the overview with its
-/// filter, a workspace's name and the drop target, in the light scheme and in
-/// high contrast: pictures to look at, and the tabs and the preview must be
-/// on screen.
+/// The tabs of a tabbed column, a zone's preview and the overview with a
+/// workspace's name and the drop target, in the light scheme and in high
+/// contrast: pictures to look at, and the tabs and the preview must be on
+/// screen.
 #[test]
 fn the_wm_scenes_follow_the_appearance() {
     let Some((bin, scenes)) = setup() else {
@@ -476,31 +463,20 @@ fn the_wm_scenes_follow_the_appearance() {
         s.debug(&format!("button {BTN_LEFT} release"));
         s.settle();
 
-        // The overview: a window over the second workspace's pill, then the
-        // filter.
+        // The overview: a window over the next workspace's tile (the drop
+        // target lit), then dropped there.
         act(&mut s, &mut ipc, "toggle-overview", |_| true);
         let st = s.wait_for("the overview", |st| {
-            super::frames::shells(st) == 2 && super::frames::shells_shown(st) && rect(st, "a")[2] < 600
+            super::frames::shells(st) == super::frames::zoom_shells(1, 2) && rect(st, "a")[2] < 600
         });
-        let strip = metator::chrome::overview::layout(
-            metator::geom::IRect::new(0, 0, 1280, 720),
-            &[],
-            2,
-            &metator::chrome::overview::Metrics::default(),
-        )
-        .strip;
-        let pill = strip[1];
-        let to = (f64::from(pill.x + pill.w / 2), f64::from(pill.y + pill.h / 2));
+        s.picture("overview");
         let [x, y, w, h] = rect(&st, "a");
-        drag(&mut s, ((x + w / 2) as f64, (y + h / 2) as f64), to, 12);
+        drag(&mut s, ((x + w / 2) as f64, (y + h / 2) as f64), (640.0, 660.0), 12);
         s.picture("overview-drop");
         s.debug(&format!("button {BTN_LEFT} release"));
-        s.wait_for("a gone from the grid", |st| !visible(st, "a"));
-        // ("stub" has a b in it, so "c" is the letter that tells them apart.)
-        const KEY_C: u32 = 46;
-        s.key(KEY_C, true);
-        s.key(KEY_C, false);
-        s.wait_for("only c", |st| !visible(st, "b") && visible(st, "c"));
-        s.picture("overview-filter");
+        s.wait_for("a on the next workspace", |st| {
+            super::frames::shells(st) == super::frames::zoom_shells(1, 3)
+        });
+        s.picture("overview-dropped");
     }
 }

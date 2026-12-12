@@ -80,6 +80,9 @@ impl Dispatch<LimenSeatV1, ()> for Wm {
         };
         // Pointer position and pointer operations (`wire.rs`).
         if let Some(input) = crate::wire::seat_input(id, &event) {
+            if let Event::PointerPosition { x, y } = event {
+                wm.wire.corners.pointer_at(x, y);
+            }
             wm.pending.push(Pending::Input(input));
             return;
         }

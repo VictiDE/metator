@@ -177,6 +177,7 @@ fn kinds_to_break() -> (Vec<Kind>, Vec<Kind>) {
         Kind::Menu,
         Kind::Switcher,
         Kind::Overview,
+        Kind::Zoom,
         Kind::Hint,
         Kind::Keymode,
     ];

@@ -589,6 +589,26 @@ impl World {
             },
             Command::SetMaximizedId(WindowId(i), on) => Command::SetMaximizedId(self.window(i as usize)?, on),
             Command::SetFullscreenId(WindowId(i), on) => Command::SetFullscreenId(self.window(i as usize)?, on),
+            Command::OverviewDrop {
+                window: WindowId(i),
+                output: OutputId(o),
+                workspace,
+                at,
+            } => Command::OverviewDrop {
+                window: self.window(i as usize)?,
+                output: self.slot_id(o as usize),
+                workspace,
+                at,
+            },
+            Command::OverviewDropNew {
+                window: WindowId(i),
+                output: OutputId(o),
+                before,
+            } => Command::OverviewDropNew {
+                window: self.window(i as usize)?,
+                output: self.slot_id(o as usize),
+                before,
+            },
             other => other,
         })
     }

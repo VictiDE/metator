@@ -5,7 +5,7 @@
 //! harness resolves them against the state it has reached, so a shrunk
 //! sequence (steps taken out) still means something.
 
-use metator::geom::Size;
+use metator::geom::{PointF, Size};
 use metator::layout::{Centre, Direction, Horizontal, Kind, LayoutParams, Message, Orientation, Presets};
 use metator::model::{
     Activation, Command, FocusPolicy, Mode, NamedWorkspace, OutputId, OutputSide, PointerAction, Vertical, WindowId,
@@ -521,7 +521,23 @@ pub fn command() -> impl Strategy<Value = Command> {
             follow,
         }),
         1 => (index.clone(), any::<bool>()).prop_map(|(i, on)| Command::SetMaximizedId(WindowId(i as u64), on)),
-        1 => (index, any::<bool>()).prop_map(|(i, on)| Command::SetFullscreenId(WindowId(i as u64), on)),
+        1 => (index.clone(), any::<bool>()).prop_map(|(i, on)| Command::SetFullscreenId(WindowId(i as u64), on)),
+        // The overview's drops: onto a workspace (its own too) at a point
+        // of it, and between two (a new workspace); indices the harness
+        // resolves.
+        2 => (index.clone(), 0..SLOTS, 0..5usize, -200.0..2200.0f64, -200.0..1400.0f64).prop_map(
+            |(i, o, workspace, x, y)| Command::OverviewDrop {
+                window: WindowId(i as u64),
+                output: OutputId(o as u64),
+                workspace,
+                at: PointF::new(x, y),
+            }
+        ),
+        1 => (index, 0..SLOTS, 0..6usize).prop_map(|(i, o, before)| Command::OverviewDropNew {
+            window: WindowId(i as u64),
+            output: OutputId(o as u64),
+            before,
+        }),
     ]
 }
 

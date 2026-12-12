@@ -157,7 +157,9 @@ fn the_window_menu_opens_again_and_moves_without_a_protocol_error() {
 
     // The overview while the menu is open.
     ipc.request("action toggle-overview");
-    s.wait_for("the overview, no menu", |st| shells(st) == 2 && menus(st).is_empty());
+    s.wait_for("the overview, no menu", |st| {
+        shells(st) >= super::frames::zoom_shells(1, 2) && menus(st).is_empty()
+    });
     ipc.request("action toggle-overview");
     s.wait_for("the overview gone", |st| shells(st) == 0);
     s.no_popup_error("the overview");

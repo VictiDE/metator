@@ -86,6 +86,13 @@ pub(super) fn shells(state: &Value) -> usize {
     state["shells"].as_array().map_or(0, Vec::len)
 }
 
+/// How many shell surfaces the overview of every workspace has open: a
+/// backdrop and an overlay on each of `outputs` outputs and a tile for each
+/// of their `workspaces` workspaces in all (one empty at the end of each).
+pub(super) fn zoom_shells(outputs: usize, workspaces: usize) -> usize {
+    2 * outputs + workspaces
+}
+
 /// The size of the window menu, a popup of a window's frame, if one is
 /// shown.
 pub(super) fn menu_popup(state: &Value, app_id: &str) -> Option<[i64; 2]> {
@@ -375,18 +382,27 @@ fn frames_under_limen() {
     s.key(KEY_LEFTALT, false);
     s.wait_for("a focused by the switcher", |st| shells(st) == 0 && focused(st, "a"));
 
-    // The overview: the live windows, scaled into a grid; a click picks one.
+    // The overview: every workspace zoomed out (a and b on the first, an
+    // empty one after it), each window at half its size where the layout
+    // has it, about the output's middle; a click on one leaves, focusing it.
     ipc.request("action toggle-overview");
-    // a is scaled down to fit its cell; b, smaller, fits as it is (windows
-    // are never drawn larger); both are moved onto the grid.
     let before = (rect(&st, "a"), rect(&st, "b"));
+    let half = |r: [i64; 4]| {
+        [
+            (1280.0 / 4.0 + r[0] as f64 / 2.0).round() as i64,
+            (720.0 / 4.0 + r[1] as f64 / 2.0).round() as i64,
+            r[2] / 2,
+            r[3] / 2,
+        ]
+    };
+    let near = |a: [i64; 4], b: [i64; 4]| a.iter().zip(b).all(|(x, y)| (x - y).abs() <= 2);
     let st = s.wait_for("the overview", |st| {
-        shells(st) == 2
+        shells(st) == zoom_shells(1, 2)
             && shells_shown(st)
-            && rect(st, "a")[2] < content(st, "a")[0]
-            && rect(st, "b") != before.1
-            && rect(st, "a") != before.0
+            && near(rect(st, "a"), half(before.0))
+            && near(rect(st, "b"), half(before.1))
     });
+    assert!(rect(&st, "a")[2] < content(&st, "a")[0]);
     s.picture("overview");
     let [x, y, w, h] = rect(&st, "b");
     s.click(((x + w / 2) as f64, (y + h / 2) as f64), BTN_LEFT);
@@ -509,21 +525,35 @@ fn frames_switcher_and_overview_on_two_outputs() {
     s.key(KEY_LEFTALT, false);
     s.wait_for("the switcher gone", |st| shells(st) == 0);
 
-    // The overview of HEADLESS-2: its windows on a grid there; a stays.
+    // The overview: each output's workspaces zoomed out on that output (two
+    // each: one with windows, an empty one after it), every window on its
+    // own output, at half its size.
     let before = rect(&st, "a");
     ipc.request("action toggle-overview");
-    let st = s.wait_for("the overview", |st| shells(st) == 2 && shells_shown(st));
+    let st = s.wait_for("the overview", |st| {
+        shells(st) == zoom_shells(2, 4) && shells_shown(st) && rect(st, "a")[2] <= before[2] / 2 + 1
+    });
+    let across = |r: &Value, area: [i64; 4]| {
+        let (x, w) = (
+            r[0].as_f64().unwrap_or(-1.0).round() as i64,
+            r[2].as_f64().unwrap_or(0.0).round() as i64,
+        );
+        x >= area[0] && x + w <= area[0] + area[2]
+    };
     assert!(
-        shells_inside(&st, RIGHT),
-        "the overview is not on HEADLESS-2: {}",
+        st["shells"]
+            .as_array()
+            .is_some_and(|sh| sh.iter().all(|s| across(&s["rect"], LEFT) || across(&s["rect"], RIGHT))),
+        "an overview surface across both outputs: {}",
         st["shells"]
     );
-    assert!(inside(&st, "b", RIGHT) && inside(&st, "c", RIGHT));
-    assert_eq!(rect(&st, "a"), before, "HEADLESS-1's window moved");
+    assert!(inside(&st, "a", LEFT) && inside(&st, "b", RIGHT) && inside(&st, "c", RIGHT));
     s.debug(&format!(
         "screenshot {} HEADLESS-2",
         s.out.join("overview-HEADLESS-2.png").display()
     ));
     ipc.request("action toggle-overview");
-    s.wait_for("the overview gone", |st| shells(st) == 0);
+    s.wait_for("the overview gone, a where it was", |st| {
+        shells(st) == 0 && rect(st, "a") == before
+    });
 }

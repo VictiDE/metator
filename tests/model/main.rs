@@ -19,6 +19,7 @@ mod modes;
 mod named;
 mod opening;
 mod outputs;
+mod overview;
 mod pixels;
 mod placed;
 mod sizing;

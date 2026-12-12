@@ -9,7 +9,7 @@ use std::path::Path;
 use metator::chrome::geometry::Look;
 use serde_json::Value;
 
-use super::frames::{expected, frame_of, setup, shells, shells_shown};
+use super::frames::{expected, frame_of, setup, shells, shells_shown, zoom_shells};
 use super::{Session, Setup, window};
 
 const BACKGROUND: [u8; 3] = [0x20, 0x30, 0x40];
@@ -168,7 +168,7 @@ fn no_window_shows_without_its_frame(name: &'static str, env: &'static [(&'stati
     assert!(apart.is_empty(), "a window showed without its frame: {apart:#?}");
 }
 
-/// The first frame's scene and the overview's first backdrop are broken on
+/// The first frame's scene and the overview's first surface (its backdrop) are broken on
 /// purpose (`METATOR_TEST_BREAK`, their render fails as it did under load
 /// on software Vulkan): both are started again, the frame drawn, the
 /// backdrop shown. On the GPU only the backdrop is broken: a frame paints
@@ -191,11 +191,7 @@ fn a_scene_whose_render_fails_is_started_again() {
             files: &[],
             env: &[(
                 "METATOR_TEST_BREAK",
-                if super::gpu_hardware() {
-                    "overview"
-                } else {
-                    "frame,overview"
-                },
+                if super::gpu_hardware() { "zoom" } else { "frame,zoom" },
             )],
         },
     );
@@ -203,8 +199,9 @@ fn a_scene_whose_render_fails_is_started_again() {
     let border = expected(Look::Border);
     s.wait_for("a framed again", |st| frame_of(st, "a") == Some(border));
     s.ipc().request("action toggle-overview");
-    let st = s.wait_for("the overview, backdrop and overlay", |st| {
-        shells(st) == 2 && shells_shown(st)
+    // Its backdrop, a tile for each of the two workspaces, its overlay.
+    let st = s.wait_for("the overview, backdrop, tiles and overlay", |st| {
+        shells(st) == zoom_shells(1, 2) && shells_shown(st)
     });
     s.picture("revived-overview");
     let log = std::fs::read_to_string(s.out.join("metator.log")).unwrap();
@@ -221,8 +218,8 @@ fn a_scene_whose_render_fails_is_started_again() {
         stopped > usize::from(frame_broke),
         "each break was started again: {stopped}\n{log}"
     );
-    assert!(log.contains("chrome: the scene of the overview's backdrop"), "{log}");
-    assert_eq!(st["shells"].as_array().map(Vec::len), Some(2));
+    assert!(log.contains("chrome: the scene of the overview on output"), "{log}");
+    assert_eq!(st["shells"].as_array().map(Vec::len), Some(zoom_shells(1, 2)));
 }
 
 fn hidden(st: &Value, namespace: &str) -> bool {
@@ -233,11 +230,10 @@ fn hidden(st: &Value, namespace: &str) -> bool {
         == true
 }
 
-/// The overview covers the bar (the top layer is hidden while it is open)
-/// and leaves notifications (the overlay layer) above it; leaving puts the
-/// bar back.
+/// The overview keeps the bar (the top layer) and notifications (the
+/// overlay layer) above it, at their size: only the workspaces zoom out.
 #[test]
-fn the_overview_hides_the_bar_not_the_notifications() {
+fn the_overview_keeps_the_bar_and_the_notifications() {
     let Some((bin, scenes)) = setup() else {
         return;
     };
@@ -275,13 +271,21 @@ fn the_overview_hides_the_bar_not_the_notifications() {
         ],
     );
     s.open_window("a", "c84040");
+    let layer = |st: &Value, namespace: &str| {
+        st["layers"]
+            .as_array()
+            .and_then(|l| l.iter().find(|l| l["namespace"] == namespace))
+            .map(|l| l["rect"].clone())
+    };
+    let before = s.settle();
     let mut ipc = s.ipc();
     ipc.request("action toggle-overview");
-    let st = s.wait_for("the overview", |st| shells(st) == 2 && shells_shown(st));
-    assert!(hidden(&st, "bar"), "the bar is under the overview");
+    let st = s.wait_for("the overview", |st| shells(st) == zoom_shells(1, 2) && shells_shown(st));
+    assert!(!hidden(&st, "bar"), "the bar stays above the overview");
     assert!(!hidden(&st, "notes"), "notifications stay above it");
+    assert_eq!(layer(&st, "bar"), layer(&before, "bar"), "the bar keeps its size");
     s.picture("overview-layers");
     ipc.request("action toggle-overview");
     let st = s.wait_for("the overview gone", |st| shells(st) == 0);
-    assert!(!hidden(&st, "bar"), "the bar is back");
+    assert!(!hidden(&st, "bar"), "the bar is there after it");
 }
