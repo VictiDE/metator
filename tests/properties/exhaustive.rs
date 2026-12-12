@@ -111,6 +111,7 @@ fn covered_message(message: &Message) {
         | Message::MasterCount(_)
         | Message::Rotate
         | Message::CyclePresetWidth(_)
+        | Message::CyclePresetHeight(_)
         | Message::ToggleTabbed
         | Message::CentreColumn
         | Message::MoveColumnTo(_)
@@ -131,6 +132,7 @@ fn messages() -> Vec<Message> {
         all.push(Message::MoveColumn(side));
         all.push(Message::ConsumeIntoColumn(side));
         all.push(Message::CyclePresetWidth(side == Horizontal::Right));
+        all.push(Message::CyclePresetHeight(side == Horizontal::Right));
     }
     all.extend([
         Message::ExpelFromColumn,

@@ -301,6 +301,11 @@ pub enum Input {
         id: WindowId,
         urgent: bool,
     },
+    /// A window is being shared on its own, or no longer is.
+    Cast {
+        id: WindowId,
+        cast: bool,
+    },
     /// A window rang the bell (`xdg_system_bell_v1`): one that does not
     /// have focus asks for attention until it gets it.
     Bell {
@@ -1055,6 +1060,7 @@ impl Model {
                 | Input::WindowAnswered { .. }
                 | Input::WindowInfo { .. }
                 | Input::Urgent { .. }
+                | Input::Cast { .. }
                 | Input::Bell { .. }
                 | Input::Switch { .. }
         ) {
@@ -1142,6 +1148,11 @@ impl Model {
                 let focused = self.focus == Some(id);
                 if let Some(window) = self.windows.get_mut(&id) {
                     window.urgent = urgent && !focused;
+                }
+            }
+            Input::Cast { id, cast } => {
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.cast = cast;
                 }
             }
             Input::Bell { id } => {
@@ -1300,6 +1311,8 @@ impl Model {
                 focused: self.focus == Some(window.id),
                 covering: window.fullscreen && self.fullscreen_on(window),
                 placed: window.info.placed.is_some(),
+                free,
+                cast: window.cast,
                 opacity: window.opacity,
             },
             &self.shaders,
@@ -2285,6 +2298,11 @@ impl Model {
             Command::MoveWindowToOutput(side) => self.move_window_to_output(side),
             // Fixed workspaces are numbered across the outputs: N is
             // shown where it lives, whichever output is named.
+            // Back and forth: the shown workspace's own number goes back
+            // to the one before.
+            Command::FocusWorkspace(n) if self.focus_policy.back_and_forth && self.shows_workspace(n) => {
+                self.command(Command::FocusWorkspacePrevious)
+            }
             Command::FocusWorkspace(n) | Command::FocusWorkspaceOn { workspace: n, .. } if self.fixed > 0 => {
                 self.focus_workspace_fixed(n)
             }
@@ -3274,6 +3292,23 @@ impl Model {
             workspace: w.id,
             places: output.workspaces.iter().map(|w| w.id).collect(),
         });
+    }
+
+    /// Whether workspace `n` (from 1, as focus-workspace counts them) is the
+    /// one the focused output shows.
+    fn shows_workspace(&self, n: usize) -> bool {
+        let Some(o) = self.focused_output_index() else {
+            return false;
+        };
+        let output = &self.outputs[o];
+        if self.fixed > 0 {
+            return self
+                .workspace_numbered(n)
+                .is_some_and(|ws| output.active_workspace().is_some_and(|w| w.id == ws));
+        }
+        // As focus_workspace counts them: past the last, the last (the
+        // empty one at the end, a "show the desktop").
+        !output.workspaces.is_empty() && n.max(1).min(output.workspaces.len()) - 1 == output.active
     }
 
     fn focus_workspace(&mut self, n: usize) {

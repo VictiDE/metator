@@ -942,6 +942,46 @@ fn a_closed_window_leaves_the_switcher_at_once() {
     assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
 }
 
+/// `[switcher] windows = "all"`: Alt+Tab lists the windows of every
+/// workspace, the one focused last first; by default only the shown
+/// workspace's.
+#[test]
+fn the_switcher_may_list_every_workspace_s_windows() {
+    for (all, want) in [(false, vec!["w2 - foot"]), (true, vec!["w2 - foot", "w1 - foot"])] {
+        let (mut h, stage) = Harness::with_stage_and(move |o| {
+            if all {
+                o.config.switcher.windows = victi_config::SwitcherWindows::All;
+            }
+        });
+        h.add_window("w1");
+        h.update();
+        h.resize("w1", 600, 500);
+        h.update();
+        h.press(0x32, super::SUPER); // Super+2
+        h.update();
+        h.add_window("w2");
+        h.update();
+        h.resize("w2", 600, 500);
+        h.update();
+        h.press(0xff09, 8); // Alt+Tab
+        h.update();
+        assert_eq!(
+            last_value(&stage, "sw.total"),
+            Some(Value::fact("sw.total", want.len() as i64)),
+            "all: {all}"
+        );
+        for (i, name) in want.into_iter().enumerate() {
+            let key = format!("sw.{i}.title");
+            assert_eq!(
+                last_value(&stage, &key),
+                Some(Value::text(key.clone(), name)),
+                "all: {all}"
+            );
+        }
+        assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+    }
+}
+
 #[test]
 fn with_reduced_motion_the_overview_cuts() {
     let (mut h, _) = Harness::with_stage_and(|o| o.chrome.appearance.reduced_motion = true);

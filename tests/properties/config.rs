@@ -68,6 +68,7 @@ fn metator_config() -> impl Strategy<Value = MetatorConfig> {
                     outer_gap: outer_gap.round(),
                     centre,
                     centre_single,
+                    height_presets: presets.clone(),
                     presets,
                 },
                 layout: LayoutConfig {

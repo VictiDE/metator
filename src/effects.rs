@@ -20,7 +20,7 @@
 //! Colours not set follow the palette (`[theme.palette]` and what a shell
 //! pushed): resolved when the effects are sent ([`Sent::resolve`]).
 
-use victi_config::{Color, EffectsConfig, Palette, RuleTint};
+use victi_config::{Color, EffectsConfig, Palette, RuleTint, ShadowStyle};
 
 /// A window shader, by its place in [`Shaders`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -108,6 +108,21 @@ pub struct Shadow {
     /// `None`: black.
     pub color: Option<Color>,
     pub opacity: f64,
+    /// How much the shape is grown before it is blurred.
+    pub spread: f64,
+}
+
+impl Shadow {
+    /// This shadow with what `style` sets in its place.
+    fn with(self, style: &ShadowStyle) -> Shadow {
+        Shadow {
+            radius: style.radius.unwrap_or(self.radius),
+            offset: style.offset.unwrap_or(self.offset),
+            color: style.color.or(self.color),
+            opacity: style.opacity.unwrap_or(self.opacity),
+            spread: style.spread.unwrap_or(self.spread),
+        }
+    }
 }
 
 /// What one window gets, colours still to be resolved against the palette.
@@ -140,6 +155,10 @@ pub struct WindowState {
     pub covering: bool,
     /// Places itself (`WindowInfo::placed`).
     pub placed: bool,
+    /// Free: floating, or in stacking mode (not in the tiled layout).
+    pub free: bool,
+    /// Shared on its own (a screen cast or a recording of it).
+    pub cast: bool,
     /// Its own opacity (a rule's, `window-effect opacity`), with the focus.
     pub opacity: f64,
 }
@@ -173,15 +192,36 @@ pub fn decide(
         }
     };
     let blur = r.blur.unwrap_or(config.blur).max(0.0);
-    let shadow = r.shadow.unwrap_or(config.shadow).then(|| {
-        let grow = if state.focused { config.shadow_active } else { 1.0 };
-        Shadow {
-            radius: config.shadow_radius * grow,
+    // The plain shadow; the focused window's own (`shadow_focused`), or
+    // the plain one grown by `shadow_active`; a free window's own without
+    // the focus (`shadow_free`).
+    // A window being shared always has its mark (`shadow_cast`), over the
+    // shadow it has, even where it has none.
+    let marked = state.cast && !config.shadow_cast.is_empty();
+    let shadow = (r.shadow.unwrap_or(config.shadow) || marked).then(|| {
+        let plain = Shadow {
+            radius: config.shadow_radius,
             offset: config.shadow_offset,
             color: config.shadow_color,
-            opacity: (config.shadow_opacity * grow).min(1.0),
+            opacity: config.shadow_opacity,
+            spread: config.shadow_spread,
+        };
+        if state.focused && !config.shadow_focused.is_empty() {
+            plain.with(&config.shadow_focused)
+        } else if state.focused {
+            let grow = config.shadow_active;
+            Shadow {
+                radius: plain.radius * grow,
+                opacity: (plain.opacity * grow).min(1.0),
+                ..plain
+            }
+        } else if state.free {
+            plain.with(&config.shadow_free)
+        } else {
+            plain
         }
     });
+    let shadow = shadow.map(|s| if marked { s.with(&config.shadow_cast) } else { s });
     let dim = if state.focused {
         0.0
     } else {
@@ -201,7 +241,13 @@ pub fn decide(
     (
         opacity,
         Effects {
-            corner: r.corner.unwrap_or(config.corner_radius).max(0.0),
+            corner: r
+                .corner
+                .unwrap_or(match config.corner_radius_free {
+                    Some(free) if state.free => free,
+                    _ => config.corner_radius,
+                })
+                .max(0.0),
             blur,
             blur_tint: if blur > 0.0 { config.blur_tint } else { 0.0 },
             blur_tint_color: config.blur_tint_color,
@@ -287,12 +333,12 @@ impl Sent {
         });
         let accent = palette.accent.unwrap_or(Color::rgb(0x5b, 0x8d, 0xef));
         let shadow = match effects.shadow {
-            Some(s) if s.opacity > 0.0 && s.radius > 0.0 => (
+            Some(s) if s.opacity > 0.0 && (s.radius > 0.0 || s.spread > 0.0) => (
                 argb(s.color.unwrap_or(BLACK), s.opacity),
                 s.radius,
                 f64::from(s.offset[0]),
                 f64::from(s.offset[1]),
-                0.0,
+                s.spread,
             ),
             _ => (0, 0.0, 0.0, 0.0, 0.0),
         };
@@ -492,6 +538,137 @@ mod tests {
         assert_eq!((fa.corner, fi.corner), (10.0, 10.0));
         // The focused window's shadow is larger.
         assert!(fa.shadow.unwrap().radius > fi.shadow.unwrap().radius);
+    }
+
+    #[test]
+    fn the_focused_and_the_free_windows_have_shadows_of_their_own() {
+        // vitrum's: 40/2/y8 at 33 %, focused 50/4/y12 at 44 %, a free
+        // window without the focus 60/4/y18 at 46 %; corners 12 and 20.
+        let c = EffectsConfig {
+            shadow: true,
+            shadow_radius: 40.0,
+            shadow_offset: [0, 8],
+            shadow_opacity: 0.33,
+            shadow_spread: 2.0,
+            shadow_focused: ShadowStyle {
+                radius: Some(50.0),
+                offset: Some([0, 12]),
+                opacity: Some(0.44),
+                spread: Some(4.0),
+                color: None,
+            },
+            shadow_free: ShadowStyle {
+                radius: Some(60.0),
+                offset: Some([0, 18]),
+                opacity: Some(0.46),
+                spread: Some(4.0),
+                color: None,
+            },
+            corner_radius: 12.0,
+            corner_radius_free: Some(20.0),
+            ..Default::default()
+        };
+        let none = EffectRule::default();
+        let fx = |focused: bool, free: bool| {
+            decide(
+                &c,
+                &none,
+                &none,
+                WindowState { free, ..state(focused) },
+                &Shaders::default(),
+            )
+            .1
+        };
+        let shadow = |f: Effects| {
+            let s = f.shadow.unwrap();
+            (s.radius, s.offset, s.opacity, s.spread)
+        };
+        assert_eq!(shadow(fx(false, false)), (40.0, [0, 8], 0.33, 2.0));
+        assert_eq!(shadow(fx(true, false)), (50.0, [0, 12], 0.44, 4.0));
+        assert_eq!(shadow(fx(true, true)), (50.0, [0, 12], 0.44, 4.0), "focus wins");
+        assert_eq!(shadow(fx(false, true)), (60.0, [0, 18], 0.46, 4.0));
+        assert_eq!((fx(true, false).corner, fx(false, true).corner), (12.0, 20.0));
+        // shadow_active does not grow a shadow of its own.
+        let grown = EffectsConfig {
+            shadow_active: 2.0,
+            ..c.clone()
+        };
+        assert_eq!(
+            decide(&grown, &none, &none, state(true), &Shaders::default())
+                .1
+                .shadow
+                .unwrap()
+                .radius,
+            50.0
+        );
+        // The spread reaches limen; a rule's corner still wins.
+        assert_eq!(
+            Sent::resolve(&fx(false, false), &Palette::default(), true).shadow.4,
+            2.0
+        );
+        let square = EffectRule {
+            corner: Some(0.0),
+            ..Default::default()
+        };
+        let free = WindowState {
+            free: true,
+            ..state(false)
+        };
+        assert_eq!(decide(&c, &square, &none, free, &Shaders::default()).1.corner, 0.0);
+        // A shadow of spread alone is drawn.
+        let spread_only = Effects {
+            shadow: Some(Shadow {
+                radius: 0.0,
+                offset: [0, 0],
+                color: None,
+                opacity: 0.5,
+                spread: 3.0,
+            }),
+            ..Default::default()
+        };
+        assert_ne!(Sent::resolve(&spread_only, &Palette::default(), true).shadow.0, 0);
+    }
+
+    #[test]
+    fn a_window_being_shared_has_its_mark() {
+        let red = Color::rgb(0xff, 0x45, 0x3a);
+        let mut c = EffectsConfig {
+            shadow_cast: ShadowStyle {
+                color: Some(red),
+                opacity: Some(0.6),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let none = EffectRule::default();
+        let cast = WindowState {
+            cast: true,
+            ..state(false)
+        };
+        // Even without shadows: the mark, the plain shadow's size.
+        let s = decide(&c, &none, &none, cast, &Shaders::default()).1.shadow.unwrap();
+        assert_eq!((s.color, s.opacity, s.radius), (Some(red), 0.6, 24.0));
+        // Over the shadow it has (here the focused one).
+        c.shadow = true;
+        c.shadow_focused.radius = Some(50.0);
+        let focused = WindowState {
+            cast: true,
+            ..state(true)
+        };
+        let s = decide(&c, &none, &none, focused, &Shaders::default()).1.shadow.unwrap();
+        assert_eq!((s.color, s.radius), (Some(red), 50.0));
+        // Not shared, or no mark set: as before.
+        assert_eq!(
+            decide(&c, &none, &none, state(false), &Shaders::default())
+                .1
+                .shadow
+                .unwrap()
+                .color,
+            None
+        );
+        c.shadow = false;
+        c.shadow_cast = ShadowStyle::default();
+        assert!(decide(&c, &none, &none, cast, &Shaders::default()).1.shadow.is_none());
     }
 
     #[test]

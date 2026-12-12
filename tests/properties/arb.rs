@@ -406,6 +406,7 @@ pub fn message() -> impl Strategy<Value = Message> {
         prop_oneof![Just(1), Just(-1), -70..70i32].prop_map(Message::MasterCount),
         Just(Message::Rotate),
         any::<bool>().prop_map(Message::CyclePresetWidth),
+        any::<bool>().prop_map(Message::CyclePresetHeight),
         Just(Message::ToggleTabbed),
         Just(Message::CentreColumn),
         prop_oneof![Just(0), Just(usize::MAX), 0..8usize].prop_map(Message::MoveColumnTo),
@@ -864,6 +865,7 @@ pub fn params() -> impl Strategy<Value = LayoutParams> {
                     centre,
                     centre_single,
                     presets: Presets::new(&presets),
+                    height_presets: Presets::new(&presets),
                     master_ratio,
                     masters,
                     orientation,
@@ -976,8 +978,8 @@ pub fn config() -> impl Strategy<Value = Cfg> {
     prop_oneof![
         3 => params().prop_map(Cfg::Params),
         3 => vec(rule(), 0..4).prop_map(Cfg::Rules),
-        1 => (any::<bool>(), prop_oneof![Just(Activation::Focus), Just(Activation::Smart), Just(Activation::Urgent)])
-            .prop_map(|(follows_mouse, on_activation)| Cfg::Focus(FocusPolicy { follows_mouse, on_activation })),
+        1 => (any::<bool>(), prop_oneof![Just(Activation::Focus), Just(Activation::Smart), Just(Activation::Urgent)], any::<bool>())
+            .prop_map(|(follows_mouse, on_activation, back_and_forth)| Cfg::Focus(FocusPolicy { follows_mouse, on_activation, back_and_forth })),
         1 => (kind(), vec(kind(), 0..4)).prop_map(|(d, c)| Cfg::Layouts(d, c)),
         1 => (any::<bool>(), 0.0..20.0f64, 0.05..0.5f64, 0..30i32)
             .prop_map(|(enabled, edge, corner, magnet)| Cfg::Snap(SnapSettings { enabled, edge, corner, magnet })),

@@ -110,6 +110,7 @@ pub fn layout_params(config: &MetatorConfig) -> LayoutParams {
         centre: columns.centre.into(),
         centre_single: columns.centre_single,
         presets: Presets::new(&columns.presets),
+        height_presets: Presets::new(&columns.height_presets),
         master_ratio: layout.master_stack.ratio,
         masters: layout.master_stack.masters as usize,
         orientation: layout.master_stack.orientation.into(),

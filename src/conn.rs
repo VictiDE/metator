@@ -1240,8 +1240,14 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
                 // Each output's transform and modes for the shell's state,
                 // and taskbars' requests as such (`crate::clients`).
                 use limen_window_manager_v1::Capabilities as C;
-                let wanted =
-                    C::OutputDetails | C::ToplevelManagement | C::EffectHooks | C::KeyRemaps | C::CaptureIdentifiers;
+                // And the windows being shared, to mark them
+                // (`[effects] shadow_cast`).
+                let wanted = C::OutputDetails
+                    | C::ToplevelManagement
+                    | C::EffectHooks
+                    | C::KeyRemaps
+                    | C::CaptureIdentifiers
+                    | C::CaptureMarks;
                 let have = C::from_bits_truncate(bits) & wanted;
                 if !have.is_empty() {
                     wm.manager.enable_features(have);

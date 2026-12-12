@@ -187,6 +187,7 @@ pub struct Columns {
     /// A lone column is kept in the middle.
     centre_single: bool,
     presets: Presets,
+    height_presets: Presets,
     /// What the next arrangement does with the view.
     pending: Cell<Option<Pending>>,
     /// The side focus came to the active column from since the last
@@ -233,6 +234,7 @@ impl Columns {
             centre: Centre::default(),
             centre_single: false,
             presets: Presets::default(),
+            height_presets: LayoutParams::default().height_presets,
             pending: Cell::new(None),
             came_from: Cell::new(None),
             arranged: Cell::new(None),
@@ -592,6 +594,43 @@ impl Columns {
         new != old
     }
 
+    /// The active window takes the next (or previous) preset height in its
+    /// column, each kept to what the column's other windows leave; past
+    /// the last, the first again. Nothing in a column of one window or of
+    /// tabs.
+    fn cycle_height(&mut self, forward: bool) -> bool {
+        let Some(column) = self.columns.get(self.active) else {
+            return false;
+        };
+        let n = column.windows.len();
+        if n < 2 || column.tabbed {
+            return false;
+        }
+        let most = 1.0 - MIN_HEIGHT * (n - 1) as f64;
+        let now = column.weights[column.active] / column.weights.iter().sum::<f64>();
+        let heights: Vec<f64> = self
+            .height_presets
+            .widths()
+            .iter()
+            .map(|h| h.clamp(MIN_HEIGHT, most))
+            .collect();
+        let next = if forward {
+            heights
+                .iter()
+                .copied()
+                .find(|&h| h > now + 1e-6)
+                .or(heights.first().copied())
+        } else {
+            heights
+                .iter()
+                .rev()
+                .copied()
+                .find(|&h| h < now - 1e-6)
+                .or(heights.last().copied())
+        };
+        next.is_some_and(|h| self.set_height(h))
+    }
+
     fn set_height(&mut self, share: f64) -> bool {
         let Some(column) = self.columns.get_mut(self.active) else {
             return false;
@@ -789,6 +828,7 @@ impl Layout for Columns {
             Message::Swap(Direction::Up) => self.move_in_column(false),
             Message::Swap(Direction::Down) => self.move_in_column(true),
             Message::CyclePresetWidth(forward) => self.cycle_width(forward),
+            Message::CyclePresetHeight(forward) => self.cycle_height(forward),
             Message::ToggleTabbed => {
                 let column = &mut self.columns[self.active];
                 column.tabbed = !column.tabbed;
@@ -814,6 +854,7 @@ impl Layout for Columns {
         self.centre = params.centre;
         self.centre_single = params.centre_single;
         self.presets = params.presets;
+        self.height_presets = params.height_presets;
     }
 
     fn arrange(&self, area: Rect, scroll: f64) -> Arrangement {

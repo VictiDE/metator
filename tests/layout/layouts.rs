@@ -369,6 +369,37 @@ fn the_view_keeps_the_active_column_in_the_middle_when_asked() {
 }
 
 #[test]
+fn a_window_steps_through_the_preset_heights_in_its_column() {
+    let params = LayoutParams {
+        height_presets: layout::Presets::new(&[0.5, 0.667, 1.0]),
+        ..LayoutParams::default()
+    };
+    let mut layout = columns_with(2, params);
+    assert!(!layout.message(Message::CyclePresetHeight(true)), "alone in its column");
+    layout.message(Message::ConsumeIntoColumn(Horizontal::Left));
+    let h = |l: &dyn Layout| l.window_height(w(2)).unwrap();
+    assert!((h(&*layout) - 0.5).abs() < 1e-9);
+    assert!(layout.message(Message::CyclePresetHeight(true)));
+    assert!((h(&*layout) - 0.667).abs() < 1e-9);
+    assert!(
+        (layout.window_height(w(1)).unwrap() - 0.333).abs() < 1e-9,
+        "the other takes the rest"
+    );
+    // The whole height is what the other window leaves it.
+    assert!(layout.message(Message::CyclePresetHeight(true)));
+    assert!((h(&*layout) - 0.95).abs() < 1e-9);
+    assert!(layout.message(Message::CyclePresetHeight(true)), "round again");
+    assert!((h(&*layout) - 0.5).abs() < 1e-9);
+    assert!(layout.message(Message::CyclePresetHeight(false)), "and back round");
+    assert!((h(&*layout) - 0.95).abs() < 1e-9);
+    assert!(layout.message(Message::CyclePresetHeight(false)));
+    assert!((h(&*layout) - 0.667).abs() < 1e-9);
+    // Tabs have no heights.
+    layout.message(Message::ToggleTabbed);
+    assert!(!layout.message(Message::CyclePresetHeight(true)));
+}
+
+#[test]
 fn a_tabbed_column_shows_one_window_and_names_them_all() {
     let mut layout = with(Kind::Columns, 3);
     layout.message(Message::ConsumeIntoColumn(Horizontal::Left));

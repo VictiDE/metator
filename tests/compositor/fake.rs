@@ -520,7 +520,7 @@ impl GlobalDispatch<LimenWindowManagerV1, ()> for Fake {
             caps |= C::Workspaces | C::ToplevelManagement | C::OutputDetails;
         }
         if state.window_effects {
-            caps |= C::WindowEffects;
+            caps |= C::WindowEffects | C::CaptureMarks;
         }
         manager.capabilities(caps);
         state.manager = Some(manager);
@@ -577,7 +577,10 @@ impl Dispatch<LimenWindowManagerV1, ()> for Fake {
                     wayland_server::WEnum::Value(v) => v.bits(),
                     wayland_server::WEnum::Unknown(v) => v,
                 };
-                if !state.clients {
+                // Allowed with any capability that has features to enable:
+                // the clients' ones, or capture_marks (offered with window
+                // effects).
+                if !state.clients && !state.window_effects {
                     state.errors.push("enable_features without the capability".into());
                 }
                 state.features |= bits;

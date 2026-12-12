@@ -442,6 +442,9 @@ pub struct Chrome {
     frames: BTreeMap<WindowId, Frame>,
     menu: Option<Menu>,
     switcher: switcher::Switcher,
+    /// Every window that had the focus, the one that had it last at the
+    /// end, on every workspace (the switcher's `[switcher] windows = "all"`).
+    recent: Vec<WindowId>,
     switcher_shell: Option<Shell>,
     switcher_focused: bool,
     /// The switcher's way to the keyboard, and the overview's overlay's
@@ -670,6 +673,7 @@ impl Chrome {
             frames: BTreeMap::new(),
             menu: None,
             switcher: switcher::Switcher::default(),
+            recent: Vec::new(),
             switcher_shell: None,
             switcher_focused: false,
             switcher_hold: hold::KeyHold::default(),
@@ -1443,6 +1447,7 @@ impl Wm {
     /// At the start of an update: new settings and theme, the actions of
     /// the switcher and the overview, frame requests.
     pub(crate) fn chrome_feed(&mut self) {
+        self.note_recent();
         if let Some(settings) = self.chrome.pending_settings.take() {
             self.chrome.metrics = Metrics::with(
                 &self.chrome.sizes.frame,
@@ -1532,19 +1537,34 @@ impl Wm {
         }
     }
 
-    fn switcher_entries(&self) -> Vec<switcher::Entry> {
-        let Some(output) = self
-            .model
-            .focused_output()
-            .and_then(|o| self.model.outputs().iter().find(|x| x.id == o))
-            .or_else(|| self.model.outputs().first())
-        else {
-            return Vec::new();
+    /// Notes the window with the focus as the one focused last, and
+    /// forgets the windows that are gone.
+    fn note_recent(&mut self) {
+        let model = &self.model;
+        self.chrome.recent.retain(|&w| model.window(w).is_some());
+        if let Some(f) = model.focus()
+            && self.chrome.recent.last() != Some(&f)
+        {
+            self.chrome.recent.retain(|&w| w != f);
+            self.chrome.recent.push(f);
+        }
+    }
+
+    fn switcher_entries(&mut self) -> Vec<switcher::Entry> {
+        let order = if self.config.switcher.windows == victi_config::SwitcherWindows::All {
+            self.note_recent();
+            let every: Vec<WindowId> = self
+                .model
+                .outputs()
+                .iter()
+                .flat_map(|o| o.workspaces.iter())
+                .flat_map(|ws| ws.windows.iter().copied())
+                .collect();
+            switcher::order(&self.chrome.recent, &every)
+        } else {
+            self.shown_workspace_order()
         };
-        let Some(ws) = output.active_workspace() else {
-            return Vec::new();
-        };
-        switcher::order(&ws.history, &ws.windows)
+        order
             .into_iter()
             .filter_map(|id| {
                 let w = self.model.window(id)?;
@@ -1561,6 +1581,23 @@ impl Wm {
                 })
             })
             .collect()
+    }
+
+    /// The focused output's shown workspace's windows, the one focused last
+    /// first.
+    fn shown_workspace_order(&self) -> Vec<WindowId> {
+        let Some(output) = self
+            .model
+            .focused_output()
+            .and_then(|o| self.model.outputs().iter().find(|x| x.id == o))
+            .or_else(|| self.model.outputs().first())
+        else {
+            return Vec::new();
+        };
+        let Some(ws) = output.active_workspace() else {
+            return Vec::new();
+        };
+        switcher::order(&ws.history, &ws.windows)
     }
 
     /// A window's icon as the scenes take it (an absolute path, with a
@@ -1651,7 +1688,7 @@ impl Wm {
                 self.chrome.settings.tiled
             };
             let look = if framed {
-                Some(geometry::look(state, tiled_look))
+                Some(geometry::look_with(state, tiled_look, self.chrome.settings.free))
             } else if active && known && info.is_some_and(|i| self.chrome.settings.wants_ring(i)) {
                 // Its own decorations, and the tiled border round them.
                 Some(geometry::look(state, geometry::TiledLook::Border)).filter(|l| *l == Look::Border)

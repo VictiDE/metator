@@ -50,6 +50,13 @@ pub enum TiledLook {
     None,
 }
 
+/// What free windows get (`[frames] free`): the same three choices, the
+/// title bar by default ([`FREE_DEFAULT`]).
+pub type FreeLook = TiledLook;
+
+/// A free window's frame unless `[frames] free` says otherwise.
+pub const FREE_DEFAULT: FreeLook = TiledLook::Title;
+
 /// What decides the look of one window's frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct LookState {
@@ -65,17 +72,22 @@ pub struct LookState {
 /// double click restores it, a drag pulls it out under the pointer). Only
 /// a fullscreen window has none.
 pub fn look(state: LookState, tiled: TiledLook) -> Look {
+    look_with(state, tiled, FREE_DEFAULT)
+}
+
+/// The look a window gets, free windows as `free` says: without a title bar
+/// (`border`, `none`) a free window is moved and resized with the pointer
+/// bindings (Super and a drag) and closed with a key, as in niri.
+pub fn look_with(state: LookState, tiled: TiledLook, free: FreeLook) -> Look {
     if state.fullscreen {
         return Look::None;
     }
-    if state.tiled {
-        return match tiled {
-            TiledLook::Border => Look::Border,
-            TiledLook::Title => Look::Full,
-            TiledLook::None => Look::None,
-        };
+    let shows = if state.tiled { tiled } else { free };
+    match shows {
+        TiledLook::Border => Look::Border,
+        TiledLook::Title => Look::Full,
+        TiledLook::None => Look::None,
     }
-    Look::Full
 }
 
 /// The sizes a frame is drawn with.
