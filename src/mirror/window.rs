@@ -90,6 +90,9 @@ pub struct MirrorWindow {
     /// what metator last kept (`set_tag`).
     pub tag: Option<String>,
     pub sent_tag: Option<String>,
+    /// Whether limen was told the window is secret (`set_secret`); `None`
+    /// before the window was looked at.
+    pub sent_secret: Option<bool>,
     /// A modal dialog (`modal`).
     pub modal: bool,
     /// The icon the window named for itself (`icon`), if any.
@@ -126,6 +129,7 @@ impl MirrorWindow {
             current: None,
             tag: None,
             sent_tag: None,
+            sent_secret: None,
             modal: false,
             icon: None,
             icon_images: Vec::new(),

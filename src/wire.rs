@@ -757,6 +757,7 @@ impl Wm {
     /// fullscreen window covers, and each window's tag.
     pub(crate) fn sync_more(&mut self, targets: &Targets, qh: &QueueHandle<Wm>) {
         self.sync_tags();
+        self.sync_secret();
         if let Some(choice) = self.wire.switch_layout.take() {
             for seat in self.mirror.seats.values() {
                 let count = seat.layouts.len() as u32;
@@ -941,6 +942,34 @@ impl Wm {
                 window.proxy.set_tag(tag.clone());
                 window.sent_tag = Some(tag);
             }
+        }
+    }
+
+    /// Tells limen which windows are secret (`set_secret`, the window rules'
+    /// `secret` and the protected prompts, `rules::is_secret`): their pixels
+    /// never reach what limen samples of the screen's colours. Said in the
+    /// update a window is first seen in, before it is shown, and again when
+    /// its title or app id changes that; nothing is said of a window that
+    /// never was secret.
+    fn sync_secret(&mut self) {
+        use limen_protocols::window_management::client::limen_window_manager_v1::Capabilities;
+        let able = Capabilities::SecretWindows.bits();
+        if self.mirror.capabilities & able == 0 {
+            return;
+        }
+        let rules = self.model.rules();
+        for (&id, window) in &mut self.mirror.windows {
+            let Some(model) = self.model.window(id) else {
+                continue;
+            };
+            let secret = crate::rules::is_secret(rules, &model.info);
+            if window.sent_secret == Some(secret) {
+                continue;
+            }
+            if secret || window.sent_secret.is_some() {
+                window.proxy.set_secret(u32::from(secret));
+            }
+            window.sent_secret = Some(secret);
         }
     }
 

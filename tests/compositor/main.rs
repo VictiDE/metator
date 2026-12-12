@@ -853,6 +853,37 @@ fn windows_carry_where_they_are_to_the_next_metator() {
     assert_eq!(h.finish(), Exit::Finished);
 }
 
+/// limen is told which windows are secret (the protected prompts here) in
+/// the update they are first seen in, again when that changes, and nothing
+/// of the others.
+#[test]
+fn secret_windows_are_marked_for_limen() {
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), None);
+    desktop(&mut h);
+    h.add_window("w1");
+    let prompt = h.add_window("w2");
+    prompt.app_id(Some("pinentry-qt".into()));
+    let log = h.update();
+    let secret = |log: &[Req]| -> Vec<(String, u32)> {
+        log.iter()
+            .filter_map(|r| match r {
+                Req::Secret(w, s) => Some((w.clone(), *s)),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(secret(&log), [(s("w2"), 1)], "{log:#?}");
+    assert!(secret(&h.update()).is_empty(), "only a change is said again");
+    // w1 becomes a prompt, w2 stops being one.
+    h.window("w1").app_id(Some("gcr-prompter".into()));
+    h.window("w2").app_id(Some("foot".into()));
+    let mut log = secret(&h.update());
+    log.sort();
+    assert_eq!(log, [(s("w1"), 1), (s("w2"), 0)]);
+    assert_eq!(h.finish(), Exit::Finished);
+}
+
 /// What no window's tag can hold goes to the state file in the runtime
 /// directory (`resume_file.rs`): written a moment after a change (not in
 /// the update), private, and taken back by the next metator of the same

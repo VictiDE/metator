@@ -52,6 +52,8 @@ pub enum Req {
     DecorationMode(String, u32),
     /// `set_tag`.
     Tag(String, String),
+    /// `set_secret`.
+    Secret(String, u32),
     /// A view of this window (`get_view`), and its node's box: position,
     /// then size.
     View(String),
@@ -510,7 +512,7 @@ impl GlobalDispatch<LimenWindowManagerV1, ()> for Fake {
             return;
         }
         use limen_window_manager_v1::Capabilities as C;
-        let mut caps = C::NestedPopups;
+        let mut caps = C::NestedPopups | C::SecretWindows;
         if state.pointer_regions {
             caps |= C::PointerRegions;
         }
@@ -666,6 +668,7 @@ impl Dispatch<LimenWindowV1, WindowData> for Fake {
             }
             // Not update state.
             Request::SetTag { tag } => state.record(Req::Tag(name, tag)),
+            Request::SetSecret { secret } => state.record(Req::Secret(name, secret)),
             Request::GetView { id } => {
                 init.init(id, ViewData { window: name.clone() });
                 state.record(Req::View(name));
