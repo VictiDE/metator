@@ -449,13 +449,22 @@ impl Harness {
         self.manager().update_start();
         self.pump_until("update_finish", |f| f.updates_finished > finished);
         let mut log = self.fake.log[start..].to_vec();
-        // An `update_dirty` sent at once after the update (a wake-up that
-        // came during it: a window held for its frame) may have been read
-        // with it; it is no part of the update.
-        while log.last() == Some(&Req::UpdateDirty) {
-            log.pop();
-        }
-        assert_eq!(log.last(), Some(&Req::UpdateFinish));
+        // What metator sent at once after the update may have been read with
+        // it, and is no part of it: an `update_dirty` (a wake-up that came
+        // during it: a window held for its frame), and the commit of a frame
+        // the update gave up, which the stage's renderer finishes when it
+        // does, out of step. Nothing else may follow `update_finish`.
+        let finish = log
+            .iter()
+            .rposition(|r| *r == Req::UpdateFinish)
+            .expect("the update finished");
+        let after = log.split_off(finish + 1);
+        assert!(
+            after
+                .iter()
+                .all(|r| matches!(r, Req::UpdateDirty | Req::SurfaceCommit(_))),
+            "sent after update_finish: {after:?}"
+        );
         assert!(
             self.fake.violations.is_empty(),
             "violations: {:?}",
