@@ -231,10 +231,12 @@ pub fn resolve(rules: &[Rule], info: &WindowInfo) -> Resolved {
     out
 }
 
-/// Whether plugins must never see this window's content: the last rule
-/// that matches it and says `secret` decides; a password, polkit or secret
-/// prompt or a portal picker (victi-config's `plugin::keys::protected_app`)
-/// is secret whatever the rules say.
+/// Whether plugins and captures must never see this window's content:
+/// the last rule that matches it and says `secret` decides; with none, the
+/// well-known password managers (victi-config's `SECRET_APPS`) are, also
+/// where a `[[rules]]` list of the person's own replaced the default ones;
+/// a password, polkit or secret prompt or a portal picker (victi-config's
+/// `plugin::keys::protected_app`) is secret whatever the rules say.
 pub fn is_secret(rules: &[Rule], info: &WindowInfo) -> bool {
     if victi_config::plugin::keys::protected_app(info.app_id.as_deref().unwrap_or("")) {
         return true;
@@ -244,7 +246,12 @@ pub fn is_secret(rules: &[Rule], info: &WindowInfo) -> bool {
         .rev()
         .find(|r| r.secret.is_some() && r.matches(info))
         .and_then(|r| r.secret)
-        .unwrap_or(false)
+        .unwrap_or_else(|| {
+            let app = info.app_id.as_deref().unwrap_or("");
+            victi_config::SECRET_APPS
+                .iter()
+                .any(|p| Pattern::parse(p).is_ok_and(|p| p.matches(app)))
+        })
 }
 
 /// The effect keys of the rules that match a window, merged.
@@ -285,6 +292,12 @@ mod tests {
         assert!(!is_secret(&rules, &info("firefox", "News")));
         assert!(is_secret(&rules, &info("firefox", "News - Private Browsing")));
         assert!(!is_secret(&[], &info("foot", "~")));
+        // A list of the person's own without the default rules: the
+        // password managers stay secret, unless a rule says otherwise.
+        let own = vec![rule("foot", None, false)];
+        assert!(is_secret(&own, &info("org.keepassxc.KeePassXC", "db.kdbx")));
+        assert!(is_secret(&own, &info("org.kde.kwalletmanager5", "")));
+        assert!(!is_secret(&[rule("Bitwarden", None, false)], &info("Bitwarden", "")));
         for app in ["gcr-prompter", "pinentry-qt", "polkit-gnome-authentication-agent-1"] {
             assert!(is_secret(&[rule(app, None, false)], &info(app, "")), "{app}");
         }
