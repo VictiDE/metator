@@ -213,11 +213,66 @@ impl Model {
                 let size = size.unwrap_or_else(|| crate::stack::place::fallback_size(area));
                 (Some(IRect::new(area.x + at.x, area.y + at.y, size.w, size.h)), false)
             }
+            (Some(Position::From(corner, d)), size) => {
+                let size = size.unwrap_or_else(|| crate::stack::place::fallback_size(area));
+                (Some(from_corner(area, corner, d, size)), false)
+            }
             (Some(Position::Centre), Some(size)) => (Some(area.centred(size).clamped_into(area)), false),
             (None, Some(size)) => (Some(over.centred(size).clamped_into(area)), false),
             (Some(Position::Centre), None) => (Some(area.centred(Size::default())), true),
             (None, None) if floating => (Some(over.centred(Size::default()).clamped_into(area)), true),
             (None, None) => (None, false),
         }
+    }
+}
+
+/// A window of `size` whose corner on the `corner` side is `d` in from that
+/// corner of `area` (x from the left or right edge, y from the top or
+/// bottom), kept inside the area.
+fn from_corner(area: IRect, corner: victi_config::Corner, d: crate::geom::Point, size: Size) -> IRect {
+    use victi_config::Corner;
+    let left = matches!(corner, Corner::TopLeft | Corner::BottomLeft);
+    let top = matches!(corner, Corner::TopLeft | Corner::TopRight);
+    let x = if left {
+        area.x + d.x
+    } else {
+        area.right() - d.x - size.w
+    };
+    let y = if top {
+        area.y + d.y
+    } else {
+        area.bottom() - d.y - size.h
+    };
+    IRect::new(x, y, size.w, size.h).clamped_into(area)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::from_corner;
+    use crate::geom::{IRect, Point, Size};
+    use victi_config::Corner;
+
+    #[test]
+    fn a_window_from_a_corner_stays_inside() {
+        let area = IRect::new(0, 46, 1280, 674);
+        let pip = Size::new(480, 270);
+        // vitrum's picture in picture: 24 px in from the bottom right.
+        assert_eq!(
+            from_corner(area, Corner::BottomRight, Point::new(24, 24), pip),
+            IRect::new(1280 - 24 - 480, 720 - 24 - 270, 480, 270)
+        );
+        assert_eq!(
+            from_corner(area, Corner::TopLeft, Point::new(10, 10), pip),
+            IRect::new(10, 56, 480, 270)
+        );
+        // Too far in, or too large: inside all the same.
+        assert_eq!(
+            from_corner(area, Corner::TopRight, Point::new(5000, 0), pip),
+            IRect::new(0, 46, 480, 270)
+        );
+        assert_eq!(
+            from_corner(area, Corner::BottomLeft, Point::new(0, 0), Size::new(2000, 2000)),
+            IRect::new(0, 46, 1280, 674)
+        );
     }
 }

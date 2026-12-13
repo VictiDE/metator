@@ -116,6 +116,10 @@ pub enum Position {
     Centre,
     /// The top-left corner at this offset from the usable area's corner.
     At(Point),
+    /// The window's corner on that side this far in from the usable area's
+    /// corner (x from its left or right edge, y from its top or bottom);
+    /// kept inside the area.
+    From(victi_config::Corner, Point),
 }
 
 /// One rule.
@@ -160,10 +164,16 @@ pub struct Rule {
     /// thumbnails, the screen's colours). Like the effects, it follows the
     /// window's app id and title at every update.
     pub secret: Option<bool>,
+    /// A look's suggestion added it (`look = "ID"` in the file): it never
+    /// applies to a password, polkit or secret prompt or a portal picker.
+    pub from_look: bool,
 }
 
 impl Rule {
     pub fn matches(&self, info: &WindowInfo) -> bool {
+        if self.from_look && victi_config::plugin::keys::protected_app(info.app_id.as_deref().unwrap_or("")) {
+            return false;
+        }
         let ok = |pattern: &Option<Pattern>, value: &Option<String>| {
             pattern
                 .as_ref()
@@ -278,6 +288,39 @@ mod tests {
         for app in ["gcr-prompter", "pinentry-qt", "polkit-gnome-authentication-agent-1"] {
             assert!(is_secret(&[rule(app, None, false)], &info(app, "")), "{app}");
         }
+    }
+
+    /// A rule a look's suggestion added never touches a prompt, whatever
+    /// its title says; the person's own rules do as they say.
+    #[test]
+    fn a_look_s_rule_leaves_the_prompts_alone() {
+        let info = |app: &str, title: &str| WindowInfo {
+            app_id: Some(app.into()),
+            title: Some(title.into()),
+            ..WindowInfo::default()
+        };
+        let pip = |from_look: bool| Rule {
+            title: Some(Pattern::parse("Authenticate").unwrap()),
+            floating: Some(true),
+            workspace: Some(9),
+            from_look,
+            ..Rule::default()
+        };
+        let prompt = info("polkit-gnome-authentication-agent-1", "Authenticate");
+        let player = info("mpv", "Authenticate");
+        assert_eq!(resolve(&[pip(true)], &prompt), Resolved::default());
+        assert_eq!(resolve(&[pip(true)], &player).workspace, Some(9));
+        assert_eq!(resolve(&[pip(false)], &prompt).workspace, Some(9));
+        let dim = Rule {
+            app_id: Some(Pattern::parse("pinentry-*").unwrap()),
+            effects: crate::effects::EffectRule {
+                inactive_opacity: Some(0.6),
+                ..Default::default()
+            },
+            from_look: true,
+            ..Rule::default()
+        };
+        assert!(resolve_effects(&[dim], &info("pinentry-qt", "PIN")).is_empty());
     }
 
     #[test]

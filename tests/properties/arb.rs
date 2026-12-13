@@ -898,7 +898,16 @@ pub fn rule() -> impl Strategy<Value = Rule> {
             option::of((50..2500i32, 50..1500i32).prop_map(|(w, h)| Size::new(w, h))),
             option::of(prop_oneof![
                 Just(Position::Centre),
-                (-200..3000i32, -200..2000i32).prop_map(|(x, y)| Position::At(metator::geom::Point::new(x, y)))
+                (-200..3000i32, -200..2000i32).prop_map(|(x, y)| Position::At(metator::geom::Point::new(x, y))),
+                (0..4usize, 0..300i32, 0..300i32).prop_map(|(c, x, y)| {
+                    let corner = [
+                        victi_config::Corner::TopLeft,
+                        victi_config::Corner::TopRight,
+                        victi_config::Corner::BottomLeft,
+                        victi_config::Corner::BottomRight,
+                    ][c];
+                    Position::From(corner, metator::geom::Point::new(x, y))
+                })
             ]),
             option::of(1..6usize),
             option::of(prop::sample::select(KEYS.to_vec()).prop_map(String::from)),
@@ -944,6 +953,7 @@ pub fn rule() -> impl Strategy<Value = Rule> {
                     all_workspaces,
                     snap,
                     secret: None,
+                    from_look: false,
                     effects: Default::default(),
                 }
             },
