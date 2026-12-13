@@ -13,7 +13,10 @@
 //! stands in, shown until the user switches: a numbered workspace that
 //! becomes free later is not taken for it, decided 2026-12-03, and a
 //! restart shows the stand-in again rather than dealing the numbered ones
-//! out anew, `Model::place_numbered`); an output that goes hands its workspaces to another output, which gives
+//! out anew, `Model::place_numbered`; windows moved to the stand-in keep it
+//! unnumbered, and a restart puts them on an unnumbered workspace of their
+//! output again, never a numbered one, `Model::restore`); an output that
+//! goes hands its workspaces to another output, which gives
 //! them back when it returns (the same as dynamic workspaces). At start,
 //! before any output, all N wait without one and the first output takes
 //! them all.

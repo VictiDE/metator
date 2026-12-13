@@ -1167,11 +1167,15 @@ fn extremes_hold() {
 }
 
 /// Found by `every_invariant_holds_after_every_update` (2026-12-10, a seed
-/// of its own): three fixed workspaces, a third monitor plugged in with the
-/// key of the second, a window sent to it, and a restart put that window
-/// back on the first monitor, the focus left on the other.
+/// of its own): three fixed workspaces set after windows opened, the first
+/// monitor unplugged and another plugged in in its place (asked for the
+/// second's connector name, given the next free one), which found no
+/// numbered workspace free and showed an unnumbered stand-in; a window sent
+/// to it, and a restart put that window back among the second monitor's
+/// workspaces, the focus left with it on an output that was not the
+/// focused one (I-R1, I-R3, I-F2; docs/invariants.md, "A window on an
+/// unnumbered workspace").
 #[test]
-#[ignore = "pending (I-R1, I-R3, I-F2): docs/invariants.md, 'A window moved to a monitor plugged in with another's name'"]
 fn a_window_moved_to_a_monitor_plugged_in_again_stays_there_after_a_restart() {
     use arb::GeomSpec;
     use metator::layout::Horizontal;
@@ -1213,6 +1217,53 @@ fn a_window_moved_to_a_monitor_plugged_in_again_stays_there_after_a_restart() {
         }),
         Step::Open(plain()),
         Step::Command(Command::MoveWindowToOutput(Horizontal::Left)),
+        Step::Restart,
+    ];
+    if let Err(e) = run(Mode::Scrolling, &steps) {
+        panic!("{e}");
+    }
+}
+
+/// The least of the above: two fixed workspaces, both taken (one has a
+/// window, the other is shown) when a second monitor comes, which shows an
+/// unnumbered stand-in; a window moved to it. A restart deals the first
+/// monitor both numbered workspaces and the second one workspace 2, which
+/// shows it; the window's tag has no number and said shown, so it went on
+/// workspace 2, and the state file then took workspace 2 back to the first
+/// monitor (it showed it, empty), the window with it.
+#[test]
+fn a_window_on_a_stand_in_workspace_stays_there_after_a_restart() {
+    use arb::GeomSpec;
+    use metator::layout::Horizontal;
+    let geom = |beside| GeomSpec {
+        x: 0,
+        y: 0,
+        w: 640,
+        h: 480,
+        bar: 0,
+        mode: (640, 480),
+        scale: 1.0,
+        transform: 0,
+        beside,
+    };
+    let steps = [
+        Step::Config(Cfg::Fixed(2)),
+        Step::Output(Out::Add {
+            slot: 0,
+            geom: geom(None),
+            key: 0,
+            identity: None,
+        }),
+        Step::Open(plain()),
+        Step::Command(Command::FocusWorkspace(2)),
+        Step::Output(Out::Add {
+            slot: 1,
+            geom: geom(Some(0)),
+            key: 1,
+            identity: None,
+        }),
+        Step::Open(plain()),
+        Step::Command(Command::MoveWindowToOutput(Horizontal::Right)),
         Step::Restart,
     ];
     if let Err(e) = run(Mode::Scrolling, &steps) {
