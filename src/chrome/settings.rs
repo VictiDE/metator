@@ -46,6 +46,7 @@ pub enum ChromeAction {
     SwitcherNext,
     SwitcherPrevious,
     ToggleOverview,
+    WindowMenu,
 }
 
 impl ChromeAction {
@@ -55,6 +56,7 @@ impl ChromeAction {
             victi_config::Action::SwitcherNext => Some(ChromeAction::SwitcherNext),
             victi_config::Action::SwitcherPrevious => Some(ChromeAction::SwitcherPrevious),
             victi_config::Action::ToggleOverview => Some(ChromeAction::ToggleOverview),
+            victi_config::Action::WindowMenu => Some(ChromeAction::WindowMenu),
             _ => None,
         }
     }

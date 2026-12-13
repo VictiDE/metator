@@ -374,6 +374,10 @@ struct Menu {
     serial: u32,
     rect: IRect,
     focused: bool,
+    /// Opened by the `window-menu` action, not a press on a frame: a shell
+    /// surface metator places, focuses and dismisses itself, also for a
+    /// window without a frame.
+    free: bool,
 }
 
 /// The window menu as an `xdg_popup` whose parent is the window's frame
@@ -1498,6 +1502,17 @@ impl Wm {
                         self.leave_overview(None);
                     } else {
                         self.zoom_toggle();
+                    }
+                }
+                // The focused window's menu, open or closed again.
+                ChromeAction::WindowMenu => {
+                    if self.chrome.menu.is_some() {
+                        self.close_menu();
+                    } else if !self.chrome.overview.open
+                        && !self.chrome.zoom.zoom.open
+                        && !self.chrome.switcher.is_open()
+                    {
+                        self.open_menu_free();
                     }
                 }
             }
@@ -2689,6 +2704,67 @@ impl Wm {
             );
             return;
         };
+        self.show_menu(id, items, at, anchor.unwrap_or_default(), serial, false);
+    }
+
+    /// The window menu of the focused window, from the `window-menu`
+    /// action: under the pointer when it is on the window, else at the
+    /// window's top left corner, inside it; for a window with or without a
+    /// frame (vitrum's windows have none).
+    fn open_menu_free(&mut self) {
+        if !self.chrome.active() {
+            return;
+        }
+        let Some(id) = self.model.focus() else {
+            return;
+        };
+        let Some(window) = self.model.window(id) else {
+            return;
+        };
+        let ws = window.workspace;
+        let (above, below) = self
+            .model
+            .output_of(ws)
+            .and_then(|o| {
+                o.workspaces
+                    .iter()
+                    .position(|w| w.id == ws)
+                    .map(|i| (i > 0, i + 1 < o.workspaces.len()))
+            })
+            .unwrap_or((false, false));
+        let items = menu::with_flags(
+            menu::items(
+                window.maximized,
+                window.floating,
+                self.model.mode().tiled(),
+                above,
+                below,
+            ),
+            window.on_top,
+            window.sticky,
+        );
+        let Some(rect) = self.model.drawn_rect(id) else {
+            return;
+        };
+        let at = match self.model.pointer().filter(|p| rect.contains(*p)) {
+            Some(p) => Point::new(p.x.round() as i32, p.y.round() as i32),
+            None => Point::new(rect.x + 16, rect.y + 16),
+        };
+        self.show_menu(id, items, at, (0, 0), 0, true);
+    }
+
+    fn show_menu(
+        &mut self,
+        id: WindowId,
+        items: Vec<menu::Item>,
+        at: Point,
+        anchor: (i32, i32),
+        serial: u32,
+        free: bool,
+    ) {
+        let Some(ws) = self.model.window(id).map(|w| w.workspace) else {
+            return;
+        };
         let area = self
             .model
             .output_of(ws)
@@ -2706,10 +2782,11 @@ impl Wm {
             card,
             shell: None,
             popup: None,
-            anchor: anchor.unwrap_or_default(),
+            anchor,
             serial,
             rect,
             focused: false,
+            free,
         });
         self.manager.update_dirty();
     }
@@ -2766,7 +2843,9 @@ impl Wm {
             return;
         };
         let decoration = self.chrome.frames.get(&m.window).map(|f| f.decoration.clone());
-        if let (Some(wm_base), Some(seat)) = (self.chrome.wm_base.clone(), self.chrome.input.wl_seat()) {
+        if !m.free
+            && let (Some(wm_base), Some(seat)) = (self.chrome.wm_base.clone(), self.chrome.input.wl_seat())
+        {
             match decoration {
                 Some(decoration) => self.sync_menu_popup(&wm_base, &decoration, &seat, qh),
                 // A popup of a frame that is not there (any more): never a
@@ -4093,7 +4172,8 @@ impl Wm {
         // menu stays. A press anywhere else while the menu is a grabbing
         // popup is limen's to answer (`popup_done`); without xdg-shell the
         // menu is a shell surface that only this closes.
-        let opened_by_it = self.chrome.wm_base.is_some() && self.chrome.menu.as_ref().is_some_and(|m| m.window == id);
+        let opened_by_it =
+            self.chrome.wm_base.is_some() && self.chrome.menu.as_ref().is_some_and(|m| m.window == id && !m.free);
         if self.chrome.menu.is_some() && !opened_by_it {
             self.close_menu();
         }
