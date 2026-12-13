@@ -233,3 +233,110 @@ pub fn fit(boxed: IRect, content: Size) -> IRect {
     let h = ((f64::from(content.h) * scale).round() as i32).clamp(1, boxed.h.max(1));
     IRect::new(boxed.x + (boxed.w - w) / 2, boxed.y + (boxed.h - h) / 2, w, h)
 }
+
+/// The switcher's surface laid out: a column of rows (the list, `Card`) or
+/// a row of cards (a look's `sw_cards`), at the user's font size. The
+/// cards' sizes follow the text as the rows' do.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Layout {
+    pub list: super::menu::Card,
+    /// `None`: the list.
+    pub cards: Option<Cards>,
+}
+
+/// A row of cards: each `w` × `h`, `gap` apart, `pad` round them, the live
+/// picture's box `inset` in from a card's edges and `thumb_h` high, and a
+/// band of `title` under the row for the selected card's title.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Cards {
+    pub w: i32,
+    pub h: i32,
+    pub gap: i32,
+    pub pad: i32,
+    pub inset: i32,
+    pub thumb_h: i32,
+    pub title: i32,
+}
+
+impl Layout {
+    pub fn new(s: &SwitcherSizes, font_size: f64) -> Layout {
+        let ui = super::sizes::ui(font_size);
+        let px = |v: f64| (v * ui).round() as i32;
+        let list = super::menu::Card::switcher_with(s, font_size);
+        let cards = s.cards.then(|| Cards {
+            w: px(s.card_w).max(1),
+            h: px(s.card_h).max(1),
+            gap: px(s.card_gap),
+            pad: list.pad,
+            inset: px(s.card_inset),
+            thumb_h: px(s.card_thumb_h).max(1),
+            title: px(s.card_title),
+        });
+        Layout { list, cards }
+    }
+
+    /// How many windows fit in `area` (at least one), leaving 48 pixels on
+    /// either side as the list leaves above and below.
+    pub fn fit(&self, area: IRect) -> usize {
+        match self.cards {
+            Some(c) => ((area.w - 96 - 2 * c.pad + c.gap) / (c.w + c.gap)).max(1) as usize,
+            None => ((area.h - 96 - 2 * self.list.pad) / self.list.row).max(1) as usize,
+        }
+    }
+
+    /// The surface's size with `n` windows shown.
+    pub fn size(&self, n: usize) -> Size {
+        match self.cards {
+            Some(c) => {
+                let n = n.max(1) as i32;
+                Size::new(2 * c.pad + n * c.w + (n - 1) * c.gap, 2 * c.pad + c.h + c.title)
+            }
+            None => self.list.size(n),
+        }
+    }
+
+    /// The window shown at a point of the surface, among `n`.
+    pub fn item_at(&self, n: usize, x: f64, y: f64) -> Option<usize> {
+        let Some(c) = self.cards else {
+            return self.list.row_at(n, x, y);
+        };
+        let (cx, cy) = (x - f64::from(c.pad), y - f64::from(c.pad));
+        if cx < 0.0 || cy < 0.0 || cy >= f64::from(c.h) {
+            return None;
+        }
+        let step = f64::from(c.w + c.gap);
+        let i = (cx / step).floor() as usize;
+        (i < n && cx - i as f64 * step < f64::from(c.w)).then_some(i)
+    }
+
+    /// The `i`th window's card, or its row, in a surface `width` wide
+    /// (relative to the surface's top-left corner).
+    pub fn item_rect(&self, i: usize, width: i32) -> IRect {
+        match self.cards {
+            Some(c) => IRect::new(c.pad + i as i32 * (c.w + c.gap), c.pad, c.w, c.h),
+            None => {
+                let l = &self.list;
+                IRect::new(l.pad, l.pad + i as i32 * l.row, width - 2 * l.pad, l.row)
+            }
+        }
+    }
+
+    /// The box the live picture of the `i`th window shown is fitted into
+    /// (relative to the surface's top-left corner).
+    pub fn thumb_box(&self, s: &SwitcherSizes, font_size: f64, i: usize) -> IRect {
+        match self.cards {
+            Some(c) => IRect::new(
+                c.pad + i as i32 * (c.w + c.gap) + c.inset,
+                c.pad + c.inset,
+                (c.w - 2 * c.inset).max(1),
+                c.thumb_h,
+            ),
+            None => thumb_box(s, font_size, &self.list, i),
+        }
+    }
+
+    /// Whether there are live pictures at all (a look's list has none).
+    pub fn has_thumbs(&self, s: &SwitcherSizes) -> bool {
+        self.cards.is_some() || s.thumb_w >= 1.0
+    }
+}

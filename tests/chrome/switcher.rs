@@ -197,3 +197,79 @@ fn thumbnails_fit_their_box() {
     let big = thumb_box(&sizes, 22.0, &Card::switcher_with(&sizes, 22.0), 0);
     assert_eq!((big.w, big.h), (192, 120));
 }
+
+/// A look's row of cards (`sw_cards`): cards side by side with the gap
+/// between, padding round them and a band for the title under them; as
+/// many as fit across the output less 48 pixels on either side; a point
+/// picks the card under it (not the gap); each card's picture box is at its
+/// top, inset; everything grows with the text. Without the token, the list.
+#[test]
+fn a_row_of_cards_is_laid_out_across_the_output() {
+    use metator::chrome::sizes::{Sizes, SwitcherSizes};
+    use metator::chrome::stage::Kind;
+    use metator::chrome::switcher::Layout;
+    let list = Layout::new(&SwitcherSizes::default(), 11.0);
+    assert!(list.cards.is_none());
+    assert_eq!(
+        list.size(3),
+        Card::switcher_with(&SwitcherSizes::default(), 11.0).size(3)
+    );
+
+    let sizes = Sizes::read(|kind, name| match (kind, name) {
+        (Kind::Switcher, "sw_cards") => Some(1.0),
+        (Kind::Switcher, "sw_card_w") => Some(150.0),
+        (Kind::Switcher, "sw_card_h") => Some(135.0),
+        (Kind::Switcher, "sw_card_gap") => Some(8.0),
+        (Kind::Switcher, "sw_card_inset") => Some(10.0),
+        (Kind::Switcher, "sw_card_thumb_h") => Some(79.0),
+        (Kind::Switcher, "sw_card_title") => Some(30.0),
+        _ => None,
+    })
+    .switcher;
+    assert!(sizes.cards);
+    let row = Layout::new(&sizes, 11.0);
+    let c = row.cards.expect("a row of cards");
+    assert_eq!((c.w, c.h, c.gap, c.pad), (150, 135, 8, 8));
+    assert_eq!(row.size(3), Size::new(2 * 8 + 3 * 150 + 2 * 8, 2 * 8 + 135 + 30));
+    // 1920 wide: (1920 - 96 - 16 + 8) / 158 = 11 cards.
+    assert_eq!(row.fit(IRect::new(0, 0, 1920, 1080)), 11);
+    assert_eq!(row.fit(IRect::new(0, 0, 200, 1080)), 1, "at least one");
+    assert_eq!(row.item_at(3, 8.0 + 10.0, 50.0), Some(0));
+    assert_eq!(row.item_at(3, 8.0 + 158.0 + 1.0, 50.0), Some(1));
+    assert_eq!(row.item_at(3, 8.0 + 152.0, 50.0), None, "the gap");
+    assert_eq!(row.item_at(3, 8.0 + 2.0 * 158.0 + 10.0, 50.0), Some(2));
+    assert_eq!(row.item_at(2, 8.0 + 2.0 * 158.0 + 10.0, 50.0), None, "past the last");
+    assert_eq!(row.item_at(3, 20.0, 8.0 + 136.0), None, "the title's band");
+    assert_eq!(
+        row.thumb_box(&sizes, 11.0, 2),
+        IRect::new(8 + 2 * 158 + 10, 18, 130, 79)
+    );
+    assert!(row.has_thumbs(&sizes));
+    let big = Layout::new(&sizes, 22.0).cards.unwrap();
+    assert_eq!((big.w, big.h, big.thumb_h), (300, 270, 158));
+}
+
+/// Each window's card or row, as the state says it.
+#[test]
+fn the_items_of_the_list_and_of_the_row() {
+    use metator::chrome::sizes::{Sizes, SwitcherSizes};
+    use metator::chrome::stage::Kind;
+    use metator::chrome::switcher::Layout;
+    let list = Layout::new(&SwitcherSizes::default(), 11.0);
+    let l = list.list;
+    assert_eq!(
+        list.item_rect(2, 520),
+        IRect::new(l.pad, l.pad + 2 * l.row, 520 - 2 * l.pad, l.row)
+    );
+    let sizes = Sizes::read(|kind, name| match (kind, name) {
+        (Kind::Switcher, "sw_cards") => Some(1.0),
+        _ => None,
+    })
+    .switcher;
+    let row = Layout::new(&sizes, 11.0);
+    let c = row.cards.unwrap();
+    assert_eq!(row.item_rect(1, 0), IRect::new(c.pad + c.w + c.gap, c.pad, c.w, c.h));
+    let (card, thumb) = (row.item_rect(1, 0), row.thumb_box(&sizes, 11.0, 1));
+    assert!(thumb.x > card.x && thumb.y > card.y);
+    assert!(thumb.x + thumb.w < card.x + card.w && thumb.y + thumb.h < card.y + card.h);
+}

@@ -3095,8 +3095,8 @@ impl Wm {
 
     // The switcher --------------------------------------------------------------
 
-    fn switcher_card(&self) -> menu::Card {
-        menu::Card::switcher_with(&self.chrome.sizes.switcher, self.chrome.appearance.font_size)
+    fn switcher_layout(&self) -> switcher::Layout {
+        switcher::Layout::new(&self.chrome.sizes.switcher, self.chrome.appearance.font_size)
     }
 
     fn switcher_area(&self) -> Option<(crate::model::OutputId, IRect)> {
@@ -3104,10 +3104,10 @@ impl Wm {
         self.model.outputs().iter().find(|x| x.id == o).map(|x| (x.id, x.area))
     }
 
-    /// How many rows fit on the output, and the first one shown.
+    /// How many windows (rows or cards) fit on the output, and the first
+    /// one shown.
     fn switcher_rows(&self, area: IRect) -> (usize, usize) {
-        let card = self.switcher_card();
-        let fit = ((area.h - 96 - 2 * card.pad) / card.row).max(1) as usize;
+        let fit = self.switcher_layout().fit(area);
         let n = self.chrome.switcher.entries().len();
         let first = menu::first_shown(n, fit, self.chrome.switcher.selected().unwrap_or(0));
         (fit.min(n), first)
@@ -3115,9 +3115,8 @@ impl Wm {
 
     pub(crate) fn switcher_rect(&self) -> Option<IRect> {
         let (_, area) = self.switcher_area()?;
-        let card = self.switcher_card();
         let (rows, _) = self.switcher_rows(area);
-        let size = card.size(rows);
+        let size = self.switcher_layout().size(rows);
         Some(IRect::new(
             area.x + (area.w - size.w) / 2,
             area.y + (area.h - size.h) / 2,
@@ -3134,16 +3133,18 @@ impl Wm {
         let (Some(rect), Some((output, area))) = (self.switcher_rect(), self.switcher_area()) else {
             return;
         };
-        let card = self.switcher_card();
+        let layout = self.switcher_layout();
+        let card = layout.list;
         let (rows, first) = self.switcher_rows(area);
         let entries: Vec<switcher::Entry> = self.chrome.switcher.entries().to_vec();
         let selected = self.chrome.switcher.selected().unwrap_or(0);
         let font_size = self.chrome.appearance.font_size;
-        let boxed = switcher::thumb_box(&self.chrome.sizes.switcher, font_size, &card, 0);
+        let sizes = self.chrome.sizes.switcher;
+        let boxed = layout.thumb_box(&sizes, font_size, 0);
         let mut values = vec![
             Value::fact("sw.count", rows),
             Value::fact("sw.sel", selected as i64 - first as i64),
-            Value::fact("sw.w", card.width),
+            Value::fact("sw.w", if layout.cards.is_some() { rect.w } else { card.width }),
             Value::fact("sw.row", card.row),
             Value::fact("sw.pad", card.pad),
             Value::fact("sw.total", entries.len()),
@@ -3151,6 +3152,27 @@ impl Wm {
             Value::fact("sw.tw", boxed.w),
             Value::fact("sw.th", boxed.h),
         ];
+        // A row of cards: each card's size and the gap, where the live
+        // picture's box is in a card, the band for the title.
+        if let Some(c) = layout.cards {
+            values.extend([
+                Value::fact("sw.cw", c.w),
+                Value::fact("sw.ch", c.h),
+                Value::fact("sw.gap", c.gap),
+                Value::fact("sw.inset", c.inset),
+                Value::fact("sw.ty", boxed.y),
+                Value::fact("sw.title_h", c.title),
+            ]);
+        }
+        // The chosen window's title (a row of cards shows it under the row).
+        let chosen = entries.get(selected).map_or(String::new(), |e| {
+            if e.title.is_empty() {
+                e.app_id.clone()
+            } else {
+                e.title.clone()
+            }
+        });
+        values.push(Value::text("sw.title", chosen));
         // Each row's live thumbnail goes into the box, fitted.
         let mut thumbs = Vec::new();
         for (i, e) in entries.iter().skip(first).take(rows).enumerate() {
@@ -3167,11 +3189,21 @@ impl Wm {
                 .get(&e.window)
                 .and_then(|w| w.dimensions)
                 .filter(|d| d.w > 0 && d.h > 0);
-            let row_box = switcher::thumb_box(&self.chrome.sizes.switcher, font_size, &card, i);
+            let row_box = layout.thumb_box(&sizes, font_size, i);
             // A switcher without miniatures (a look's list) has no box.
             let fitted = content
-                .filter(|_| self.chrome.sizes.switcher.thumb_w >= 1.0)
+                .filter(|_| layout.has_thumbs(&sizes))
                 .map(|c| switcher::fit(row_box, c));
+            // In a row of cards, a secret window (a password manager, a
+            // rule's `secret`) shows a plain plate of its shape, as in a
+            // capture: no live picture. The list keeps its miniature, as
+            // the overview shows the window as it is on the screen.
+            let secret = layout.cards.is_some()
+                && self
+                    .model
+                    .window(e.window)
+                    .is_some_and(|w| crate::rules::is_secret(self.model.rules(), &w.info));
+            let workspace = self.model.window_workspace_label(e.window).unwrap_or(0);
             values.push(Value::text(format!("sw.{i}.title"), title));
             values.push(Value::text(format!("sw.{i}.app"), e.app_id.clone()));
             values.push(Value::fact(format!("sw.{i}.has_icon"), !icon.is_empty()));
@@ -3181,7 +3213,9 @@ impl Wm {
             values.push(Value::fact(format!("sw.{i}.urgent"), urgent));
             values.push(Value::fact(format!("sw.{i}.fw"), fitted.map_or(0, |f| f.w)));
             values.push(Value::fact(format!("sw.{i}.fh"), fitted.map_or(0, |f| f.h)));
-            if let Some(f) = fitted {
+            values.push(Value::fact(format!("sw.{i}.secret"), secret));
+            values.push(Value::fact(format!("sw.{i}.ws"), workspace));
+            if let Some(f) = fitted.filter(|_| !secret) {
                 thumbs.push((e.window, f.translated(rect.x, rect.y)));
             }
         }
@@ -3317,10 +3351,60 @@ impl Wm {
     }
 
     /// The row of the switcher at a point of its card.
+    /// The open switcher as the state says it (`state_out::SwitcherState`).
+    pub(crate) fn switcher_state(&self) -> Option<crate::state_out::SwitcherState> {
+        if !self.chrome.switcher.is_open() {
+            return None;
+        }
+        let rect = self.switcher_rect()?;
+        let (_, area) = self.switcher_area()?;
+        let (rows, first) = self.switcher_rows(area);
+        let rules = self.model.rules();
+        let ident = |id: WindowId| self.model.window(id).and_then(|w| w.info.identifier.clone());
+        let entries = self.chrome.switcher.entries();
+        let layout = self.switcher_layout();
+        let sizes = &self.chrome.sizes.switcher;
+        let font_size = self.chrome.appearance.font_size;
+        let global = |r: IRect| [rect.x + r.x, rect.y + r.y, r.w, r.h];
+        Some(crate::state_out::SwitcherState {
+            layout: if layout.cards.is_some() { "cards" } else { "list" },
+            rect: [rect.x, rect.y, rect.w, rect.h],
+            windows: entries
+                .iter()
+                .skip(first)
+                .take(rows)
+                .enumerate()
+                .map(|(i, e)| crate::state_out::SwitcherWindow {
+                    rect: global(layout.item_rect(i, rect.w)),
+                    picture: self
+                        .mirror
+                        .windows
+                        .get(&e.window)
+                        .and_then(|w| w.dimensions)
+                        .filter(|d| d.w > 0 && d.h > 0 && layout.has_thumbs(sizes))
+                        .map(|c| global(switcher::fit(layout.thumb_box(sizes, font_size, i), c))),
+                    window: ident(e.window),
+                    workspace: self.model.window_workspace_label(e.window).unwrap_or(0),
+                    secret: layout.cards.is_some()
+                        && self
+                            .model
+                            .window(e.window)
+                            .is_some_and(|w| crate::rules::is_secret(rules, &w.info)),
+                })
+                .collect(),
+            selected: self
+                .chrome
+                .switcher
+                .selected()
+                .and_then(|i| entries.get(i))
+                .and_then(|e| ident(e.window)),
+        })
+    }
+
     pub(crate) fn switcher_row_at(&self, x: f64, y: f64) -> Option<usize> {
         let (_, area) = self.switcher_area()?;
         let (rows, first) = self.switcher_rows(area);
-        self.switcher_card().row_at(rows, x, y).map(|r| r + first)
+        self.switcher_layout().item_at(rows, x, y).map(|r| r + first)
     }
 
     // The overview --------------------------------------------------------------

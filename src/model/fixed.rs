@@ -93,6 +93,16 @@ impl Model {
         }
     }
 
+    /// The number a window's workspace is shown with (`workspace_label`),
+    /// if the workspace is on an output (the switcher's cards).
+    pub fn window_workspace_label(&self, id: super::WindowId) -> Option<usize> {
+        let ws = self.windows.get(&id)?.workspace;
+        self.outputs.iter().find_map(|o| {
+            let i = o.workspaces.iter().position(|w| w.id == ws)?;
+            Some(self.workspace_label(&o.workspaces[i], i))
+        })
+    }
+
     /// Restores the rules of fixed workspaces after anything moved them:
     /// numbers 1 to N each on one workspace, every output with at least one
     /// workspace, each output's list by number, the settings' names on the

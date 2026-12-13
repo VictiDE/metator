@@ -44,6 +44,9 @@ pub struct State {
     /// The hot corners: where they are, the one the pointer is in, how many
     /// ran (`crate::corners`). Not sent as an event.
     pub corners: crate::corners::CornersState,
+    /// The open switcher's windows as it shows them (null while closed).
+    /// Not sent as an event.
+    pub switcher: Option<SwitcherState>,
     /// Fixed workspaces: how many (`[fixed_workspaces] count`); 0 for
     /// dynamic workspaces.
     pub fixed_workspaces: usize,
@@ -59,6 +62,29 @@ pub struct PointerState {
     pub x: f64,
     pub y: f64,
     pub output: Option<String>,
+}
+
+/// The open switcher: how it is laid out (`list`, or `cards` where the look
+/// asks for a row of cards), where (global logical coordinates), the
+/// windows it shows in their order (each with its workspace's number, and
+/// whether it is secret: a plain plate, no live picture), the selected one.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SwitcherState {
+    pub layout: &'static str,
+    pub rect: [i32; 4],
+    pub windows: Vec<SwitcherWindow>,
+    pub selected: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct SwitcherWindow {
+    pub window: Option<String>,
+    pub workspace: usize,
+    pub secret: bool,
+    /// Its card (or row), and its live picture (or plate) in it; null
+    /// where there is none (a look's list, a window that has not drawn).
+    pub rect: [i32; 4],
+    pub picture: Option<[i32; 4]>,
 }
 
 /// metator's own overlays: what the shell hides its dock for.
@@ -508,6 +534,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
         },
         overlays: OverlaysState::default(),
         corners: Default::default(),
+        switcher: None,
         fixed_workspaces: model.fixed_count(),
         pointer: model.pointer().map(|p| PointerState {
             x: p.x,
