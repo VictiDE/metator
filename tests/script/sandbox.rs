@@ -299,3 +299,27 @@ fn the_context_a_script_gets_is_read_only() {
         Some(json!([{"x": 5}]))
     );
 }
+
+/// A script compiled to Luau bytecode, which Luau would run as it is,
+/// unchecked: never loaded, nor evaluated, and the reason is said.
+#[test]
+fn a_script_of_bytecode_is_never_loaded() {
+    let compiled = mlua::chunk::Compiler::new().compile("x = 1").unwrap();
+    let mut texts = vec!["\u{6}\u{1}return 1".to_owned(), "x = 1\0".to_owned()];
+    if let Ok(t) = String::from_utf8(compiled) {
+        texts.push(t);
+    }
+    for text in &texts {
+        let s = scripts(&[("bc", text)]);
+        let list = s.list();
+        let one = &list.as_array().unwrap()[0];
+        assert_eq!(one["status"], "failed", "{one}");
+        assert!(
+            one["why"].as_str().unwrap().contains("compiled Luau (bytecode)"),
+            "{one}"
+        );
+        let e = eval(&scripts(&[]), text).unwrap_err();
+        assert!(e.contains("compiled Luau (bytecode)"), "{e}");
+    }
+    assert_eq!(eval(&scripts(&[]), "return 1"), Ok(serde_json::json!(1)));
+}

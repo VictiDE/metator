@@ -3550,9 +3550,19 @@ impl Model {
                     let output = &self.outputs[o];
                     let active = output.workspaces[output.active].id;
                     let taken = |id: WorkspaceId| self.restored.iter().any(|(k, w)| *w == id && k.0 == key);
+                    // Fixed workspaces: a tag without a number (or with one
+                    // past the count) was on an unnumbered workspace (an
+                    // output's stand-in, or one whose number a lower count
+                    // took), and is put on one again. Not on a numbered one
+                    // this metator dealt its output as it came, nor on a
+                    // named one (names are on numbered ones): a later tag
+                    // with that number would carry the workspace, and the
+                    // window with it, to the output it names.
+                    let fixed = self.fixed > 0;
+                    let active_numbered = fixed && output.workspaces[output.active].number().is_some();
                     // A named workspace is the one of that name, wherever
                     // the settings put it now.
-                    let named = name.and_then(|n| {
+                    let named = name.filter(|_| !fixed).and_then(|n| {
                         output
                             .workspaces
                             .iter()
@@ -3564,14 +3574,14 @@ impl Model {
                     // metator started (theirs, or the first), while the
                     // previous one had it here: it comes here with its
                     // windows, as it was (a restart moves no workspace).
-                    let elsewhere = if named.is_none() {
+                    let elsewhere = if named.is_none() && !fixed {
                         name.and_then(|n| self.named_elsewhere(n, o, id))
                     } else {
                         None
                     };
                     let ws = if let Some(named) = named {
                         named
-                    } else if elsewhere.is_none() && shows && !taken(active) && !active_named {
+                    } else if elsewhere.is_none() && shows && !taken(active) && !active_named && !active_numbered {
                         active
                     } else {
                         // Before the first workspace made again for a

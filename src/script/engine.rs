@@ -1079,7 +1079,10 @@ fn vm(
         g.raw_set(name, LuaValue::Nil)?;
     }
     // The same random numbers every time: the same inputs, the same outputs.
-    lua.load("math.randomseed(0)").set_name("=seed").exec()?;
+    lua.load("math.randomseed(0)")
+        .set_name("=seed")
+        .set_mode(mlua::chunk::ChunkMode::Text)
+        .exec()?;
     lua.set_app_data(Registry::default());
     lua.set_app_data(Outbox::default());
     install(&lua, name, store)?;
@@ -1096,6 +1099,15 @@ fn vm(
         })),
     });
     Ok(lua)
+}
+
+/// Why a script that is compiled Luau is refused.
+const BYTECODE: &str = "compiled Luau (bytecode), not its text: a script runs only from its source";
+
+/// Whether `text` is compiled Luau rather than source: bytecode starts with
+/// its version byte, below a tab, and source holds no NUL.
+fn bytecode(text: &str) -> bool {
+    text.bytes().next().is_some_and(|b| b < b'\t') || text.contains('\0')
 }
 
 impl Script {
@@ -1142,10 +1154,17 @@ impl Script {
         let t0 = Instant::now();
         let result = vm(settings, &budget, name, store, plugin).and_then(|lua| {
             lua.set_app_data(Clock(now));
+            // Compiled Luau (bytecode) runs as it is, unchecked: a script is
+            // only ever its source, refused with the reason before Luau's
+            // own text mode would refuse it.
+            if bytecode(&script.source) {
+                return Err(mlua::Error::runtime(BYTECODE));
+            }
             budget.start(settings.load_budget, settings.steps.saturating_mul(10));
             let run = lua
                 .load(script.source.as_str())
                 .set_name(format!("@{name}.luau"))
+                .set_mode(mlua::chunk::ChunkMode::Text)
                 .exec();
             budget.stop();
             run.map(|()| lua)
@@ -1276,7 +1295,14 @@ impl Script {
     pub fn eval(&mut self, settings: &Settings, now: Instant, model: Option<&Value>, code: &str) -> Called {
         let code = code.to_owned();
         self.call(settings, now, model, move |lua| {
-            let f = lua.load(code.as_str()).set_name("=eval").into_function()?;
+            if bytecode(&code) {
+                return Err(mlua::Error::runtime(BYTECODE));
+            }
+            let f = lua
+                .load(code.as_str())
+                .set_name("=eval")
+                .set_mode(mlua::chunk::ChunkMode::Text)
+                .into_function()?;
             Ok(Some((f, Vec::new())))
         })
     }

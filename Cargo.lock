@@ -2423,6 +2423,7 @@ dependencies = [
  "swash",
  "sys-locale",
  "typed-arena",
+ "victi-init",
  "wayland-client",
  "wayland-protocols",
  "wayland-protocols-wlr",
@@ -3105,6 +3106,15 @@ dependencies = [
  "sha2",
  "toml",
  "toml_edit",
+]
+
+[[package]]
+name = "victi-init"
+version = "0.3.0-dev"
+dependencies = [
+ "futures-lite",
+ "libc",
+ "zbus",
 ]
 
 [[package]]
