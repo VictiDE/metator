@@ -52,6 +52,20 @@ pub struct State {
     pub fixed_workspaces: usize,
     /// Where the pointer was at the last update, and the output it was on.
     pub pointer: Option<PointerState>,
+    /// The live captures of whole outputs and of single windows, as the
+    /// compositor counts them (`limen_window_manager_v1.screen_capture`):
+    /// what the shell shows the person (its privacy indicator).
+    pub capture: CaptureState,
+}
+
+/// How many captures are live, of whole outputs and of single windows
+/// (limen's capability `capture_state`; 0 and 0 on a compositor without
+/// it). One client capturing one source counts once; a capture counts a
+/// few seconds past its end, so a single screenshot is seen too.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+pub struct CaptureState {
+    pub outputs: u32,
+    pub windows: u32,
 }
 
 /// The pointer as the compositor said it with the last update (global
@@ -536,6 +550,7 @@ pub fn snapshot_with(model: &Model, content: impl Fn(WindowId, IRect) -> Option<
         corners: Default::default(),
         switcher: None,
         fixed_workspaces: model.fixed_count(),
+        capture: CaptureState::default(),
         pointer: model.pointer().map(|p| PointerState {
             x: p.x,
             y: p.y,

@@ -1204,6 +1204,8 @@ impl Wm {
             state.overlays = self.chrome_overlays();
             state.corners = self.wire.corners.state();
             state.switcher = self.switcher_state();
+            let [outputs, windows] = self.mirror.capture;
+            state.capture = state_out::CaptureState { outputs, windows };
             // Each window's name in the capture protocols, for the shell's
             // thumbnails (capability `capture_identifiers`).
             for entry in &mut state.windows {

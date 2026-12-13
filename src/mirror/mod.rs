@@ -51,6 +51,9 @@ pub struct Mirror {
     /// not used: nothing metator makes nests popups (its scenes' popups go
     /// nowhere, its window menu is one popup of the frame).
     pub capabilities: u32,
+    /// The live captures of outputs and of windows, as the compositor last
+    /// said them (`screen_capture`, capability `capture_state`).
+    pub capture: [u32; 2],
     window_ids: HashMap<ObjectId, WindowId>,
     output_ids: HashMap<ObjectId, OutputId>,
     seat_ids: HashMap<ObjectId, SeatId>,

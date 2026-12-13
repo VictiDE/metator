@@ -1265,13 +1265,15 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
                 // and taskbars' requests as such (`crate::clients`).
                 use limen_window_manager_v1::Capabilities as C;
                 // And the windows being shared, to mark them
-                // (`[effects] shadow_cast`).
+                // (`[effects] shadow_cast`), and how many captures are live,
+                // for the shell's privacy indicator.
                 let wanted = C::OutputDetails
                     | C::ToplevelManagement
                     | C::EffectHooks
                     | C::KeyRemaps
                     | C::CaptureIdentifiers
-                    | C::CaptureMarks;
+                    | C::CaptureMarks
+                    | C::CaptureState;
                 wm.bindings.set_wheel_able(bits & C::WheelBindings.bits() != 0);
                 let have = C::from_bits_truncate(bits) & wanted;
                 if !have.is_empty() {
@@ -1322,6 +1324,10 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
             Event::SessionUnlocked => {
                 tracing::info!("session unlocked");
                 wm.bindings.set_locked(false);
+            }
+            Event::ScreenCapture { outputs, windows } => {
+                tracing::debug!("captures live: {outputs} of outputs, {windows} of windows");
+                wm.mirror.capture = [outputs, windows];
             }
             other => tracing::debug!("manager: ignored {other:?}"),
         }
