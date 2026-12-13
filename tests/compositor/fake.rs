@@ -67,6 +67,8 @@ pub enum Req {
     BindingDestroyed(u32, u32),
     /// button, modifiers
     NewPointerBinding(u32, u32),
+    /// `warp_pointer`: x, y.
+    Warp(f64, f64),
     PointerEnable(u32, u32),
     /// kind, fingers, modifiers
     NewGestureBinding(u32, u32, u32),
@@ -512,7 +514,7 @@ impl GlobalDispatch<LimenWindowManagerV1, ()> for Fake {
             return;
         }
         use limen_window_manager_v1::Capabilities as C;
-        let mut caps = C::NestedPopups | C::SecretWindows;
+        let mut caps = C::NestedPopups | C::SecretWindows | C::PointerWarp;
         if state.pointer_regions {
             caps |= C::PointerRegions;
         }
@@ -976,6 +978,7 @@ impl Dispatch<limen_seat_v1::LimenSeatV1, ()> for Fake {
                         state.pointer_op = false;
                         state.record(Req::EndPointerOp);
                     }
+                    Request::WarpPointer { x, y } => state.record(Req::Warp(x, y)),
                     other => state.record(Req::Other(format!("seat {other:?}"))),
                 }
             }

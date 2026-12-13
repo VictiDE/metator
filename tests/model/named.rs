@@ -223,6 +223,7 @@ fn the_shown_workspace_s_number_goes_back_and_forth_when_asked() {
         follows_mouse: false,
         on_activation: Activation::Smart,
         back_and_forth: true,
+        warp_pointer: false,
     }));
     command(&mut model, Command::FocusWorkspace(2));
     assert_eq!(model.outputs()[0].active, 0, "back to the one before");

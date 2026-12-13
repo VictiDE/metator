@@ -1,8 +1,8 @@
 //! Focus, window removal and column moves through the model.
 
-use metator::geom::IRect;
+use metator::geom::{IRect, PointF};
 use metator::layout::{Direction, Horizontal};
-use metator::model::{Command, Effect, Input, Mode};
+use metator::model::{Activation, Command, Effect, FocusPolicy, Input, Mode, Model, OutputId, SeatId};
 
 use super::{add, close, command, model, rect, w};
 
@@ -297,4 +297,124 @@ fn focus_window_stops_at_a_sticky_dialog_whose_own_dialog_is_elsewhere() {
     assert_eq!(model.targets().focus, Some(w(4)));
     command(&mut model, Command::FocusWindow(w(2)));
     assert_eq!(model.targets().focus, Some(w(4)), "the second dialog is shown here");
+}
+
+fn warp_policy(model: &mut Model, follows_mouse: bool, warp_pointer: bool) {
+    model.apply(Input::Focus(FocusPolicy {
+        follows_mouse,
+        on_activation: Activation::Smart,
+        back_and_forth: false,
+        warp_pointer,
+    }));
+}
+
+fn centre(r: IRect) -> PointF {
+    PointF::new(
+        f64::from(r.x) + f64::from(r.w) / 2.0,
+        f64::from(r.y) + f64::from(r.h) / 2.0,
+    )
+}
+
+/// `[focus] warp_pointer`: a key binding that moves the focus to another
+/// window takes the pointer to its centre, once.
+#[test]
+fn a_key_binding_moving_the_focus_takes_the_pointer_along() {
+    let mut model = model(Mode::Scrolling);
+    for n in 1..=3 {
+        add(&mut model, n);
+    }
+    model.targets();
+    // Off (the default): no warp.
+    model.apply(Input::KeyCommand(Command::Focus(Direction::Left)));
+    assert_eq!(model.focus(), Some(w(2)));
+    model.targets();
+    assert_eq!(model.take_warp(), None);
+
+    warp_policy(&mut model, false, true);
+    model.apply(Input::KeyCommand(Command::Focus(Direction::Right)));
+    assert_eq!(model.focus(), Some(w(3)));
+    let targets = model.targets();
+    let shown = rect(&targets, 3).intersection(super::SCREEN).unwrap();
+    assert_eq!(model.take_warp(), Some(centre(shown)));
+    assert_eq!(model.take_warp(), None, "once");
+
+    // The focus did not move (nothing further right): the pointer stays.
+    model.apply(Input::KeyCommand(Command::Focus(Direction::Right)));
+    model.targets();
+    assert_eq!(model.take_warp(), None);
+}
+
+/// The shell's socket (a click on the dock or the bar), a click, focus
+/// following the mouse: the pointer caused the focus, it stays.
+#[test]
+fn the_pointer_stays_when_it_caused_the_focus() {
+    let mut model = model(Mode::Scrolling);
+    for n in 1..=3 {
+        add(&mut model, n);
+    }
+    warp_policy(&mut model, true, true);
+    model.targets();
+    command(&mut model, Command::FocusWindow(w(1)));
+    assert_eq!(model.focus(), Some(w(1)));
+    model.targets();
+    assert_eq!(model.take_warp(), None, "from the socket");
+    model.apply(Input::WindowClicked { id: w(2) });
+    model.targets();
+    assert_eq!(model.take_warp(), None, "clicked");
+    let targets = model.targets();
+    let other = [1, 3]
+        .into_iter()
+        .find(|&n| rect(&targets, n).intersection(super::SCREEN) == Some(rect(&targets, n)))
+        .expect("a window wholly shown");
+    model.apply(Input::PointerMoved {
+        seat: SeatId(1),
+        at: centre(rect(&targets, other)),
+    });
+    assert_eq!(model.focus(), Some(w(other)), "focus followed the mouse");
+    model.targets();
+    assert_eq!(model.take_warp(), None, "focus followed the mouse");
+}
+
+/// Switching workspaces by key focuses the window there: the pointer goes
+/// to it; to a workspace with no window, it stays. Another output's
+/// window is warped to as well (as the original does).
+#[test]
+fn the_pointer_follows_to_other_workspaces_and_outputs() {
+    let mut model = model(Mode::Scrolling);
+    add(&mut model, 1);
+    warp_policy(&mut model, false, true);
+    model.targets();
+    model.apply(Input::KeyCommand(Command::FocusWorkspace(2)));
+    model.targets();
+    assert_eq!(model.focus(), None);
+    assert_eq!(model.take_warp(), None, "an empty workspace");
+    add(&mut model, 2);
+    model.targets();
+    model.take_warp();
+    model.apply(Input::KeyCommand(Command::FocusWorkspace(1)));
+    let targets = model.targets();
+    assert_eq!(model.focus(), Some(w(1)));
+    assert_eq!(model.take_warp(), Some(centre(rect(&targets, 1))));
+
+    model.apply(Input::OutputAdded {
+        id: OutputId(2),
+        key: "DP-2".into(),
+        area: IRect::new(1920, 0, 1920, 1080),
+    });
+    model.targets();
+    model.apply(Input::KeyCommand(Command::FocusOutput(Horizontal::Right)));
+    model.targets();
+    add(&mut model, 3);
+    let targets = model.targets();
+    assert!(rect(&targets, 3).x >= 1920, "window 3 opened on the second output");
+    model.apply(Input::KeyCommand(Command::FocusOutput(Horizontal::Left)));
+    model.targets();
+    assert_eq!(model.focus(), Some(w(1)));
+    model.take_warp();
+    model.apply(Input::KeyCommand(Command::FocusOutput(Horizontal::Right)));
+    let targets = model.targets();
+    assert_eq!(model.focus(), Some(w(3)));
+    let at = model.take_warp().expect("warped to the other output");
+    assert_eq!(at, centre(rect(&targets, 3)));
+    assert!(at.x > 1920.0);
 }

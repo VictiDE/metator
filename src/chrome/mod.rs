@@ -1542,7 +1542,14 @@ impl Wm {
 
     pub(crate) fn switcher_outcome(&mut self, outcome: switcher::Outcome) {
         match outcome {
+            // Chosen with the keys: the pointer may follow the focus
+            // (`[focus] warp_pointer`); clicked, it stays with the hand.
             switcher::Outcome::Commit(id) => {
+                self.pending
+                    .push(Pending::Input(Input::KeyCommand(Command::FocusWindow(id))));
+                self.manager.update_dirty();
+            }
+            switcher::Outcome::Picked(id) => {
                 self.pending
                     .push(Pending::Input(Input::Command(Command::FocusWindow(id))));
                 self.manager.update_dirty();

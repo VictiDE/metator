@@ -602,7 +602,7 @@ impl Wm {
         match crate::chrome::settings::ChromeAction::of(&action) {
             Some(chrome) => self.chrome_action(chrome, Some(modifiers)),
             None if repeat => self.pending.push(Pending::Repeat(Bound::Action(action))),
-            None => self.pending.push(Pending::Action(action)),
+            None => self.pending.push(Pending::Key(action)),
         }
     }
 

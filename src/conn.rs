@@ -224,6 +224,10 @@ pub enum Pending {
         serial: u32,
     },
     Action(victi_config::Action),
+    /// An action a key binding ran (`bindings`): as [`Pending::Action`],
+    /// and the pointer may follow the focus it moves (`[focus]
+    /// warp_pointer`, `Input::KeyCommand`).
+    Key(victi_config::Action),
     /// A script's binding or action (`crate::script`).
     Script(crate::script::Call),
     /// A touchpad gesture (`bindings::gesture`).
@@ -424,9 +428,15 @@ impl Wm {
             matches!(
                 p,
                 Pending::Action(_)
+                    | Pending::Key(_)
                     | Pending::Repeat(_)
                     | Pending::Gesture(_)
-                    | Pending::Input(Input::Command(_) | Input::PointerBinding { .. } | Input::PointerOpStarted { .. })
+                    | Pending::Input(
+                        Input::Command(_)
+                            | Input::KeyCommand(_)
+                            | Input::PointerBinding { .. }
+                            | Input::PointerOpStarted { .. }
+                    )
             )
         }) {
             self.wire.hint_pace.user_action();
@@ -457,9 +467,10 @@ impl Wm {
                     }
                 }
                 Pending::Action(action) => self.run_action(action),
+                Pending::Key(action) => self.run_action_from(action, true),
                 Pending::Script(call) => self.scripts_call(&call),
                 Pending::Gesture(event) => self.gesture_event(event),
-                Pending::Repeat(crate::bindings::Bound::Action(action)) => self.run_action(action),
+                Pending::Repeat(crate::bindings::Bound::Action(action)) => self.run_action_from(action, true),
                 Pending::Repeat(crate::bindings::Bound::Script(call)) => self.scripts_call(&call),
                 Pending::Repeat(crate::bindings::Bound::Plugin { .. }) => {}
             }
@@ -631,8 +642,21 @@ impl Wm {
 
     /// Runs an action (a binding's, the socket's, a script's).
     pub(crate) fn run_action(&mut self, action: victi_config::Action) {
+        self.run_action_from(action, false);
+    }
+
+    /// Runs an action; `keys`: a key binding ran it, so a model command is
+    /// [`Input::KeyCommand`] (the pointer may follow the focus it moves).
+    pub(crate) fn run_action_from(&mut self, action: victi_config::Action, keys: bool) {
+        let command_input = |command| {
+            if keys {
+                Input::KeyCommand(command)
+            } else {
+                Input::Command(command)
+            }
+        };
         match actions::dispatch(&action) {
-            actions::Dispatch::Model(command) => self.model.apply(Input::Command(command)),
+            actions::Dispatch::Model(command) => self.model.apply(command_input(command)),
             // Started from the focused output, as it is now: its windows
             // open there (`crate::launch`), even if the focus moves before
             // they come.
@@ -647,7 +671,7 @@ impl Wm {
             actions::Dispatch::Chrome(action) => self.chrome_action(action, None),
             actions::Dispatch::Named(named) => {
                 if let Some(command) = actions::resolve(&self.model, &named) {
-                    self.model.apply(Input::Command(command));
+                    self.model.apply(command_input(command));
                 }
             }
             actions::Dispatch::ShortcutsInhibitor => {

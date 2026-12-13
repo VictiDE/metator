@@ -11,6 +11,7 @@ fn policy(model: &mut Model, follows_mouse: bool, on_activation: Activation) {
         follows_mouse,
         on_activation,
         back_and_forth: false,
+        warp_pointer: false,
     }));
 }
 

@@ -108,6 +108,7 @@ impl Policy {
                     victi_config::Activation::Urgent => Activation::Urgent,
                 },
                 back_and_forth: config.focus.workspace_back_and_forth,
+                warp_pointer: config.focus.warp_pointer,
             },
             pointer_bindings: config.pointer_bindings.iter().map(Into::into).collect(),
             effects: config.effects.clone(),

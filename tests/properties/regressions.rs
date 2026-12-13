@@ -367,6 +367,7 @@ fn an_activated_minimized_window_comes_back() {
         follows_mouse: false,
         on_activation: Activation::Focus,
         back_and_forth: false,
+        warp_pointer: false,
     }));
     open(&mut model, 1);
     open(&mut model, 2);

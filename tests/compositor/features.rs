@@ -1157,3 +1157,56 @@ fn a_late_answer_is_not_proposed_back() {
     assert_eq!(settling["windows"]["w1"], metator::settle::LIMIT, "{settling}");
     assert_eq!(h.finish(), Exit::Finished);
 }
+
+/// `[focus] warp_pointer`: a key binding that moves the focus sends the
+/// pointer to the newly focused window with the same update, after the
+/// focus; off (the default), never.
+#[test]
+fn a_key_binding_takes_the_pointer_along_with_the_focus() {
+    const KEY_LEFT: u32 = 0xff51;
+    const SUPER: u32 = 64;
+    let warps = |log: &[Req]| -> Vec<(f64, f64)> {
+        log.iter()
+            .filter_map(|r| match r {
+                Req::Warp(x, y) => Some((*x, *y)),
+                _ => None,
+            })
+            .collect()
+    };
+    let mut h = Harness::new();
+    h.connect(MetatorConfig::default(), None);
+    desktop(&mut h);
+    h.add_window("w1");
+    h.add_window("w2");
+    h.update();
+    h.press(KEY_LEFT, SUPER);
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("w1"))), "{log:#?}");
+    assert!(warps(&log).is_empty(), "off by default: {log:#?}");
+    assert_eq!(h.finish(), Exit::Finished);
+
+    let on: MetatorConfig =
+        victi_config::load_str(Path::new("metator.toml"), "[focus]\nwarp_pointer = true\n").unwrap();
+    let mut h = Harness::new();
+    h.connect(on, None);
+    desktop(&mut h);
+    h.add_window("w1");
+    h.add_window("w2");
+    h.update();
+    h.press(KEY_LEFT, SUPER);
+    let log = h.update();
+    let focus = log.iter().position(|r| r == &Req::Focus(s("w1"))).expect("w1 focused");
+    let warp = log.iter().position(|r| matches!(r, Req::Warp(..))).expect("a warp");
+    assert!(focus < warp, "after the focus: {log:#?}");
+    let [(x, y)] = warps(&log)[..] else {
+        panic!("one warp: {log:#?}");
+    };
+    // w1 is the left half of the usable area (40 to 1080, gaps of 8).
+    assert!((0.0..960.0).contains(&x), "{x}");
+    assert!((y - 560.0).abs() < 1.0, "{y}");
+    // The focus does not move (nothing further left): no warp.
+    h.press(KEY_LEFT, SUPER);
+    let log = h.update();
+    assert!(warps(&log).is_empty(), "{log:#?}");
+    assert_eq!(h.finish(), Exit::Finished);
+}

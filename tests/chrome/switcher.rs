@@ -92,7 +92,7 @@ fn a_binding_without_modifiers_waits_for_a_key() {
     s.step(|| entries(&[1, 2]), true, 0);
     assert_eq!(s.modifiers(0), Outcome::None);
     assert!(s.is_open());
-    assert_eq!(s.pick(0), Outcome::Commit(WindowId(1)));
+    assert_eq!(s.pick(0), Outcome::Picked(WindowId(1)));
 }
 
 #[test]
@@ -102,7 +102,7 @@ fn hovering_selects_and_a_click_commits() {
     assert_eq!(s.hover(2), Outcome::Changed);
     assert_eq!(s.hover(2), Outcome::None);
     assert_eq!(s.pick(9), Outcome::None, "past the list");
-    assert_eq!(s.pick(0), Outcome::Commit(WindowId(1)));
+    assert_eq!(s.pick(0), Outcome::Picked(WindowId(1)));
 }
 
 #[test]

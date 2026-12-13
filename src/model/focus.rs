@@ -38,6 +38,9 @@ pub struct FocusPolicy {
     /// focus-workspace N on the shown workspace goes back to the one shown
     /// before (`[focus] workspace_back_and_forth`).
     pub back_and_forth: bool,
+    /// A key binding that moves the focus to another window takes the
+    /// pointer to its centre (`[focus] warp_pointer`).
+    pub warp_pointer: bool,
 }
 
 /// The nearest candidate whose centre lies strictly in `direction` from the

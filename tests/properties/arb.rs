@@ -988,8 +988,8 @@ pub fn config() -> impl Strategy<Value = Cfg> {
     prop_oneof![
         3 => params().prop_map(Cfg::Params),
         3 => vec(rule(), 0..4).prop_map(Cfg::Rules),
-        1 => (any::<bool>(), prop_oneof![Just(Activation::Focus), Just(Activation::Smart), Just(Activation::Urgent)], any::<bool>())
-            .prop_map(|(follows_mouse, on_activation, back_and_forth)| Cfg::Focus(FocusPolicy { follows_mouse, on_activation, back_and_forth })),
+        1 => (any::<bool>(), prop_oneof![Just(Activation::Focus), Just(Activation::Smart), Just(Activation::Urgent)], any::<bool>(), any::<bool>())
+            .prop_map(|(follows_mouse, on_activation, back_and_forth, warp_pointer)| Cfg::Focus(FocusPolicy { follows_mouse, on_activation, back_and_forth, warp_pointer })),
         1 => (kind(), vec(kind(), 0..4)).prop_map(|(d, c)| Cfg::Layouts(d, c)),
         1 => (any::<bool>(), 0.0..20.0f64, 0.05..0.5f64, 0..30i32)
             .prop_map(|(enabled, edge, corner, magnet)| Cfg::Snap(SnapSettings { enabled, edge, corner, magnet })),

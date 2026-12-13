@@ -29,8 +29,10 @@ pub enum Outcome {
     None,
     /// It opened, or the selection or the list changed: redraw.
     Changed,
-    /// Done: focus this window.
+    /// Done: focus this window (chosen with the keys).
     Commit(WindowId),
+    /// Done: focus this window, clicked.
+    Picked(WindowId),
     /// Done, nothing changes.
     Cancel,
 }
@@ -142,8 +144,9 @@ impl Switcher {
     pub fn pick(&mut self, index: usize) -> Outcome {
         match &mut self.open {
             Some(open) if index < open.entries.len() => {
-                open.selected = index;
-                self.commit()
+                let window = open.entries[index].window;
+                self.open = None;
+                Outcome::Picked(window)
             }
             _ => Outcome::None,
         }

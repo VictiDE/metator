@@ -781,6 +781,19 @@ impl Wm {
                 seat.proxy.toggle_shortcuts_inhibitor();
             }
         }
+        // A key binding moved the focus (`[focus] warp_pointer`): the
+        // pointer goes to the window's centre with this update, after its
+        // focus. The compositor refuses it while locked, during a drag or
+        // under a pointer constraint.
+        if let Some(at) = self.model.take_warp()
+            && self.mirror.capabilities
+                & limen_protocols::window_management::client::limen_window_manager_v1::Capabilities::PointerWarp.bits()
+                != 0
+        {
+            for seat in self.mirror.seats.values() {
+                seat.proxy.warp_pointer(at.x, at.y);
+            }
+        }
         // Focus follows the mouse: limen starts an update when the window
         // under the pointer changes, and reports where the pointer is with
         // it (a move alone starts none). Off, the window under the pointer

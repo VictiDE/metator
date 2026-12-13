@@ -320,6 +320,12 @@ pub enum Input {
         on: bool,
     },
     Command(Command),
+    /// A command a key binding ran: as [`Input::Command`], and when it
+    /// moved the focus to another window and `[focus] warp_pointer` is on,
+    /// the pointer goes to that window's centre ([`Model::take_warp`]). A
+    /// command from the shell's socket is not one: a click on the dock or
+    /// the bar asks for it, and the pointer stays with the hand.
+    KeyCommand(Command),
     /// New layout parameters from the configuration.
     Params(LayoutParams),
     /// New window rules.
@@ -703,6 +709,9 @@ pub struct Model {
     effects_config: victi_config::EffectsConfig,
     shaders: crate::effects::Shaders,
     focus_policy: FocusPolicy,
+    /// The window a key binding moved the focus to, whose centre the
+    /// pointer goes to (`[focus] warp_pointer`; [`Model::take_warp`]).
+    warp: Option<WindowId>,
     /// The last pointer position reported.
     pointer: Option<PointF>,
     grab: Option<Grab>,
@@ -816,6 +825,7 @@ impl Model {
             effects_config: Default::default(),
             shaders: Default::default(),
             focus_policy: FocusPolicy::default(),
+            warp: None,
             pointer: None,
             grab: None,
             saved_free: BTreeMap::new(),
@@ -1044,6 +1054,24 @@ impl Model {
         }
     }
 
+    /// Where the pointer goes now, if a key binding moved the focus to
+    /// another window since the last call and `[focus] warp_pointer` is on:
+    /// the centre of that window as it is drawn (after [`Model::targets`]),
+    /// also on another output (as niri's `warp-mouse-to-focus`). None while
+    /// the pointer moves or resizes a window, or when the window is not
+    /// shown (it went away, minimized, the focus moved on).
+    pub fn take_warp(&mut self) -> Option<PointF> {
+        let id = self.warp.take()?;
+        if self.grab.is_some() || self.focus != Some(id) || !self.is_shown(id) {
+            return None;
+        }
+        let r = self.drawn_rect(id)?;
+        Some(PointF::new(
+            f64::from(r.x) + f64::from(r.w) / 2.0,
+            f64::from(r.y) + f64::from(r.h) / 2.0,
+        ))
+    }
+
     /// Effects produced since the last call.
     pub fn take_effects(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.effects)
@@ -1170,6 +1198,13 @@ impl Model {
                 self.switch_log.push_back((self.switch_count, kind, on));
             }
             Input::Command(command) => self.command(command),
+            Input::KeyCommand(command) => {
+                let before = self.focus;
+                self.command(command);
+                if self.focus_policy.warp_pointer && self.focus.is_some() && self.focus != before {
+                    self.warp = self.focus;
+                }
+            }
             Input::Params(params) => {
                 self.params = params;
                 for ws in self.workspaces_mut() {
