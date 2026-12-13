@@ -231,3 +231,91 @@ fn a_refused_window_shader_is_said_and_dropped() {
     std::fs::remove_file(&path).unwrap();
     std::fs::remove_dir(&dir).unwrap();
 }
+
+/// vitrum's windows: a shadow and corners of their own for the focused
+/// window and for free ones (stacking mode makes both windows free), with
+/// the spread sent to limen.
+#[test]
+fn focused_and_free_windows_get_their_own_shadows_and_corners() {
+    let shadows = EffectsConfig {
+        shadow: true,
+        shadow_radius: 40.0,
+        shadow_offset: [0, 8],
+        shadow_opacity: 0.5,
+        shadow_spread: 2.0,
+        shadow_focused: victi_config::ShadowStyle {
+            radius: Some(50.0),
+            offset: Some([0, 12]),
+            spread: Some(4.0),
+            ..Default::default()
+        },
+        shadow_free: victi_config::ShadowStyle {
+            radius: Some(60.0),
+            offset: Some([0, 18]),
+            ..Default::default()
+        },
+        corner_radius: 12.0,
+        corner_radius_free: Some(20.0),
+        ..EffectsConfig::default()
+    };
+    for (mode, w1_shadow, corner) in [
+        (Mode::Scrolling, "shadow 80000000 40 0 8 2", "corner 12"),
+        (Mode::Stacking, "shadow 80000000 60 0 18 2", "corner 20"),
+    ] {
+        let mut h = Harness::new();
+        h.fake.window_effects = true;
+        let config = MetatorConfig {
+            mode,
+            effects: shadows.clone(),
+            ..MetatorConfig::default()
+        };
+        two_windows(&mut h, config);
+        let log = h.fake.log.clone();
+        let w1 = effects(&log, "w1");
+        let w2 = effects(&log, "w2");
+        assert!(w1.iter().any(|t| t == w1_shadow), "{mode:?}: {w1:?}");
+        assert!(w2.iter().any(|t| t == "shadow 80000000 50 0 12 4"), "{mode:?}: {w2:?}");
+        assert!(
+            w1.contains(&s(corner)) && w2.contains(&s(corner)),
+            "{mode:?}: {w1:?} {w2:?}"
+        );
+        assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+    }
+}
+
+/// A window shared on its own (limen's `cast`) is marked with
+/// `shadow_cast`, also where windows have no shadow, and loses the mark
+/// when the sharing stops; a single other window is untouched.
+#[test]
+fn a_window_being_shared_is_marked() {
+    let mut h = Harness::new();
+    h.fake.window_effects = true;
+    let config = MetatorConfig {
+        effects: EffectsConfig {
+            corner_radius: 12.0,
+            shadow_cast: victi_config::ShadowStyle {
+                color: Some(victi_config::Color::rgb(0xff, 0x45, 0x3a)),
+                opacity: Some(0.6),
+                ..Default::default()
+            },
+            ..EffectsConfig::default()
+        },
+        ..MetatorConfig::default()
+    };
+    two_windows(&mut h, config);
+    let log = h.fake.log.clone();
+    assert!(
+        !effects(&log, "w1").iter().any(|t| t.starts_with("shadow")),
+        "no shadow before: {log:#?}"
+    );
+    h.window("w1").cast(1);
+    let log = h.update();
+    let w1 = effects(&log, "w1");
+    assert!(w1.iter().any(|t| t == "shadow 99ff453a 24 0 6 0"), "{w1:?}");
+    assert!(effects(&log, "w2").is_empty(), "{log:#?}");
+    h.window("w1").cast(0);
+    let log = h.update();
+    let w1 = effects(&log, "w1");
+    assert!(w1.iter().any(|t| t == "shadow 00000000 0 0 0 0"), "{w1:?}");
+    assert!(h.fake.errors.is_empty(), "{:?}", h.fake.errors);
+}

@@ -10,6 +10,7 @@ fn policy(model: &mut Model, follows_mouse: bool, on_activation: Activation) {
     model.apply(Input::Focus(FocusPolicy {
         follows_mouse,
         on_activation,
+        back_and_forth: false,
     }));
 }
 

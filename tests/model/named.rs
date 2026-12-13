@@ -3,7 +3,7 @@
 
 use metator::geom::IRect;
 use metator::layout::{Horizontal, Kind};
-use metator::model::{Command, Input, Mode, NamedWorkspace, OutputId};
+use metator::model::{Activation, Command, FocusPolicy, Input, Mode, NamedWorkspace, OutputId};
 
 use super::{add, command, model, rect, visible, w};
 
@@ -206,4 +206,43 @@ fn the_shell_sees_every_window_with_where_it_is_drawn() {
         state.outputs[0].workspaces[0].window_ids,
         [Some("win-2".into()), Some("win-3".into()), Some("win-1".into())]
     );
+}
+
+#[test]
+fn the_shown_workspace_s_number_goes_back_and_forth_when_asked() {
+    let mut model = model(Mode::Scrolling);
+    add(&mut model, 1);
+    model.targets();
+    command(&mut model, Command::FocusWorkspace(2));
+    add(&mut model, 2);
+    model.targets();
+    // Off (the default): Super+2 on workspace 2 stays there.
+    command(&mut model, Command::FocusWorkspace(2));
+    assert_eq!(model.outputs()[0].active, 1);
+    model.apply(Input::Focus(FocusPolicy {
+        follows_mouse: false,
+        on_activation: Activation::Smart,
+        back_and_forth: true,
+    }));
+    command(&mut model, Command::FocusWorkspace(2));
+    assert_eq!(model.outputs()[0].active, 0, "back to the one before");
+    assert_eq!(model.focus(), Some(w(1)));
+    model.targets();
+    command(&mut model, Command::FocusWorkspace(1));
+    assert_eq!(model.outputs()[0].active, 1, "and forth again");
+    assert_eq!(model.focus(), Some(w(2)));
+    // Another workspace's number goes there, as ever.
+    model.targets();
+    command(&mut model, Command::FocusWorkspace(1));
+    command(&mut model, Command::FocusWorkspace(3));
+    assert_eq!(model.outputs()[0].active, 2);
+    // Past the last is the last: a corner bound to workspace 99 goes to
+    // the empty one at the end and, again, back.
+    command(&mut model, Command::FocusWorkspace(1));
+    model.targets();
+    command(&mut model, Command::FocusWorkspace(99));
+    assert_eq!(model.outputs()[0].active, 2);
+    model.targets();
+    command(&mut model, Command::FocusWorkspace(99));
+    assert_eq!(model.outputs()[0].active, 0);
 }

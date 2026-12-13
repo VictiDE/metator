@@ -107,6 +107,7 @@ The layout, column, snapping, workspace and scratchpad actions are `[[bindings]]
 | `increase-masters`, `decrease-masters` | master and stack: one more or one fewer window in the master area |
 | `rotate-layout` | master and stack: the master area a quarter turn on (left, top, right, bottom); spiral and dwindle: the first split across or down |
 | `cycle-column-width`, `cycle-column-width-back` | columns: the next or previous preset width (a third, a half, two thirds, the full width) for the focused column |
+| `cycle-window-height`, `cycle-window-height-back` | columns: the next or previous preset height (`[columns] height_presets`: a third, a half, two thirds) for the focused window in its column of two or more |
 | `toggle-tabbed-column` | columns: the focused column's windows as tabs (one shown, its frame naming all), or stacked again |
 | `centre-column` | columns: scrolls the strip so the focused column is in the middle |
 | `move-column-to-workspace-up`, `-down` | the focused window's column (in the other layouts: the window) to the workspace above or below; the view follows |

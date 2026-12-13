@@ -241,6 +241,10 @@ impl Dispatch<LimenWindowV1, ()> for Wm {
                     urgent: urgent != 0,
                 }));
             }
+            // Shared on its own (`capture_marks`).
+            Event::Cast { sessions } => {
+                wm.pending.push(Pending::Input(Input::Cast { id, cast: sessions > 0 }));
+            }
             Event::CurrentNode {
                 x,
                 y,

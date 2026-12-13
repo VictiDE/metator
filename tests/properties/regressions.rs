@@ -366,6 +366,7 @@ fn an_activated_minimized_window_comes_back() {
     model.apply(Input::Focus(FocusPolicy {
         follows_mouse: false,
         on_activation: Activation::Focus,
+        back_and_forth: false,
     }));
     open(&mut model, 1);
     open(&mut model, 2);
@@ -1496,6 +1497,7 @@ fn an_expanded_column_counts_a_column_half_a_pixel_off_the_view_as_shown() {
         centre: Centre::Never,
         centre_single: false,
         presets: layout::Presets::new(&[0.8276408086156924]),
+        height_presets: LayoutParams::default().height_presets,
         master_ratio: 0.1,
         masters: 0,
         orientation: layout::Orientation::Left,

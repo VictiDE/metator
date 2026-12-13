@@ -1,6 +1,6 @@
 use metator::chrome::geometry::{
     Button, ButtonLayout, Hit, Insets, Look, LookState, Metrics, TiledLook, button_centre, buttons, clip, edges, hit,
-    look, placement, title_span,
+    look, look_with, placement, title_span,
 };
 use metator::geom::{IRect, Point, Size};
 
@@ -41,6 +41,37 @@ fn looks_follow_the_window_state() {
     assert_eq!(look(tiled_maximized, TiledLook::Title), Look::Full);
     assert_eq!(look(tiled_maximized, TiledLook::Border), Look::Border);
     assert_eq!(look(fullscreen, TiledLook::Title), Look::None);
+}
+
+#[test]
+fn free_windows_may_have_a_border_only_or_nothing() {
+    let free = LookState::default();
+    let maximized = LookState {
+        maximized: true,
+        ..LookState::default()
+    };
+    let tiled = LookState {
+        tiled: true,
+        ..LookState::default()
+    };
+    let fullscreen = LookState {
+        fullscreen: true,
+        ..LookState::default()
+    };
+    // The title bar unless the setting says otherwise.
+    assert_eq!(look_with(free, TiledLook::Border, TiledLook::Title), Look::Full);
+    assert_eq!(look_with(free, TiledLook::Border, TiledLook::Border), Look::Border);
+    assert_eq!(look_with(free, TiledLook::Border, TiledLook::None), Look::None);
+    // A maximized free window follows it too: no title bar to take it out
+    // again, Super and a drag do.
+    assert_eq!(look_with(maximized, TiledLook::Title, TiledLook::None), Look::None);
+    // Tiled windows keep theirs, fullscreen ones have none.
+    assert_eq!(look_with(tiled, TiledLook::Border, TiledLook::None), Look::Border);
+    assert_eq!(look_with(fullscreen, TiledLook::Title, TiledLook::Title), Look::None);
+    // A frame with no title bar has no buttons and no title.
+    let m = m();
+    assert!(buttons(Look::Border, &m, &ButtonLayout::default(), 400).is_empty());
+    assert_eq!(Insets::of(Look::None, &m), Insets::NONE);
 }
 
 #[test]

@@ -957,6 +957,13 @@ proptest! {
     ) {
         let Some(mut once) = settled(mode, &steps)? else { return Ok(()) };
         let Some(mut twice) = settled(mode, &steps)? else { return Ok(()) };
+        // With `[focus] workspace_back_and_forth` the shown workspace's own
+        // key goes back to the one before: a toggle, not a fact.
+        if once.model.focus_policy().back_and_forth
+            && matches!(fact, Step::Command(Command::FocusWorkspace(_)))
+        {
+            return Ok(());
+        }
         play(&mut once, &fact).map_err(TestCaseError::fail)?;
         play(&mut twice, &fact).map_err(TestCaseError::fail)?;
         play(&mut twice, &fact).map_err(TestCaseError::fail)?;
