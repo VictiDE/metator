@@ -975,15 +975,21 @@ fn restrict(lua: &Lua, g: &PluginGrant) -> mlua::Result<()> {
     let m: Table = lua.globals().get("metator")?;
     m.set("options", data::to_lua(lua, &g.options, true)?)?;
     let has = |w: &str| g.wm.iter().any(|x| x == w);
-    // Whether the words of an action may run: `spawn` only with its grant
-    // and of a listed program.
+    // Whether the words of an action may run: `spawn` only with its grant,
+    // and only a command line an entry of `run` allows whole (its first
+    // words for an entry ending in `…`), matched as victi-config checked
+    // it; never a program that runs any other (`sh`, `timeout`), nor words
+    // that make one run another (`git -c`, `find -exec`).
     let run = g.run.clone();
     let spawn = has("spawn");
     let allowed = move |name: &str, args: &[String]| -> mlua::Result<()> {
         if name == "spawn" {
             let prog = args.first().map(String::as_str).unwrap_or("");
-            if !spawn || !run.iter().any(|p| p == prog) {
-                return Err(rt(format!("this plugin has no permission to start \"{prog}\"")));
+            if !spawn || !victi_config::run::allows(&run, args) || victi_config::run::command_refused(args).is_some() {
+                return Err(rt(format!(
+                    "this plugin has no permission to start \"{prog}\" with these words (\"{}\")",
+                    args.join(" ")
+                )));
             }
         }
         Ok(())
@@ -1029,12 +1035,21 @@ fn restrict(lua: &Lua, g: &PluginGrant) -> mlua::Result<()> {
         m.set(
             "spawn",
             lua.create_function(move |_, args: mlua::Variadic<LuaValue>| {
-                let first = match args.first() {
-                    Some(LuaValue::String(s)) => s.to_string_lossy(),
-                    Some(LuaValue::Table(t)) => t.get::<Option<String>>(1)?.unwrap_or_default(),
-                    _ => String::new(),
-                };
-                allowed("spawn", &[first])?;
+                // Every word, as `spawn` reads them: the whole command line
+                // is what is checked.
+                let mut words: Vec<String> = Vec::new();
+                for a in args.iter() {
+                    match a {
+                        LuaValue::String(s) => words.push(s.to_string_lossy()),
+                        LuaValue::Table(t) => {
+                            for w in t.clone().sequence_values::<String>() {
+                                words.push(w?);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                allowed("spawn", &words)?;
                 orig.call::<LuaValue>(args)
             })?,
         )?;
