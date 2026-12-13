@@ -56,6 +56,19 @@
 //! A `pressed` that comes while the session is locked runs nothing unless
 //! the binding has `allow_when_locked`: the compositor sends none for the
 //! others; this is metator's own check of the same rule.
+//!
+//! # The wheel and the touchpad
+//!
+//! A chord of a step of the wheel or of the touchpad's two-finger scroll
+//! (`Super+WheelDown`, `Super+TouchpadUp`) is made with
+//! `limen_seat_v1.get_wheel_binding` when limen has the capability
+//! `wheel_bindings` (it is skipped and said once otherwise), and enabled
+//! and disabled with the rest. limen cuts scrolling into steps and sends a
+//! `pressed` and `released` for each; metator runs the action of a step as
+//! a key's press, unless the binding acted less than its `cooldown_ms` ago
+//! (150 by default): the rate limit is the window manager's, as niri's
+//! `cooldown-ms`. No step runs while the session is locked (limen sends
+//! none either), and a step never repeats.
 
 pub mod actions;
 pub mod gesture;
@@ -66,7 +79,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use limen_protocols::window_management::client::limen_key_binding_v1::{self, LimenKeyBindingV1, Switches};
-use limen_protocols::window_management::client::limen_seat_v1::{LimenSeatV1, Modifiers};
+use limen_protocols::window_management::client::limen_pointer_binding_v1::{self, LimenPointerBindingV1};
+use limen_protocols::window_management::client::limen_seat_v1::{LimenSeatV1, Modifiers, WheelStep};
 use victi_config::{Action, Binding, Chord};
 use wayland_client::backend::ObjectId;
 use wayland_client::{Connection, Dispatch, Proxy, QueueHandle};
@@ -109,6 +123,24 @@ struct Registered {
     keep_in_mode: bool,
 }
 
+/// A wheel or touchpad chord as registered (`get_wheel_binding`).
+struct Wheeled {
+    proxy: LimenPointerBindingV1,
+    action: Bound,
+    seat: SeatId,
+    modifiers: u32,
+    keep_in_mode: bool,
+    /// Steps act at most once in this time.
+    cooldown: Duration,
+    /// When a step of it last acted.
+    last: Option<Instant>,
+}
+
+/// The user data of a wheel binding's object: told apart from the pointer
+/// bindings' (`pointer.rs`).
+#[derive(Debug, Clone, Copy)]
+pub struct WheelData;
+
 /// A binding whose key is held and which repeats.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Held {
@@ -148,6 +180,12 @@ pub struct KeyBindings {
     /// either uses.
     plugins: Vec<(Chord, Bound)>,
     registered: HashMap<ObjectId, Registered>,
+    /// The wheel and touchpad chords.
+    wheeled: HashMap<ObjectId, Wheeled>,
+    /// limen makes wheel bindings (`wheel_bindings`); said once when not
+    /// and a chord needs it.
+    wheel_able: bool,
+    wheel_said: bool,
     /// The binding that repeats while its key is held.
     held: Option<Held>,
     repeat: RepeatInfo,
@@ -173,6 +211,8 @@ struct Entry {
     /// `allow_inhibiting = false`: it works over a window that inhibits
     /// keyboard shortcuts.
     not_inhibitable: bool,
+    /// A wheel or touchpad chord's time between two steps that act.
+    cooldown: Duration,
 }
 
 impl Entry {
@@ -196,6 +236,9 @@ impl KeyBindings {
             scripted: Vec::new(),
             plugins: Vec::new(),
             registered: HashMap::new(),
+            wheeled: HashMap::new(),
+            wheel_able: false,
+            wheel_said: false,
             held: None,
             repeat: RepeatInfo::default(),
             locked: false,
@@ -216,6 +259,7 @@ impl KeyBindings {
                 repeat: b.repeat,
                 when_locked: b.allow_when_locked,
                 not_inhibitable: !b.allow_inhibiting,
+                cooldown: Duration::from_millis(u64::from(b.cooldown_ms)),
             })
             .collect();
         for (chord, bound) in self.scripted.iter().chain(&self.plugins) {
@@ -226,6 +270,7 @@ impl KeyBindings {
                     repeat: false,
                     when_locked: false,
                     not_inhibitable: false,
+                    cooldown: Duration::from_millis(u64::from(victi_config::WHEEL_COOLDOWN_MS)),
                 });
             }
         }
@@ -286,6 +331,10 @@ impl KeyBindings {
     /// state, so this runs inside an update.
     pub fn register_seat(&mut self, seat_id: SeatId, seat: &LimenSeatV1, qh: &QueueHandle<Wm>) {
         for entry in self.entries() {
+            if let Some(step) = entry.chord.wheel_step() {
+                self.register_wheel(seat_id, seat, entry, step, qh);
+                continue;
+            }
             let Some((keysym, modifiers)) = keys::chord(&entry.chord) else {
                 tracing::warn!("no keysym known for the key of \"{}\"; binding skipped", entry.chord);
                 continue;
@@ -321,6 +370,65 @@ impl KeyBindings {
             escape.enable();
         }
         self.escape.push((seat_id, escape));
+    }
+
+    /// limen makes wheel bindings (its capability `wheel_bindings`), as its
+    /// capabilities say, before any seat.
+    pub fn set_wheel_able(&mut self, able: bool) {
+        self.wheel_able = able;
+    }
+
+    fn register_wheel(&mut self, seat_id: SeatId, seat: &LimenSeatV1, entry: Entry, step: u32, qh: &QueueHandle<Wm>) {
+        let step = WheelStep::try_from(step).ok().filter(|_| self.wheel_able);
+        let Some(step) = step else {
+            if !std::mem::replace(&mut self.wheel_said, true) {
+                tracing::warn!(
+                    "the compositor binds no steps of the wheel or the touchpad; \"{}\" and any like it skipped",
+                    entry.chord
+                );
+            }
+            return;
+        };
+        let modifiers = keys::modifiers(entry.chord.modifiers);
+        let proxy = seat.get_wheel_binding(step, Modifiers::from_bits_truncate(modifiers), qh, WheelData);
+        if !self.mode_layer || entry.not_inhibitable {
+            proxy.enable();
+        }
+        self.wheeled.insert(
+            proxy.id(),
+            Wheeled {
+                proxy,
+                action: entry.action,
+                seat: seat_id,
+                modifiers,
+                keep_in_mode: entry.not_inhibitable,
+                cooldown: entry.cooldown,
+                last: None,
+            },
+        );
+    }
+
+    /// A step of a wheel or touchpad chord: what it runs, unless the
+    /// session is locked, a keyboard mode holds the keys, or the binding
+    /// acted less than its cooldown ago. A step stops a key's repeat, as
+    /// any binding pressed does.
+    fn wheel_step(&mut self, id: &ObjectId, now: Instant) -> Option<(Bound, u32)> {
+        let locked = self.locked;
+        let mode_layer = self.mode_layer;
+        let w = self.wheeled.get_mut(id)?;
+        if locked || (mode_layer && !w.keep_in_mode) {
+            return None;
+        }
+        if w.last
+            .is_some_and(|last| now.saturating_duration_since(last) < w.cooldown)
+        {
+            tracing::trace!("wheel step within its binding's cooldown: ignored");
+            return None;
+        }
+        w.last = Some(now);
+        let out = (w.action.clone(), w.modifiers);
+        self.stop_repeat("a wheel binding stepped");
+        Some(out)
     }
 
     /// Enables the Escape that closes an overview whose overlay does not
@@ -362,6 +470,13 @@ impl KeyBindings {
                 r.proxy.enable();
             }
         }
+        for w in self.wheeled.values().filter(|w| !w.keep_in_mode) {
+            if on {
+                w.proxy.disable();
+            } else {
+                w.proxy.enable();
+            }
+        }
     }
 
     /// Whether a keyboard mode has the bindings stepped aside.
@@ -386,6 +501,12 @@ impl KeyBindings {
                 r.proxy.destroy();
             }
             r.seat != seat
+        });
+        self.wheeled.retain(|_, w| {
+            if w.seat == seat {
+                w.proxy.destroy();
+            }
+            w.seat != seat
         });
         self.escape.retain(|(s, p)| {
             if *s == seat {
@@ -414,6 +535,9 @@ impl KeyBindings {
         self.stop_repeat("the bindings were made again");
         for (_, r) in self.registered.drain() {
             r.proxy.destroy();
+        }
+        for (_, w) in self.wheeled.drain() {
+            w.proxy.destroy();
         }
         for (_, p) in self.escape.drain(..) {
             p.destroy();
@@ -612,6 +736,24 @@ impl Wm {
         if let Some((action, modifiers)) = self.bindings.repeat_now(Instant::now()) {
             self.run_bound(action, modifiers, true);
             self.manager.update_dirty();
+        }
+    }
+}
+
+impl Dispatch<LimenPointerBindingV1, WheelData> for Wm {
+    fn event(
+        wm: &mut Self,
+        proxy: &LimenPointerBindingV1,
+        event: limen_pointer_binding_v1::Event,
+        _: &WheelData,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        // One step: pressed, then released at once (nothing is held).
+        if let limen_pointer_binding_v1::Event::Pressed { .. } = event
+            && let Some((action, modifiers)) = wm.bindings.wheel_step(&proxy.id(), Instant::now())
+        {
+            wm.run_bound(action, modifiers, false);
         }
     }
 }

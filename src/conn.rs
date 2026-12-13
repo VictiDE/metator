@@ -1272,6 +1272,7 @@ impl wayland_client::Dispatch<LimenWindowManagerV1, ()> for Wm {
                     | C::KeyRemaps
                     | C::CaptureIdentifiers
                     | C::CaptureMarks;
+                wm.bindings.set_wheel_able(bits & C::WheelBindings.bits() != 0);
                 let have = C::from_bits_truncate(bits) & wanted;
                 if !have.is_empty() {
                     wm.manager.enable_features(have);

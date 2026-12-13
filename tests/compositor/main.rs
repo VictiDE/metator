@@ -329,6 +329,18 @@ impl Harness {
         binding.resource.pressed(None, 0.0, 0.0);
     }
 
+    /// A step of the wheel or the touchpad (`limen_seat_v1.wheel_step`)
+    /// with modifiers: its binding's pressed and released.
+    fn wheel(&mut self, step: u32, modifiers: u32) {
+        self.between_updates();
+        let binding = self
+            .fake
+            .pointer_binding(fake::WHEEL_BUTTON + step, modifiers)
+            .unwrap_or_else(|| panic!("no enabled wheel binding for step {step} + {modifiers}"));
+        binding.resource.pressed(None, 0.0, 0.0);
+        binding.resource.released();
+    }
+
     /// The pointer moved by this much since the pointer operation began.
     fn drag(&mut self, dx: f64, dy: f64) {
         self.between_updates();

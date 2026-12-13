@@ -1210,3 +1210,51 @@ fn a_key_binding_takes_the_pointer_along_with_the_focus() {
     assert!(warps(&log).is_empty(), "{log:#?}");
     assert_eq!(h.finish(), Exit::Finished);
 }
+
+/// Wheel chords: made as wheel bindings (step and modifiers), a step runs
+/// the action, and a step of the same binding within its cooldown (150 ms
+/// by default) runs nothing; another binding (the wheel turned back) has
+/// its own.
+#[test]
+fn wheel_chords_step_with_a_cooldown_per_binding() {
+    const SUPER: u32 = 64;
+    let config: MetatorConfig = victi_config::load_str(
+        Path::new("metator.toml"),
+        "[[bindings]]\nchord = \"Super+WheelScrollDown\"\naction = \"focus-right\"\n\n\
+         [[bindings]]\nchord = \"Super+WheelUp\"\naction = \"focus-left\"\n",
+    )
+    .unwrap();
+    let mut h = Harness::new();
+    h.connect(config, None);
+    desktop(&mut h);
+    h.add_window("w1");
+    h.add_window("w2");
+    h.add_window("w3");
+    let log = h.update();
+    assert!(log.contains(&Req::NewWheelBinding(1, SUPER)), "{log:#?}");
+    assert!(log.contains(&Req::NewWheelBinding(0, SUPER)), "{log:#?}");
+    assert!(
+        log.contains(&Req::PointerEnable(fake::WHEEL_BUTTON + 1, SUPER)),
+        "{log:#?}"
+    );
+    // w3, the newest, has the focus: up is one to the left.
+    h.wheel(0, SUPER);
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("w2"))), "one step left: {log:#?}");
+    // At once again: within the binding's cooldown, nothing.
+    h.wheel(0, SUPER);
+    let log = h.update();
+    assert!(!log.contains(&Req::Focus(s("w1"))), "{log:#?}");
+    // Turned back at once: another binding, its own cooldown.
+    h.wheel(1, SUPER);
+    let log = h.update();
+    assert!(log.contains(&Req::Focus(s("w3"))), "back right: {log:#?}");
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    h.wheel(0, SUPER);
+    let log = h.update();
+    assert!(
+        log.contains(&Req::Focus(s("w2"))),
+        "left again after the cooldown: {log:#?}"
+    );
+    assert_eq!(h.finish(), Exit::Finished);
+}
