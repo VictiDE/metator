@@ -101,6 +101,27 @@ fn spawn_starts_only_the_programs_it_lists() {
     let (st, why) = status(&s, "plugin:sp");
     assert_eq!(st, "failed");
     assert!(why.contains("no permission to start \"sh\""), "{why}");
+    // An entry is the whole command line: `foot` is foot alone, not foot
+    // running a shell; `foot …` would never pass the check (a terminal runs
+    // what it is given), and is refused here too.
+    for (source, run) in [
+        ("metator.spawn('foot', '-e', 'sh')", &["foot"][..]),
+        ("metator.spawn({'foot', '-e', 'sh'})", &["foot"][..]),
+        ("metator.spawn('git', '-c', 'alias.x=!sh', 'x')", &["git \u{2026}"][..]),
+        ("metator.spawn('timeout', '1', 'sh')", &["timeout \u{2026}"][..]),
+    ] {
+        let s = loaded(vec![plugin("sp", source, &["spawn"], run)]);
+        let (st, why) = status(&s, "plugin:sp");
+        assert_eq!(st, "failed", "{source}");
+        assert!(why.contains("no permission to start"), "{source}: {why}");
+    }
+    let s = loaded(vec![plugin(
+        "sp",
+        "metator.spawn('true', '--version')",
+        &["spawn"],
+        &["true --version"],
+    )]);
+    assert_eq!(status(&s, "plugin:sp").0, "running", "{}", s.list());
     // A binding to spawn something else is refused too.
     let s = loaded(vec![plugin(
         "b",
@@ -109,6 +130,24 @@ fn spawn_starts_only_the_programs_it_lists() {
         &["foot"],
     )]);
     assert_eq!(status(&s, "plugin:b").0, "failed");
+}
+
+/// `spawn` matches a plugin's `run` as victi-config does: the cases every
+/// matcher of entries is held to.
+#[test]
+fn spawn_matches_run_as_the_check_does() {
+    for (entries, command, allowed) in victi_config::run::vectors() {
+        if command.is_empty() {
+            continue;
+        }
+        let words: Vec<String> = command.iter().map(|w| format!("[==[{w}]==]")).collect();
+        let source = format!("metator.spawn({{{}}})", words.join(", "));
+        let run: Vec<&str> = entries.iter().map(String::as_str).collect();
+        let s = loaded(vec![plugin("v", &source, &["spawn"], &run)]);
+        let expect = allowed && victi_config::run::command_refused(&command).is_none();
+        let (st, why) = status(&s, "plugin:v");
+        assert_eq!(st == "running", expect, "{entries:?} {command:?}: {st} {why}");
+    }
 }
 
 #[test]
