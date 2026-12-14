@@ -64,6 +64,10 @@ pub enum Order {
     /// of `spawn`): started as the plugin's, never with the person's
     /// session (`bindings::actions::spawn_for_plugin`).
     PluginSpawn { plugin: String, command: Vec<String> },
+    /// What a plugin's script asked (a command, an action): applied only
+    /// while no secret window has the focus, and never to a secret window
+    /// (`Model::plugin_order_refused`).
+    Plugin(Box<Order>),
 }
 
 /// A script's action or binding, as bindings and the socket name it.
@@ -145,6 +149,9 @@ pub struct LayoutSpec {
     pub cycle: bool,
     pub state: Value,
     pub hooks: Vec<&'static str>,
+    /// A plugin's layout: it never hides, covers or moves away a secret
+    /// window (`script::layout`).
+    pub plugin: bool,
 }
 
 /// Where the scripts come from.
@@ -707,9 +714,11 @@ impl Scripts {
     pub fn layout_spec(&self, name: &str) -> Option<LayoutSpec> {
         self.with(|h| {
             let i = h.layout_owner(name)?;
+            let plugin = h.scripts[i].plugin;
             h.scripts[i].with_registry(|r| {
                 let (_, d) = r.layouts.iter().find(|(n, _)| n == name)?;
                 Some(LayoutSpec {
+                    plugin,
                     gaps: d.gaps,
                     sequential: d.sequential,
                     fallback: d.fallback,
@@ -776,15 +785,20 @@ impl Scripts {
 
     /// The script rules for a window that opens, merged over `out` (what
     /// the configured rules said), in load order. `secret`: the window rules
-    /// mark it secret (`crate::rules::is_secret`): a plugin's rules match
-    /// it, by pattern or by function, as if it had no title.
+    /// mark it secret (`crate::rules::is_secret`: a password, polkit or
+    /// secret prompt, a portal picker, a window marked secret): no plugin's
+    /// rule applies to it, by pattern or by function, so it opens as
+    /// metator's own rules and the person's place it, with the keyboard. A
+    /// plugin's rule sets only what its grant allows
+    /// ([`engine::RULE_PROPERTIES`]); a function's answer that sets more is
+    /// a failure of its script.
     pub fn apply_rules(&self, id: WindowId, info: &WindowInfo, secret: bool, out: &mut Resolved) {
         let window = snapshot::info(id, info, secret);
-        let mut blank = window.clone();
-        snapshot::without_secret_titles(&mut blank);
         self.with(|h| {
             for i in 0..h.scripts.len() {
-                let window = if h.scripts[i].plugin { &blank } else { &window };
+                if h.scripts[i].plugin && secret {
+                    continue;
+                }
                 let n = h.scripts[i].with_registry(|r| r.rules.len()).unwrap_or(0);
                 for k in 0..n {
                     if !h.scripts[i].running() {
@@ -836,7 +850,14 @@ impl Scripts {
                                     merge(out, &p);
                                 }
                             } else if truthy(&v) {
-                                match engine::read_props(&v) {
+                                let read = engine::read_props(&v).and_then(|p| {
+                                    let s = &h.scripts[i];
+                                    match engine::plugin_props_refused(&p, s.control) {
+                                        Some(why) if s.plugin => Err(why),
+                                        _ => Ok(p),
+                                    }
+                                });
+                                match read {
                                     Ok(p) => merge(out, &p),
                                     Err(e) => {
                                         let name = h.scripts[i].name.clone();
