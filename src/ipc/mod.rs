@@ -543,7 +543,9 @@ pub fn events(old: Option<&State>, new: &State) -> Vec<Value> {
 
 struct Inner {
     state: State,
-    subscribers: Vec<SyncSender<String>>,
+    /// Each subscriber, and whether it is a plugin's program (told the
+    /// state without secret titles, [`State::without_secret_titles`]).
+    subscribers: Vec<(SyncSender<String>, bool)>,
 }
 
 /// Queues a line for a subscriber; false (drop it) when it is gone or has
@@ -633,7 +635,7 @@ impl Server {
     pub fn bell(&self, window: Option<String>) {
         let line = json!({ "event": "bell", "window": window }).to_string();
         let mut inner = self.shared.inner.lock().expect("ipc state lock");
-        inner.subscribers.retain(|tx| offer(tx, &line));
+        inner.subscribers.retain(|(tx, _)| offer(tx, &line));
     }
 
     /// A plugin's shortcut was pressed: its action's name, to every
@@ -641,7 +643,9 @@ impl Server {
     pub fn plugin_key(&self, plugin: &str, action: &str) {
         let line = json!({ "event": "plugin-key", "plugin": plugin, "action": action }).to_string();
         let mut inner = self.shared.inner.lock().expect("ipc state lock");
-        inner.subscribers.retain(|tx| offer(tx, &line));
+        // For the shell, which hands it to that plugin: never told another
+        // plugin's program.
+        inner.subscribers.retain(|(tx, plugin)| *plugin || offer(tx, &line));
     }
 
     /// An event for the shell (a plugin's keyboard mode): to every
@@ -649,7 +653,7 @@ impl Server {
     pub fn plugin_event(&self, event: Value) {
         let line = event.to_string();
         let mut inner = self.shared.inner.lock().expect("ipc state lock");
-        inner.subscribers.retain(|tx| offer(tx, &line));
+        inner.subscribers.retain(|(tx, plugin)| *plugin || offer(tx, &line));
     }
 
     /// What the scripts said (errors, prints, a script disabled): every
@@ -657,7 +661,11 @@ impl Server {
     pub fn script_event(&self, event: Value) {
         let line = event.to_string();
         let mut inner = self.shared.inner.lock().expect("ipc state lock");
-        inner.subscribers.retain(|tx| tx.send(line.clone()).is_ok());
+        // What the person's scripts print may hold any title: never told a
+        // plugin's program.
+        inner
+            .subscribers
+            .retain(|(tx, plugin)| *plugin || tx.send(line.clone()).is_ok());
     }
 
     /// The state after an update: kept for `state`, and what changed goes
@@ -671,8 +679,24 @@ impl Server {
             .into_iter()
             .map(|e| e.to_string())
             .collect();
+        // A plugin's program is told the same changes without secret
+        // titles (worked out only when one listens).
+        let blanked: Vec<String> = if inner.subscribers.iter().any(|(_, plugin)| *plugin) {
+            events(
+                Some(&inner.state.without_secret_titles()),
+                &state.without_secret_titles(),
+            )
+            .into_iter()
+            .map(|e| e.to_string())
+            .collect()
+        } else {
+            Vec::new()
+        };
         inner.state = state;
-        inner.subscribers.retain(|tx| lines.iter().all(|line| offer(tx, line)));
+        inner.subscribers.retain(|(tx, plugin)| {
+            let lines = if *plugin { &blanked } else { &lines };
+            lines.iter().all(|line| offer(tx, line))
+        });
     }
 }
 
@@ -726,6 +750,12 @@ static NEXT_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 fn serve(stream: UnixStream, shared: &Shared) {
     let connection = NEXT_CONNECTION.fetch_add(1, Ordering::SeqCst);
     let owner = owner_of(&stream, connection);
+    if let crate::clients::Owner::Process(pid) = owner
+        && let Some(plugin) = plugin_of(pid)
+    {
+        serve_plugin(stream, shared, &plugin);
+        return;
+    }
     let mut held = false;
     serve_connection(stream, shared, owner, &mut held);
     if held && let crate::clients::Owner::Connection(_) = owner {
@@ -744,6 +774,106 @@ fn owner_of(stream: &UnixStream, connection: u64) -> crate::clients::Owner {
     match pid {
         Some(pid) => Owner::Process(pid),
         None => Owner::Connection(connection),
+    }
+}
+
+/// The plugin whose program `pid` is: its `VICTI_PLUGIN_ID`
+/// (`victi_config::run::PLUGIN_VAR`), which the programs a plugin starts
+/// carry (metator's `spawn` for a plugin's script, the shell's plugin
+/// host), or that of a process it descends from (a program that cleared
+/// its environment still descends from the plugin's). What this cannot
+/// see: a program that left the tree (a daemon that forked twice), which
+/// only a program the approval says can do anything can start.
+fn plugin_of(pid: i32) -> Option<String> {
+    // The process and those it descends from, up to metator or init: a
+    // program a plugin's program started is the plugin's too.
+    let me = std::process::id() as i32;
+    let mut at = pid;
+    for _ in 0..64 {
+        if at <= 1 || at == me {
+            return None;
+        }
+        if let Some(p) = std::fs::read(format!("/proc/{at}/environ"))
+            .ok()
+            .and_then(|e| plugin_in(&e))
+        {
+            return Some(p);
+        }
+        let stat = std::fs::read_to_string(format!("/proc/{at}/stat")).ok()?;
+        at = stat[stat.rfind(')')? + 1..].split_whitespace().nth(1)?.parse().ok()?;
+    }
+    None
+}
+
+/// The plugin's id in an environment block (`NAME=VALUE\0…`).
+fn plugin_in(env: &[u8]) -> Option<String> {
+    let key = format!("{}=", victi_config::run::PLUGIN_VAR);
+    env.split(|b| *b == 0)
+        .find_map(|v| v.strip_prefix(key.as_bytes()))
+        .map(|v| String::from_utf8_lossy(v).into_owned())
+}
+
+/// What a plugin's program may ask (a plugin runs `metator msg …` only
+/// with an entry of its approved `run`): the state and its changes without
+/// a secret window's title, the version, and an action of
+/// `victi_config::look::manifest::METATOR_ACTIONS` (what moves the view or
+/// the focus, as its approval says); nothing that starts a program, closes
+/// a window, reserves space, runs script code or changes the colours.
+pub fn plugin_may(request: &Request) -> bool {
+    match request {
+        Request::State | Request::Version | Request::Subscribe => true,
+        Request::Action(a) => victi_config::look::manifest::METATOR_ACTIONS.contains(&actions::name(a)),
+        _ => false,
+    }
+}
+
+/// Serves a plugin's program ([`plugin_may`]).
+fn serve_plugin(stream: UnixStream, shared: &Shared, plugin: &str) {
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+    let Ok(mut out) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(stream);
+    loop {
+        let line = match read_line(&mut reader) {
+            Ok(Some(Ok(line))) => line,
+            Ok(Some(Err(error))) => {
+                let _ = reply(&mut out, &json!({ "ok": false, "error": error }));
+                return;
+            }
+            Ok(None) | Err(_) => return,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let answer = match parse(&line) {
+            Ok(r) if !plugin_may(&r) => {
+                let what: Vec<&str> = line.split_whitespace().take(2).collect();
+                tracing::info!("ipc: {} from plugin {plugin}'s program: refused", what.join(" "));
+                json!({ "ok": false, "error": format!("refused: plugin {plugin}'s program may read the state and move the view, nothing more") })
+            }
+            Ok(Request::State) => {
+                let inner = shared.inner.lock().expect("ipc state lock");
+                json!({ "ok": true, "state": inner.state.without_secret_titles() })
+            }
+            Ok(Request::Version) => json!({ "ok": true, "version": VERSION, "metator": env!("CARGO_PKG_VERSION") }),
+            Ok(Request::Subscribe) => {
+                subscribe(out, shared, true);
+                return;
+            }
+            Ok(Request::Action(action)) => {
+                if shared.inbox.send(Inbound::Action(action)) {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
+            Ok(_) => json!({ "ok": false, "error": "refused" }),
+            Err(error) => json!({ "ok": false, "error": error }),
+        };
+        if reply(&mut out, &answer).is_err() {
+            return;
+        }
     }
 }
 
@@ -810,7 +940,7 @@ fn serve_connection(stream: UnixStream, shared: &Shared, owner: crate::clients::
             }
             Ok(Request::Version) => json!({ "ok": true, "version": VERSION, "metator": env!("CARGO_PKG_VERSION") }),
             Ok(Request::Subscribe) => {
-                subscribe(out, shared);
+                subscribe(out, shared, false);
                 return;
             }
             Ok(Request::OnOutput(request)) => {
@@ -958,12 +1088,16 @@ fn serve_connection(stream: UnixStream, shared: &Shared, owner: crate::clients::
 
 /// Turns the connection into an event stream: the whole state first, then
 /// what changes, until the client goes away.
-fn subscribe(mut out: UnixStream, shared: &Shared) {
+fn subscribe(mut out: UnixStream, shared: &Shared, plugin: bool) {
     let (tx, rx) = mpsc::sync_channel(SUBSCRIBER_QUEUE);
     let state = {
         let mut inner = shared.inner.lock().expect("ipc state lock");
-        inner.subscribers.push(tx);
-        inner.state.clone()
+        inner.subscribers.push((tx, plugin));
+        if plugin {
+            inner.state.without_secret_titles()
+        } else {
+            inner.state.clone()
+        }
     };
     if reply(&mut out, &json!({ "ok": true })).is_err()
         || reply(&mut out, &json!({ "event": "state", "state": state })).is_err()
@@ -981,6 +1115,46 @@ fn subscribe(mut out: UnixStream, shared: &Shared) {
 mod tests {
     use super::*;
     use crate::model::{Command, Mode, Model};
+
+    /// A plugin's program is known by its mark, and may ask only to read
+    /// and to move the view: never to start a program, close a window,
+    /// reserve space, run script code or change the colours.
+    #[test]
+    fn a_plugins_program_may_read_and_move_the_view_only() {
+        assert_eq!(
+            plugin_in(b"A=1\0VICTI_PLUGIN_ID=org.example.p\0B=2\0"),
+            Some("org.example.p".into())
+        );
+        assert_eq!(plugin_in(b"XVICTI_PLUGIN_ID=x\0"), None);
+        assert_eq!(plugin_in(b""), None);
+        // This test's own process carries no mark, nor do its parents.
+        assert_eq!(plugin_of(std::process::id() as i32), None);
+        for line in [
+            "state",
+            "version",
+            "subscribe",
+            "action focus-left",
+            "action toggle-overview",
+        ] {
+            assert!(plugin_may(&parse(line).unwrap()), "{line}");
+        }
+        for line in [
+            "action spawn foot",
+            "action close-window",
+            "action toggle-fullscreen",
+            "action move-window-to-workspace 2",
+            "script eval return 1",
+            "script reload",
+            "set-struts x * 500 0 0 0",
+            "set-palette reset",
+            "focus-window 1",
+            "close-window 1",
+        ] {
+            if let Ok(r) = parse(line) {
+                assert!(!plugin_may(&r), "{line}");
+            }
+        }
+    }
 
     #[test]
     fn words_split_on_spaces_and_group_in_quotes() {
