@@ -682,13 +682,19 @@ pub fn plugin_process(
             });
         }
     }
+    // In a box of its own: nothing it starts leaves its ancestry, which
+    // keeps the plugin's mark (victi_config::run::boxed).
+    #[cfg(target_os = "linux")]
+    victi_config::run::boxed(&mut process);
     Ok(process)
 }
 
 /// Starts what a plugin's script asked for ([`plugin_process`]), detached,
-/// reaped by a thread of its own; what is refused is said in the log.
+/// from a thread of its own that waits for it: its box dies with the
+/// thread that started it, so that thread lives as long as the box does.
+/// What is refused is said in the log.
 pub fn spawn_for_plugin(plugin: &str, command: &[String]) {
-    let shown = command.first().map(String::as_str).unwrap_or("");
+    let shown = command.first().map(String::as_str).unwrap_or("").to_owned();
     let mut process = match plugin_process(plugin, command, std::env::vars_os()) {
         Ok(p) => p,
         Err(why) => {
@@ -696,21 +702,22 @@ pub fn spawn_for_plugin(plugin: &str, command: &[String]) {
             return;
         }
     };
-    match process.spawn() {
-        Ok(mut child) => {
-            tracing::info!("plugin {plugin} starts {}", command.join(" "));
-            let name = format!("{plugin}: {shown}");
-            let reaper = std::thread::Builder::new()
-                .name("metator-reap".into())
-                .spawn(move || match child.wait() {
+    let (plugin, line) = (plugin.to_owned(), command.join(" "));
+    let reaper = std::thread::Builder::new().name("metator-reap".into()).spawn(move || {
+        let name = format!("{plugin}: {shown}");
+        match process.spawn() {
+            Ok(mut child) => {
+                tracing::info!("plugin {plugin} starts {line}");
+                match child.wait() {
                     Ok(status) => tracing::info!("plugin {name} exited: {status}"),
                     Err(e) => tracing::warn!("waiting for plugin {name}: {e}"),
-                });
-            if let Err(e) = reaper {
-                tracing::warn!("cannot start a thread to reap plugin {plugin}'s {shown}: {e}");
+                }
             }
+            Err(e) => tracing::warn!("plugin {plugin}: cannot start {shown}: {e}"),
         }
-        Err(e) => tracing::warn!("plugin {plugin}: cannot start {shown}: {e}"),
+    });
+    if let Err(e) = reaper {
+        tracing::warn!("cannot start a thread for a plugin's program: {e}");
     }
 }
 

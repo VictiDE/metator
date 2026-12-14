@@ -781,23 +781,40 @@ fn owner_of(stream: &UnixStream, connection: u64) -> crate::clients::Owner {
 /// (`victi_config::run::PLUGIN_VAR`), which the programs a plugin starts
 /// carry (metator's `spawn` for a plugin's script, the shell's plugin
 /// host), or that of a process it descends from (a program that cleared
-/// its environment still descends from the plugin's). What this cannot
-/// see: a program that left the tree (a daemon that forked twice), which
-/// only a program the approval says can do anything can start.
+/// its environment still descends from the plugin's), or the box every
+/// such program runs in (`victi_config::run::boxed`, whose anchor's name
+/// nothing inside can change; a program that forks away and leaves its
+/// session stays below it). `Some("")`: a plugin's, which one unsaid (a
+/// box of metator's own, its environment metator's).
+///
+/// An ancestry that cannot be read to its end (a process gone while it was
+/// read, twice; a chain deeper than any process tree) is held to what a
+/// plugin may ask: a plugin's program could otherwise hide behind one.
 fn plugin_of(pid: i32) -> Option<String> {
-    // The process and those it descends from, up to metator or init: a
-    // program a plugin's program started is the plugin's too.
+    ancestry_plugin(pid)
+        .or_else(|| ancestry_plugin(pid))
+        .unwrap_or(Some(String::new()))
+}
+
+/// [`plugin_of`] once: `None` if the ancestry could not be read.
+fn ancestry_plugin(pid: i32) -> Option<Option<String>> {
+    // The process and those it descends from, up to metator or init.
     let me = std::process::id() as i32;
     let mut at = pid;
-    for _ in 0..64 {
+    let mut boxed = false;
+    for _ in 0..256 {
         if at <= 1 || at == me {
-            return None;
+            return Some(boxed.then(String::new));
         }
         if let Some(p) = std::fs::read(format!("/proc/{at}/environ"))
             .ok()
             .and_then(|e| plugin_in(&e))
         {
-            return Some(p);
+            return Some(Some(p));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            boxed |= victi_config::run::is_plugin_box(at as u32);
         }
         let stat = std::fs::read_to_string(format!("/proc/{at}/stat")).ok()?;
         at = stat[stat.rfind(')')? + 1..].split_whitespace().nth(1)?.parse().ok()?;
@@ -849,8 +866,13 @@ fn serve_plugin(stream: UnixStream, shared: &Shared, plugin: &str) {
         let answer = match parse(&line) {
             Ok(r) if !plugin_may(&r) => {
                 let what: Vec<&str> = line.split_whitespace().take(2).collect();
-                tracing::info!("ipc: {} from plugin {plugin}'s program: refused", what.join(" "));
-                json!({ "ok": false, "error": format!("refused: plugin {plugin}'s program may read the state and move the view, nothing more") })
+                let whose = if plugin.is_empty() {
+                    "a plugin's program".to_owned()
+                } else {
+                    format!("plugin {plugin}'s program")
+                };
+                tracing::info!("ipc: {} from {whose}: refused", what.join(" "));
+                json!({ "ok": false, "error": format!("refused: {whose} may read the state and move the view, nothing more") })
             }
             Ok(Request::State) => {
                 let inner = shared.inner.lock().expect("ipc state lock");

@@ -402,3 +402,67 @@ fn a_plugins_program_reads_no_secret_title_and_starts_nothing() {
     assert!(ok, "{said}");
     drop(inbox);
 }
+
+/// A plugin's program (one the approval says can do anything) that forks
+/// twice so its parents exit, leaves its session, clears its environment
+/// and only then asks: still the plugin's, by the box every program a
+/// plugin starts runs in. It closes no window and reads no secret title.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plugins_program_that_leaves_its_parents_is_still_the_plugins() {
+    let place = Place::new();
+    let (server, _inbox, mut model) = server(&place);
+    model.apply(Input::OutputAdded {
+        id: metator::model::OutputId(1),
+        key: "DP-1".into(),
+        area: metator::geom::IRect::new(0, 0, 1920, 1080),
+    });
+    for (n, app, title) in [
+        (1, "org.example.Notes", "Shopping list"),
+        (2, "pinentry-qt", "PIN for the bank 4711"),
+    ] {
+        model.apply(Input::WindowOpened {
+            id: metator::model::WindowId(n),
+            info: metator::model::WindowInfo {
+                identifier: Some(format!("window-{n}")),
+                app_id: Some(app.into()),
+                title: Some(title.into()),
+                ..Default::default()
+            },
+        });
+    }
+    model.targets();
+    server.publish(snapshot(&model));
+    let said = place.0.join("said");
+    let inner = format!(
+        "METATOR_SOCKET={socket} {metator} msg action close-window > {said}.close 2>&1; \
+         METATOR_SOCKET={socket} {metator} msg state > {said}.state 2>&1; cat /proc/self/environ > {said}.env; echo done > {said}.done",
+        socket = place.socket().display(),
+        metator = env!("CARGO_BIN_EXE_metator"),
+        said = said.display(),
+    );
+    let script = format!("( setsid sh -c 'sleep 0.3; exec env -i /bin/sh -c \"{inner}\"' & ) ; exit 0");
+    let mut c = std::process::Command::new("/bin/sh");
+    c.args(["-c", &script])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("VICTI_PLUGIN_ID", "org.example.plugin");
+    victi_config::run::boxed(&mut c);
+    let mut anchor = c.spawn().expect("the plugin's program starts");
+    let read = |ext: &str| std::fs::read_to_string(format!("{}.{ext}", said.display())).unwrap_or_default();
+    let until = Instant::now() + Duration::from_secs(20);
+    while read("done").is_empty() {
+        assert!(Instant::now() < until, "the orphan asked nothing");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !read("env").contains("VICTI_PLUGIN_ID"),
+        "it shed the mark: {}",
+        read("env")
+    );
+    assert!(read("close").contains("refused"), "{}", read("close"));
+    let state = read("state");
+    assert!(state.contains("Shopping list") && !state.contains("4711"), "{state}");
+    anchor.kill().ok();
+    anchor.wait().ok();
+}
