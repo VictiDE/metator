@@ -54,7 +54,7 @@ impl Buses {
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
         quiet(&mut c);
-        let mut daemon = c.spawn().ok()?;
+        let mut daemon = super::children::die_with_test(&mut c).spawn().ok()?;
         let mut line = String::new();
         BufReader::new(daemon.stdout.take()?).read_line(&mut line).ok()?;
         let mut buses = Buses {
@@ -68,7 +68,7 @@ impl Buses {
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         quiet(&mut c);
-        buses.groups.push(c.spawn().ok()?);
+        buses.groups.push(super::children::die_with_test(&mut c).spawn().ok()?);
         let deadline = Instant::now() + Duration::from_secs(10);
         while !buses
             .gdbus(&[
@@ -113,6 +113,7 @@ impl Buses {
     /// `atspi.py` with these arguments, on these buses.
     fn client(&self, args: &[&str]) -> Command {
         let mut c = Command::new("python3");
+        super::children::die_with_test(&mut c);
         c.arg("-I")
             .arg(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/e2e/atspi.py"))
             .args(args)

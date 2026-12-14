@@ -14,6 +14,8 @@
 //! `VICTI_SCENARIO_GPU=hardware`; no session bus, nothing of the caller's
 //! display. Every process is stopped when the test ends.
 
+#[path = "../children.rs"]
+mod children;
 #[path = "../skip/mod.rs"]
 mod skip;
 use std::fs;
@@ -106,7 +108,7 @@ struct Session {
 /// bus or AT-SPI bus of the caller's (a test that wants buses passes its
 /// private ones), none of limen's, metator's or the session's variables, and
 /// an empty configuration home (limen without `--config-dir` reads
-/// `$XDG_CONFIG_HOME/limen`).
+/// `$XDG_CONFIG_HOME/limen`); it dies with the test.
 fn command(program: &Path, runtime: &Path) -> Command {
     let mut command = Command::new(program);
     for (name, _) in std::env::vars_os() {
@@ -131,6 +133,7 @@ fn command(program: &Path, runtime: &Path) -> Command {
             format!("unix:path={}/no-bus", runtime.display()),
         )
         .stdin(Stdio::null());
+    children::die_with_test(&mut command);
     if !gpu_hardware() {
         command.env("VK_ICD_FILENAMES", LAVAPIPE_ICD);
     }

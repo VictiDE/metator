@@ -4,6 +4,8 @@
 //! test scripts it: announce objects, start an update, and look at what
 //! metator asked for before `update_finish`.
 
+#[path = "../children.rs"]
+mod children;
 mod clients;
 mod corners;
 mod dock;
