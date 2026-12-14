@@ -671,6 +671,9 @@ pub struct WindowFacts {
     pub fixed: bool,
     pub focused: bool,
     pub urgent: bool,
+    /// The window rules mark it secret (`crate::rules::is_secret`): a
+    /// plugin's layout is not told its title.
+    pub secret: bool,
 }
 
 /// What [`Layout::prepare`] gets.

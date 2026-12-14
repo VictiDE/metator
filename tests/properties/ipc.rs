@@ -285,3 +285,184 @@ fn a_stuck_subscriber_never_blocks_the_window_manager() {
     let read = reading.join().expect("the reader");
     assert!(read >= n, "the reading subscriber got {read} lines of {n} updates");
 }
+
+/// A program a plugin started (it carries `VICTI_PLUGIN_ID`, which a plugin's
+/// programs cannot shed) that finds the socket anyway: `metator msg` run as
+/// such a program reads the state without a secret window's title, its
+/// changes the same, and may move the view; it may not start a program,
+/// run script code, reserve space or close a window. The same program
+/// without the variable (the person's) is told everything.
+#[test]
+fn a_plugins_program_reads_no_secret_title_and_starts_nothing() {
+    let place = Place::new();
+    let (server, inbox, mut model) = server(&place);
+    model.apply(Input::OutputAdded {
+        id: metator::model::OutputId(1),
+        key: "DP-1".into(),
+        area: metator::geom::IRect::new(0, 0, 1920, 1080),
+    });
+    let open = |model: &mut Model, n: u64, app: &str, title: &str| {
+        model.apply(Input::WindowOpened {
+            id: metator::model::WindowId(n),
+            info: metator::model::WindowInfo {
+                identifier: Some(format!("window-{n}")),
+                app_id: Some(app.into()),
+                title: Some(title.into()),
+                ..Default::default()
+            },
+        });
+    };
+    open(&mut model, 1, "org.example.Notes", "Shopping list");
+    // A password prompt: secret whatever the rules say.
+    open(&mut model, 2, "pinentry-qt", "PIN for the bank 4711");
+    model.targets();
+    server.publish(snapshot(&model));
+    let msg = |plugin: Option<&str>, words: &[&str]| {
+        let mut c = std::process::Command::new(env!("CARGO_BIN_EXE_metator"));
+        c.arg("msg")
+            .args(words)
+            .env_clear()
+            .env("METATOR_SOCKET", place.socket());
+        if let Some(p) = plugin {
+            c.env("VICTI_PLUGIN_ID", p);
+        }
+        let out = c.output().expect("metator msg runs");
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr),
+        )
+    };
+    let (ok, mine) = msg(None, &["state"]);
+    assert!(ok && mine.contains("4711") && mine.contains("Shopping list"), "{mine}");
+    let (ok, theirs) = msg(Some("org.example.plugin"), &["state"]);
+    assert!(ok, "{theirs}");
+    assert!(!theirs.contains("4711") && theirs.contains("Shopping list"), "{theirs}");
+    assert!(theirs.contains("pinentry-qt"), "its program is still said: {theirs}");
+
+    // Its changes: the prompt's title changed, then the focus moved.
+    let mut sub = std::process::Command::new(env!("CARGO_BIN_EXE_metator"))
+        .args(["msg", "subscribe"])
+        .env_clear()
+        .env("METATOR_SOCKET", place.socket())
+        .env("VICTI_PLUGIN_ID", "org.example.plugin")
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .expect("a subscriber");
+    let lines = BufReader::new(sub.stdout.take().expect("its output"));
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for l in lines.lines().map_while(Result::ok) {
+            if tx.send(l).is_err() {
+                break;
+            }
+        }
+    });
+    let first = rx.recv_timeout(Duration::from_secs(20)).expect("the state");
+    assert!(first.contains("Shopping list") && !first.contains("4711"), "{first}");
+    model.apply(Input::WindowInfo {
+        id: metator::model::WindowId(2),
+        info: metator::model::WindowInfo {
+            identifier: Some("window-2".into()),
+            app_id: Some("pinentry-qt".into()),
+            title: Some("PIN for the bank 4711, second try".into()),
+            ..Default::default()
+        },
+    });
+    // And the focus goes to the notes: an event it is told, the prompt's
+    // title not in it.
+    model.apply(Input::WindowClicked {
+        id: metator::model::WindowId(1),
+    });
+    model.targets();
+    server.publish(snapshot(&model));
+    let mut heard = String::new();
+    while let Ok(l) = rx.recv_timeout(Duration::from_millis(1500)) {
+        heard.push_str(&l);
+        heard.push('\n');
+    }
+    let _ = sub.kill();
+    let _ = sub.wait();
+    assert!(heard.contains("\"focus\""), "{heard}");
+    assert!(!heard.contains("4711"), "a secret title in an event: {heard}");
+
+    // What it may not ask.
+    for words in [
+        &["action", "spawn", "touch", "/tmp/metator-plugin-spawned"][..],
+        &["action", "close-window"][..],
+        &["action", "toggle-fullscreen"][..],
+        &["script", "eval", "return 1"][..],
+        &["set-struts", "x", "*", "500", "0", "0", "0"][..],
+        &["set-palette", "reset"][..],
+    ] {
+        let (ok, said) = msg(Some("org.example.plugin"), words);
+        assert!(!ok && said.contains("refused"), "{words:?}: {said}");
+    }
+    // What it may: move the view.
+    let (ok, said) = msg(Some("org.example.plugin"), &["action", "focus-left"]);
+    assert!(ok, "{said}");
+    drop(inbox);
+}
+
+/// A plugin's program (one the approval says can do anything) that forks
+/// twice so its parents exit, leaves its session, clears its environment
+/// and only then asks: still the plugin's, by the box every program a
+/// plugin starts runs in. It closes no window and reads no secret title.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_plugins_program_that_leaves_its_parents_is_still_the_plugins() {
+    let place = Place::new();
+    let (server, _inbox, mut model) = server(&place);
+    model.apply(Input::OutputAdded {
+        id: metator::model::OutputId(1),
+        key: "DP-1".into(),
+        area: metator::geom::IRect::new(0, 0, 1920, 1080),
+    });
+    for (n, app, title) in [
+        (1, "org.example.Notes", "Shopping list"),
+        (2, "pinentry-qt", "PIN for the bank 4711"),
+    ] {
+        model.apply(Input::WindowOpened {
+            id: metator::model::WindowId(n),
+            info: metator::model::WindowInfo {
+                identifier: Some(format!("window-{n}")),
+                app_id: Some(app.into()),
+                title: Some(title.into()),
+                ..Default::default()
+            },
+        });
+    }
+    model.targets();
+    server.publish(snapshot(&model));
+    let said = place.0.join("said");
+    let inner = format!(
+        "METATOR_SOCKET={socket} {metator} msg action close-window > {said}.close 2>&1; \
+         METATOR_SOCKET={socket} {metator} msg state > {said}.state 2>&1; cat /proc/self/environ > {said}.env; echo done > {said}.done",
+        socket = place.socket().display(),
+        metator = env!("CARGO_BIN_EXE_metator"),
+        said = said.display(),
+    );
+    let script = format!("( setsid sh -c 'sleep 0.3; exec env -i /bin/sh -c \"{inner}\"' & ) ; exit 0");
+    let mut c = std::process::Command::new("/bin/sh");
+    c.args(["-c", &script])
+        .env_clear()
+        .env("PATH", "/usr/bin:/bin")
+        .env("VICTI_PLUGIN_ID", "org.example.plugin");
+    victi_config::run::boxed(&mut c);
+    let mut anchor = c.spawn().expect("the plugin's program starts");
+    let read = |ext: &str| std::fs::read_to_string(format!("{}.{ext}", said.display())).unwrap_or_default();
+    let until = Instant::now() + Duration::from_secs(20);
+    while read("done").is_empty() {
+        assert!(Instant::now() < until, "the orphan asked nothing");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    assert!(
+        !read("env").contains("VICTI_PLUGIN_ID"),
+        "it shed the mark: {}",
+        read("env")
+    );
+    assert!(read("close").contains("refused"), "{}", read("close"));
+    let state = read("state");
+    assert!(state.contains("Shopping list") && !state.contains("4711"), "{state}");
+    anchor.kill().ok();
+    anchor.wait().ok();
+}

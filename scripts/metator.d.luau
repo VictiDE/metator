@@ -18,6 +18,9 @@ export type LayoutWindow = {
 	identifier: string?,
 	app_id: string?,
 	title: string?,
+	-- A secret window (a window rule's `secret`, a password prompt): a
+	-- plugin's script is told its title empty.
+	secret: boolean,
 	min: Size,
 	max: Size,
 	fixed: boolean,
@@ -84,6 +87,9 @@ export type Window = {
 	identifier: string?,
 	app_id: string?,
 	title: string?,
+	-- A secret window (a window rule's `secret`, a password prompt): a
+	-- plugin's script is told its title empty.
+	secret: boolean,
 	parent: number?,
 	modal: boolean,
 	min: Size,
@@ -143,6 +149,9 @@ export type NewWindow = {
 	identifier: string?,
 	app_id: string?,
 	title: string?,
+	-- A secret window (a window rule's `secret`, a password prompt): a
+	-- plugin's script is told its title empty.
+	secret: boolean,
 	parent: number?,
 	modal: boolean,
 	min: Size,

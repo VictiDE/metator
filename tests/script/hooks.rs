@@ -31,7 +31,7 @@ fn open(model: &mut Model, n: u64, app_id: &str, title: &str) {
 }
 
 /// Applies inputs as an update does, then the hooks.
-fn update(model: &mut Model, scripts: &Scripts, inputs: impl FnOnce(&mut Model)) -> Vec<Action> {
+fn update(model: &mut Model, scripts: &Scripts, inputs: impl FnOnce(&mut Model)) -> Vec<run::Outside> {
     let before = digest(model);
     inputs(model);
     run::hooks(model, scripts, &before)
@@ -280,9 +280,9 @@ metator.bind("Super+J", function() metator.run("everything-floats") end)
     .unwrap();
     assert_eq!(
         outside,
-        [Action::Spawn {
+        [run::Outside::Action(Action::Spawn {
             command: vec!["foot".into(), "-e".into(), "top".into()],
-        }]
+        })]
     );
 
     let bindings = s.bindings();

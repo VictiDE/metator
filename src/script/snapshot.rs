@@ -13,13 +13,15 @@ fn rect(r: IRect) -> Value {
 }
 
 /// What a new window says about itself, for rule matchers (before it has
-/// a place).
-pub fn info(id: WindowId, info: &WindowInfo) -> Value {
+/// a place). `secret`: what the window rules say of it
+/// (`crate::rules::is_secret`).
+pub fn info(id: WindowId, info: &WindowInfo, secret: bool) -> Value {
     json!({
         "id": id.0,
         "identifier": info.identifier,
         "app_id": info.app_id,
         "title": info.title,
+        "secret": secret,
         "parent": info.parent.map(|p| p.0),
         "modal": info.modal,
         "min": { "w": info.min_size.w, "h": info.min_size.h },
@@ -27,6 +29,31 @@ pub fn info(id: WindowId, info: &WindowInfo) -> Value {
         "fixed": info.fixed_size().is_some(),
         "pid": info.pid,
     })
+}
+
+/// What a plugin's script is told instead of `value` (the model, an
+/// event, a layout's windows, a rule's window): every window marked
+/// `secret` keeps its id, its program and its place, but its `title` (and
+/// an event's `old` title) is empty, as the shell tells a plugin
+/// (victi-shell's `asks::title_told`). The person's own scripts are told
+/// the titles as they are.
+pub fn without_secret_titles(value: &mut Value) {
+    match value {
+        Value::Object(map) => {
+            if map.get("secret") == Some(&Value::Bool(true)) {
+                for key in ["title", "old"] {
+                    if let Some(v) = map.get_mut(key)
+                        && !v.is_null()
+                    {
+                        *v = Value::String(String::new());
+                    }
+                }
+            }
+            map.values_mut().for_each(without_secret_titles);
+        }
+        Value::Array(items) => items.iter_mut().for_each(without_secret_titles),
+        _ => {}
+    }
 }
 
 /// One window as scripts see it; `Null` if there is no such window.
@@ -37,7 +64,7 @@ pub fn window(model: &Model, id: WindowId) -> Value {
     let output = model.output_of(w.workspace);
     let index = output.and_then(|o| o.workspaces.iter().position(|ws| ws.id == w.workspace));
     let free = !model.mode().tiled() || w.floating;
-    let mut v = info(id, &w.info);
+    let mut v = info(id, &w.info, crate::rules::is_secret(model.rules(), &w.info));
     let map = v.as_object_mut().expect("an object");
     let extra = json!({
         "output": output.map(|o| o.key.clone()),

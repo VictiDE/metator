@@ -69,6 +69,11 @@ use crate::wire::{self, Wire, WireOptions};
 /// it was started from: [`crate::launch`]).
 pub type Spawner = Box<dyn FnMut(&[String], &[(String, String)]) + Send>;
 
+/// Starts a program a plugin's script asked for: the plugin's id, then the
+/// program and its arguments, as the plugin's and never with the person's
+/// session (`actions::spawn_for_plugin`).
+pub type PluginSpawner = Box<dyn FnMut(&str, &[String]) + Send>;
+
 /// A program to start after the update, with its variables ([`Spawner`]).
 type Start = (Vec<String>, Vec<(String, String)>);
 
@@ -80,6 +85,8 @@ pub struct Options {
     pub config_events: Option<Receiver<ConfigEvent<MetatorConfig>>>,
     /// Starts a program for the `spawn` action.
     pub spawn: Spawner,
+    /// Starts a program a plugin's script asked for.
+    pub plugin_spawn: PluginSpawner,
     /// Where the shell's socket listens (`crate::ipc::socket_path`); none
     /// without it.
     pub ipc_socket: Option<PathBuf>,
@@ -113,6 +120,7 @@ impl Options {
             config,
             config_events: None,
             spawn: Box::new(actions::spawn),
+            plugin_spawn: Box::new(actions::spawn_for_plugin),
             ipc_socket: None,
             resume_file: None,
             chrome: ChromeOptions::default(),
@@ -267,6 +275,8 @@ pub struct Wm {
     pub(crate) config: MetatorConfig,
     pending_config: Option<MetatorConfig>,
     pub(crate) spawn: Spawner,
+    /// Starts what a plugin's script asked for ([`PluginSpawner`]).
+    pub(crate) plugin_spawn: PluginSpawner,
     in_update: bool,
     /// Programs a binding (or a script) asked for during an update, started
     /// once the update's state is published: a program started by a key
@@ -357,6 +367,7 @@ impl Wm {
             config,
             pending_config: None,
             spawn,
+            plugin_spawn: Box::new(actions::spawn_for_plugin),
             in_update: false,
             spawn_after: Vec::new(),
             updates: 0,
@@ -1435,6 +1446,7 @@ pub fn run(conn: Connection, options: Options) -> Result<Exit, Error> {
         Wire::new(globals, wire_options, model)
     })
     .map_err(Error::Io)?;
+    wm.plugin_spawn = options.plugin_spawn;
     if let Some(file) = options.resume_file {
         wm.resume.read = file.load();
         // What it says now is what it said: nothing to write until a change.

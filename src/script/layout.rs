@@ -204,6 +204,7 @@ impl Scripted {
                 "identifier": f.identifier,
                 "app_id": f.app_id,
                 "title": f.title,
+                "secret": f.secret,
                 "min": { "w": f.min.w, "h": f.min.h },
                 "max": { "w": f.max.w, "h": f.max.h },
                 "fixed": f.fixed,
