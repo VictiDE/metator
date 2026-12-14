@@ -204,6 +204,7 @@ impl Scripted {
                 "identifier": f.identifier,
                 "app_id": f.app_id,
                 "title": f.title,
+                "secret": f.secret,
                 "min": { "w": f.min.w, "h": f.min.h },
                 "max": { "w": f.max.w, "h": f.max.h },
                 "fixed": f.fixed,
@@ -257,6 +258,27 @@ impl Scripted {
     /// The rectangles for windows `order` (active `active`) in `area`,
     /// script or fallback, checked; in the usable area's coordinates, gaps
     /// applied.
+    ///
+    /// A plugin's layout places every window but a secret one (a password,
+    /// polkit or secret prompt, a portal picker, a window marked secret):
+    /// that one keeps the place the fallback layout gives it, is never
+    /// hidden nor in a tab group, and is drawn above the others, so what
+    /// the person types into it is never typed into something unseen.
+    fn keep_secret_windows(&self, order: &[WindowId], arranged: &mut Arranged) {
+        let secret: Vec<usize> = (0..order.len()).filter(|&i| self.secret(order[i])).collect();
+        if secret.is_empty() {
+            return;
+        }
+        arranged.hidden.retain(|i| !secret.contains(i));
+        arranged.tabs.retain(|g| !g.iter().any(|i| secret.contains(i)));
+        arranged.raised.retain(|i| !secret.contains(i));
+        arranged.raised.extend(&secret);
+    }
+
+    fn secret(&self, window: WindowId) -> bool {
+        self.facts.get(&window).is_some_and(|f| f.secret)
+    }
+
     fn compute(&self, order: &[WindowId], active: Option<usize>, area: Rect) -> Arranged {
         let n = order.len();
         let key = Input {
@@ -299,8 +321,14 @@ impl Scripted {
         let half = if self.gaps() { self.params.gap / 2.0 } else { 0.0 };
         let mut rects = Vec::with_capacity(n);
         let mut raw = Vec::with_capacity(n);
+        let plugin = self.spec.as_ref().is_some_and(|s| s.plugin);
         for (i, &window) in order.iter().enumerate() {
-            let from_script = parsed.as_ref().and_then(|p| p.rects[i]);
+            // A secret window keeps the fallback's place in a plugin's
+            // layout (`keep_secret_windows`).
+            let from_script = parsed
+                .as_ref()
+                .and_then(|p| p.rects[i])
+                .filter(|_| !(plugin && self.secret(window)));
             let r = from_script.unwrap_or(fallback[i]);
             raw.push(r);
             let r = if half > 0.0 { r.inset(half) } else { r };
@@ -321,13 +349,17 @@ impl Scripted {
         let arranged = match parsed {
             Some(p) => {
                 warnings.extend(p.warnings);
-                Arranged {
+                let mut arranged = Arranged {
                     rects,
                     raw,
                     hidden: p.hidden,
                     raised: p.raised,
                     tabs: p.tabs,
+                };
+                if plugin {
+                    self.keep_secret_windows(order, &mut arranged);
                 }
+                arranged
             }
             None => Arranged {
                 hidden: if self.fallback() == Kind::Monocle {

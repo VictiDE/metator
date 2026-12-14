@@ -19,7 +19,6 @@ use wayland_client::QueueHandle;
 use crate::bindings::Bound;
 use crate::conn::Wm;
 use crate::inbox::{Inbound, ScriptRequest};
-use victi_config::Action;
 
 use super::events::{self, Digest};
 use super::watch::{Timer, Watch};
@@ -283,9 +282,12 @@ impl Wm {
         }
     }
 
-    fn run_outside(&mut self, actions: Vec<Action>) {
-        for action in actions {
-            self.run_action(action);
+    fn run_outside(&mut self, outside: Vec<run::Outside>) {
+        for o in outside {
+            match o {
+                run::Outside::Action(action) => self.run_action(action),
+                run::Outside::PluginSpawn { plugin, command } => (self.plugin_spawn)(&plugin, &command),
+            }
         }
     }
 }

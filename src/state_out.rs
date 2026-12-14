@@ -68,6 +68,34 @@ pub struct CaptureState {
     pub windows: u32,
 }
 
+impl State {
+    /// The state as a plugin's program is told it: every window marked
+    /// `secret` keeps its place, its program and its identifier, but its
+    /// title is empty wherever it is said (the windows, the focus, the
+    /// windows that ask for attention), as the shell tells a plugin.
+    pub fn without_secret_titles(&self) -> State {
+        let secret: std::collections::BTreeSet<&str> = self
+            .windows
+            .iter()
+            .filter(|w| w.secret)
+            .filter_map(|w| w.id.as_deref())
+            .collect();
+        let hidden = |id: &Option<String>| id.as_deref().is_some_and(|i| secret.contains(i));
+        let mut out = self.clone();
+        for w in out.windows.iter_mut().filter(|w| w.secret) {
+            w.title = w.title.as_ref().map(|_| String::new());
+        }
+        let focused_secret = self.windows.iter().any(|w| w.focused && w.secret);
+        if let Some(f) = out.focus.as_mut().filter(|f| focused_secret || hidden(&f.window)) {
+            f.title = f.title.as_ref().map(|_| String::new());
+        }
+        for a in out.attention.iter_mut().filter(|a| hidden(&a.window)) {
+            a.title = a.title.as_ref().map(|_| String::new());
+        }
+        out
+    }
+}
+
 /// The pointer as the compositor said it with the last update (global
 /// logical coordinates). Not followed between updates: a move alone starts
 /// none. A client that needs it live asks limen (`limen_pointer_position_v1`).

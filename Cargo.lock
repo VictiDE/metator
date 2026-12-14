@@ -2423,6 +2423,7 @@ dependencies = [
  "swash",
  "sys-locale",
  "typed-arena",
+ "victi-config",
  "victi-init",
  "wayland-client",
  "wayland-protocols",

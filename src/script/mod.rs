@@ -60,6 +60,14 @@ pub enum Order {
     Model(ScriptCommand),
     /// An action, as a binding runs it (on the focused window).
     Run(Bound),
+    /// A program a plugin's script starts (`metator.spawn`, or `metator.run`
+    /// of `spawn`): started as the plugin's, never with the person's
+    /// session (`bindings::actions::spawn_for_plugin`).
+    PluginSpawn { plugin: String, command: Vec<String> },
+    /// What a plugin's script asked (a command, an action): applied only
+    /// while no secret window has the focus, and never to a secret window
+    /// (`Model::plugin_order_refused`).
+    Plugin(Box<Order>),
 }
 
 /// A script's action or binding, as bindings and the socket name it.
@@ -141,6 +149,9 @@ pub struct LayoutSpec {
     pub cycle: bool,
     pub state: Value,
     pub hooks: Vec<&'static str>,
+    /// A plugin's layout: it never hides, covers or moves away a secret
+    /// window (`script::layout`).
+    pub plugin: bool,
 }
 
 /// Where the scripts come from.
@@ -368,6 +379,7 @@ impl Host {
                 continue;
             }
             let grant = engine::PluginGrant {
+                id: p.id.clone(),
                 options: serde_json::to_value(&p.options).unwrap_or(Value::Null),
                 wm: p.wm.clone(),
                 run: p.run.clone(),
@@ -470,7 +482,20 @@ impl Host {
         args: Vec<Value>,
     ) -> Called {
         let settings = self.settings.clone();
-        let called = self.scripts[i].call(&settings, Instant::now(), model, |lua| {
+        // A plugin's script is never told a secret window's title: not in
+        // the model it reads, not in what it is called with.
+        let (model, args) = if self.scripts[i].plugin {
+            let mut model = model.cloned();
+            if let Some(m) = &mut model {
+                snapshot::without_secret_titles(m);
+            }
+            let mut args = args;
+            args.iter_mut().for_each(snapshot::without_secret_titles);
+            (model, args)
+        } else {
+            (model.cloned(), args)
+        };
+        let called = self.scripts[i].call(&settings, Instant::now(), model.as_ref(), |lua| {
             let f = lua.app_data_ref::<engine::Registry>().and_then(|r| pick(&r));
             let Some(f) = f else {
                 return Ok(None);
@@ -689,9 +714,11 @@ impl Scripts {
     pub fn layout_spec(&self, name: &str) -> Option<LayoutSpec> {
         self.with(|h| {
             let i = h.layout_owner(name)?;
+            let plugin = h.scripts[i].plugin;
             h.scripts[i].with_registry(|r| {
                 let (_, d) = r.layouts.iter().find(|(n, _)| n == name)?;
                 Some(LayoutSpec {
+                    plugin,
                     gaps: d.gaps,
                     sequential: d.sequential,
                     fallback: d.fallback,
@@ -757,11 +784,21 @@ impl Scripts {
     // Rules ---------------------------------------------------------------
 
     /// The script rules for a window that opens, merged over `out` (what
-    /// the configured rules said), in load order.
-    pub fn apply_rules(&self, id: WindowId, info: &WindowInfo, out: &mut Resolved) {
-        let window = snapshot::info(id, info);
+    /// the configured rules said), in load order. `secret`: the window rules
+    /// mark it secret (`crate::rules::is_secret`: a password, polkit or
+    /// secret prompt, a portal picker, a window marked secret): no plugin's
+    /// rule applies to it, by pattern or by function, so it opens as
+    /// metator's own rules and the person's place it, with the keyboard. A
+    /// plugin's rule sets only what its grant allows
+    /// ([`engine::RULE_PROPERTIES`]); a function's answer that sets more is
+    /// a failure of its script.
+    pub fn apply_rules(&self, id: WindowId, info: &WindowInfo, secret: bool, out: &mut Resolved) {
+        let window = snapshot::info(id, info, secret);
         self.with(|h| {
             for i in 0..h.scripts.len() {
+                if h.scripts[i].plugin && secret {
+                    continue;
+                }
                 let n = h.scripts[i].with_registry(|r| r.rules.len()).unwrap_or(0);
                 for k in 0..n {
                     if !h.scripts[i].running() {
@@ -813,7 +850,14 @@ impl Scripts {
                                     merge(out, &p);
                                 }
                             } else if truthy(&v) {
-                                match engine::read_props(&v) {
+                                let read = engine::read_props(&v).and_then(|p| {
+                                    let s = &h.scripts[i];
+                                    match engine::plugin_props_refused(&p, s.control) {
+                                        Some(why) if s.plugin => Err(why),
+                                        _ => Ok(p),
+                                    }
+                                });
+                                match read {
                                     Ok(p) => merge(out, &p),
                                     Err(e) => {
                                         let name = h.scripts[i].name.clone();

@@ -4012,7 +4012,7 @@ impl Model {
     fn arrange(&mut self) {
         // What a layout may want to know first (scripted layouts).
         let (focus, scripts) = (self.focus, self.scripts.as_ref());
-        let windows = &self.windows;
+        let (windows, rules) = (&self.windows, &self.rules);
         let facts = |id: WindowId| {
             windows.get(&id).map(|w| layout::WindowFacts {
                 identifier: w.info.identifier.clone(),
@@ -4023,6 +4023,7 @@ impl Model {
                 fixed: w.info.fixed_size().is_some(),
                 focused: focus == Some(id),
                 urgent: w.urgent,
+                secret: crate::rules::is_secret(rules, &w.info),
             })
         };
         let env = layout::Env { facts: &facts, scripts };

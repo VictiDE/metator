@@ -548,7 +548,9 @@ pub fn events(old: Option<&State>, new: &State) -> Vec<Value> {
 
 struct Inner {
     state: State,
-    subscribers: Vec<SyncSender<String>>,
+    /// Each subscriber, and whether it is a plugin's program (told the
+    /// state without secret titles, [`State::without_secret_titles`]).
+    subscribers: Vec<(SyncSender<String>, bool)>,
 }
 
 /// Queues a line for a subscriber; false (drop it) when it is gone or has
@@ -638,7 +640,7 @@ impl Server {
     pub fn bell(&self, window: Option<String>) {
         let line = json!({ "event": "bell", "window": window }).to_string();
         let mut inner = self.shared.inner.lock().expect("ipc state lock");
-        inner.subscribers.retain(|tx| offer(tx, &line));
+        inner.subscribers.retain(|(tx, _)| offer(tx, &line));
     }
 
     /// A plugin's shortcut was pressed: its action's name, to every
@@ -646,7 +648,9 @@ impl Server {
     pub fn plugin_key(&self, plugin: &str, action: &str) {
         let line = json!({ "event": "plugin-key", "plugin": plugin, "action": action }).to_string();
         let mut inner = self.shared.inner.lock().expect("ipc state lock");
-        inner.subscribers.retain(|tx| offer(tx, &line));
+        // For the shell, which hands it to that plugin: never told another
+        // plugin's program.
+        inner.subscribers.retain(|(tx, plugin)| *plugin || offer(tx, &line));
     }
 
     /// An event for the shell (a plugin's keyboard mode): to every
@@ -654,7 +658,7 @@ impl Server {
     pub fn plugin_event(&self, event: Value) {
         let line = event.to_string();
         let mut inner = self.shared.inner.lock().expect("ipc state lock");
-        inner.subscribers.retain(|tx| offer(tx, &line));
+        inner.subscribers.retain(|(tx, plugin)| *plugin || offer(tx, &line));
     }
 
     /// What the scripts said (errors, prints, a script disabled): every
@@ -662,7 +666,11 @@ impl Server {
     pub fn script_event(&self, event: Value) {
         let line = event.to_string();
         let mut inner = self.shared.inner.lock().expect("ipc state lock");
-        inner.subscribers.retain(|tx| tx.send(line.clone()).is_ok());
+        // What the person's scripts print may hold any title: never told a
+        // plugin's program.
+        inner
+            .subscribers
+            .retain(|(tx, plugin)| *plugin || tx.send(line.clone()).is_ok());
     }
 
     /// The state after an update: kept for `state`, and what changed goes
@@ -676,8 +684,24 @@ impl Server {
             .into_iter()
             .map(|e| e.to_string())
             .collect();
+        // A plugin's program is told the same changes without secret
+        // titles (worked out only when one listens).
+        let blanked: Vec<String> = if inner.subscribers.iter().any(|(_, plugin)| *plugin) {
+            events(
+                Some(&inner.state.without_secret_titles()),
+                &state.without_secret_titles(),
+            )
+            .into_iter()
+            .map(|e| e.to_string())
+            .collect()
+        } else {
+            Vec::new()
+        };
         inner.state = state;
-        inner.subscribers.retain(|tx| lines.iter().all(|line| offer(tx, line)));
+        inner.subscribers.retain(|(tx, plugin)| {
+            let lines = if *plugin { &blanked } else { &lines };
+            lines.iter().all(|line| offer(tx, line))
+        });
     }
 }
 
@@ -731,6 +755,13 @@ static NEXT_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 fn serve(stream: UnixStream, shared: &Shared) {
     let connection = NEXT_CONNECTION.fetch_add(1, Ordering::SeqCst);
     let owner = owner_of(&stream, connection);
+    if let crate::clients::Owner::Process(pid) = owner {
+        match held_of(pid) {
+            Some(Held::Plugin(plugin)) => return serve_plugin(stream, shared, &plugin),
+            Some(Held::LookPart) => return serve_look_part(stream, shared),
+            None => {}
+        }
+    }
     let mut held = false;
     serve_connection(stream, shared, owner, &mut held);
     if held && let crate::clients::Owner::Connection(_) = owner {
@@ -749,6 +780,208 @@ fn owner_of(stream: &UnixStream, connection: u64) -> crate::clients::Owner {
     match pid {
         Some(pid) => Owner::Process(pid),
         None => Owner::Connection(connection),
+    }
+}
+
+/// [`held_of`]'s plugin, if it is one.
+#[cfg(test)]
+fn plugin_of(pid: i32) -> Option<String> {
+    match held_of(pid) {
+        Some(Held::Plugin(p)) => Some(p),
+        _ => None,
+    }
+}
+
+/// Whom a connection's process is held to.
+#[derive(Debug, PartialEq, Eq)]
+enum Held {
+    /// A plugin's program: which one, or `""` for one unsaid.
+    Plugin(String),
+    /// A program a look's part ran, below the box scaena runs it in
+    /// (`victi_config::run::BoxKind::Look`): held to what a part's `run`
+    /// may name of `metator msg` ([`look_part_may`]).
+    LookPart,
+}
+
+/// Whom `pid` is held to. A plugin's program: by its `VICTI_PLUGIN_ID`
+/// (`victi_config::run::PLUGIN_VAR`), which the programs a plugin starts
+/// carry (metator's `spawn` for a plugin's script, the shell's plugin
+/// host), or that of a process it descends from (a program that cleared
+/// its environment still descends from the plugin's), or the box every
+/// such program runs in (`victi_config::run::boxed`, whose anchor's name
+/// nothing inside can change; a program that forks away and leaves its
+/// session stays below it). `Held::Plugin("")`: a plugin's, which one
+/// unsaid (a box of metator's own, its environment metator's).
+///
+/// An ancestry that cannot be read to its end (a process gone while it was
+/// read, twice; a chain deeper than any process tree) is held to what a
+/// plugin may ask: a plugin's program could otherwise hide behind one.
+/// A look's part's program: below a look's box (`victi:look`), which
+/// scaena runs a part's programs in.
+fn held_of(pid: i32) -> Option<Held> {
+    ancestry_held(pid)
+        .or_else(|| ancestry_held(pid))
+        .unwrap_or(Some(Held::Plugin(String::new())))
+}
+
+/// [`held_of`] once: `None` if the ancestry could not be read.
+fn ancestry_held(pid: i32) -> Option<Option<Held>> {
+    // The process and those it descends from, up to metator or init.
+    let me = std::process::id() as i32;
+    let mut at = pid;
+    let (mut plugin_box, mut look_box) = (false, false);
+    for _ in 0..256 {
+        if at <= 1 || at == me {
+            return Some(if plugin_box {
+                Some(Held::Plugin(String::new()))
+            } else {
+                look_box.then_some(Held::LookPart)
+            });
+        }
+        if let Some(p) = std::fs::read(format!("/proc/{at}/environ"))
+            .ok()
+            .and_then(|e| plugin_in(&e))
+        {
+            return Some(Some(Held::Plugin(p)));
+        }
+        #[cfg(target_os = "linux")]
+        {
+            plugin_box |= victi_config::run::is_plugin_box(at as u32);
+            look_box |= victi_config::run::is_look_box(at as u32);
+        }
+        let stat = std::fs::read_to_string(format!("/proc/{at}/stat")).ok()?;
+        at = stat[stat.rfind(')')? + 1..].split_whitespace().nth(1)?.parse().ok()?;
+    }
+    None
+}
+
+/// What a look's part's program may ask: the version, and an action of
+/// the view's (`victi_config::look::manifest::METATOR_ACTIONS`, the only
+/// `metator msg` a part's `run` may name).
+pub fn look_part_may(request: &Request) -> bool {
+    match request {
+        Request::Version => true,
+        Request::Action(a) => victi_config::look::manifest::METATOR_ACTIONS.contains(&actions::name(a)),
+        _ => false,
+    }
+}
+
+/// Serves a look's part's program ([`look_part_may`]).
+fn serve_look_part(stream: UnixStream, shared: &Shared) {
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+    let Ok(mut out) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(stream);
+    loop {
+        let line = match read_line(&mut reader) {
+            Ok(Some(Ok(line))) => line,
+            Ok(Some(Err(error))) => {
+                let _ = reply(&mut out, &json!({ "ok": false, "error": error }));
+                return;
+            }
+            Ok(None) | Err(_) => return,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let answer = match parse(&line) {
+            Ok(r) if !look_part_may(&r) => {
+                let what: Vec<&str> = line.split_whitespace().take(2).collect();
+                tracing::info!("ipc: {} from a look's part's program: refused", what.join(" "));
+                json!({ "ok": false, "error": "refused: a look's part's program may move the view, nothing more" })
+            }
+            Ok(Request::Action(action)) => {
+                if shared.inbox.send(Inbound::Action(action)) {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
+            Ok(Request::Version) => json!({ "ok": true, "version": VERSION, "metator": env!("CARGO_PKG_VERSION") }),
+            Ok(_) => json!({ "ok": false, "error": "refused" }),
+            Err(error) => json!({ "ok": false, "error": error }),
+        };
+        if reply(&mut out, &answer).is_err() {
+            return;
+        }
+    }
+}
+
+/// The plugin's id in an environment block (`NAME=VALUE\0…`).
+fn plugin_in(env: &[u8]) -> Option<String> {
+    let key = format!("{}=", victi_config::run::PLUGIN_VAR);
+    env.split(|b| *b == 0)
+        .find_map(|v| v.strip_prefix(key.as_bytes()))
+        .map(|v| String::from_utf8_lossy(v).into_owned())
+}
+
+/// What a plugin's program may ask (a plugin runs `metator msg …` only
+/// with an entry of its approved `run`): the state and its changes without
+/// a secret window's title, the version, and an action of
+/// `victi_config::look::manifest::METATOR_ACTIONS` (what moves the view or
+/// the focus, as its approval says); nothing that starts a program, closes
+/// a window, reserves space, runs script code or changes the colours.
+pub fn plugin_may(request: &Request) -> bool {
+    match request {
+        Request::State | Request::Version | Request::Subscribe => true,
+        Request::Action(a) => victi_config::look::manifest::METATOR_ACTIONS.contains(&actions::name(a)),
+        _ => false,
+    }
+}
+
+/// Serves a plugin's program ([`plugin_may`]).
+fn serve_plugin(stream: UnixStream, shared: &Shared, plugin: &str) {
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+    let Ok(mut out) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(stream);
+    loop {
+        let line = match read_line(&mut reader) {
+            Ok(Some(Ok(line))) => line,
+            Ok(Some(Err(error))) => {
+                let _ = reply(&mut out, &json!({ "ok": false, "error": error }));
+                return;
+            }
+            Ok(None) | Err(_) => return,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let answer = match parse(&line) {
+            Ok(r) if !plugin_may(&r) => {
+                let what: Vec<&str> = line.split_whitespace().take(2).collect();
+                let whose = if plugin.is_empty() {
+                    "a plugin's program".to_owned()
+                } else {
+                    format!("plugin {plugin}'s program")
+                };
+                tracing::info!("ipc: {} from {whose}: refused", what.join(" "));
+                json!({ "ok": false, "error": format!("refused: {whose} may read the state and move the view, nothing more") })
+            }
+            Ok(Request::State) => {
+                let inner = shared.inner.lock().expect("ipc state lock");
+                json!({ "ok": true, "state": inner.state.without_secret_titles() })
+            }
+            Ok(Request::Version) => json!({ "ok": true, "version": VERSION, "metator": env!("CARGO_PKG_VERSION") }),
+            Ok(Request::Subscribe) => {
+                subscribe(out, shared, true);
+                return;
+            }
+            Ok(Request::Action(action)) => {
+                if shared.inbox.send(Inbound::Action(action)) {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
+            Ok(_) => json!({ "ok": false, "error": "refused" }),
+            Err(error) => json!({ "ok": false, "error": error }),
+        };
+        if reply(&mut out, &answer).is_err() {
+            return;
+        }
     }
 }
 
@@ -815,7 +1048,7 @@ fn serve_connection(stream: UnixStream, shared: &Shared, owner: crate::clients::
             }
             Ok(Request::Version) => json!({ "ok": true, "version": VERSION, "metator": env!("CARGO_PKG_VERSION") }),
             Ok(Request::Subscribe) => {
-                subscribe(out, shared);
+                subscribe(out, shared, false);
                 return;
             }
             Ok(Request::OnOutput(request)) => {
@@ -963,12 +1196,16 @@ fn serve_connection(stream: UnixStream, shared: &Shared, owner: crate::clients::
 
 /// Turns the connection into an event stream: the whole state first, then
 /// what changes, until the client goes away.
-fn subscribe(mut out: UnixStream, shared: &Shared) {
+fn subscribe(mut out: UnixStream, shared: &Shared, plugin: bool) {
     let (tx, rx) = mpsc::sync_channel(SUBSCRIBER_QUEUE);
     let state = {
         let mut inner = shared.inner.lock().expect("ipc state lock");
-        inner.subscribers.push(tx);
-        inner.state.clone()
+        inner.subscribers.push((tx, plugin));
+        if plugin {
+            inner.state.without_secret_titles()
+        } else {
+            inner.state.clone()
+        }
     };
     if reply(&mut out, &json!({ "ok": true })).is_err()
         || reply(&mut out, &json!({ "event": "state", "state": state })).is_err()
@@ -986,6 +1223,69 @@ fn subscribe(mut out: UnixStream, shared: &Shared) {
 mod tests {
     use super::*;
     use crate::model::{Command, Mode, Model};
+
+    /// A plugin's program is known by its mark, and may ask only to read
+    /// and to move the view: never to start a program, close a window,
+    /// reserve space, run script code or change the colours.
+    #[test]
+    fn a_plugins_program_may_read_and_move_the_view_only() {
+        assert_eq!(
+            plugin_in(b"A=1\0VICTI_PLUGIN_ID=org.example.p\0B=2\0"),
+            Some("org.example.p".into())
+        );
+        assert_eq!(plugin_in(b"XVICTI_PLUGIN_ID=x\0"), None);
+        assert_eq!(plugin_in(b""), None);
+        // This test's own process carries no mark, nor do its parents.
+        assert_eq!(plugin_of(std::process::id() as i32), None);
+        for line in [
+            "state",
+            "version",
+            "subscribe",
+            "action focus-left",
+            "action toggle-overview",
+        ] {
+            assert!(plugin_may(&parse(line).unwrap()), "{line}");
+        }
+        for line in [
+            "action spawn foot",
+            "action close-window",
+            "action toggle-fullscreen",
+            "action move-window-to-workspace 2",
+            "script eval return 1",
+            "script reload",
+            "set-struts x * 500 0 0 0",
+            "set-palette reset",
+            "focus-window 1",
+            "close-window 1",
+        ] {
+            if let Ok(r) = parse(line) {
+                assert!(!plugin_may(&r), "{line}");
+            }
+        }
+    }
+
+    /// A look's part's program may move the view (an action a part's
+    /// `run` may name) and nothing else.
+    #[test]
+    fn a_look_parts_program_may_move_the_view_only() {
+        assert_eq!(held_of(std::process::id() as i32), None);
+        for line in ["version", "action toggle-overview", "action focus-left"] {
+            assert!(look_part_may(&parse(line).unwrap()), "{line}");
+        }
+        for line in [
+            "state",
+            "subscribe",
+            "action spawn foot",
+            "action close-window",
+            "set-struts x * 500 0 0 0",
+            "script eval return 1",
+            "outputs",
+        ] {
+            if let Ok(r) = parse(line) {
+                assert!(!look_part_may(&r), "{line}");
+            }
+        }
+    }
 
     #[test]
     fn words_split_on_spaces_and_group_in_quotes() {
