@@ -750,11 +750,12 @@ static NEXT_CONNECTION: std::sync::atomic::AtomicU64 = std::sync::atomic::Atomic
 fn serve(stream: UnixStream, shared: &Shared) {
     let connection = NEXT_CONNECTION.fetch_add(1, Ordering::SeqCst);
     let owner = owner_of(&stream, connection);
-    if let crate::clients::Owner::Process(pid) = owner
-        && let Some(plugin) = plugin_of(pid)
-    {
-        serve_plugin(stream, shared, &plugin);
-        return;
+    if let crate::clients::Owner::Process(pid) = owner {
+        match held_of(pid) {
+            Some(Held::Plugin(plugin)) => return serve_plugin(stream, shared, &plugin),
+            Some(Held::LookPart) => return serve_look_part(stream, shared),
+            None => {}
+        }
     }
     let mut held = false;
     serve_connection(stream, shared, owner, &mut held);
@@ -777,49 +778,129 @@ fn owner_of(stream: &UnixStream, connection: u64) -> crate::clients::Owner {
     }
 }
 
-/// The plugin whose program `pid` is: its `VICTI_PLUGIN_ID`
+/// [`held_of`]'s plugin, if it is one.
+#[cfg(test)]
+fn plugin_of(pid: i32) -> Option<String> {
+    match held_of(pid) {
+        Some(Held::Plugin(p)) => Some(p),
+        _ => None,
+    }
+}
+
+/// Whom a connection's process is held to.
+#[derive(Debug, PartialEq, Eq)]
+enum Held {
+    /// A plugin's program: which one, or `""` for one unsaid.
+    Plugin(String),
+    /// A program a look's part ran, below the box scaena runs it in
+    /// (`victi_config::run::BoxKind::Look`): held to what a part's `run`
+    /// may name of `metator msg` ([`look_part_may`]).
+    LookPart,
+}
+
+/// Whom `pid` is held to. A plugin's program: by its `VICTI_PLUGIN_ID`
 /// (`victi_config::run::PLUGIN_VAR`), which the programs a plugin starts
 /// carry (metator's `spawn` for a plugin's script, the shell's plugin
 /// host), or that of a process it descends from (a program that cleared
 /// its environment still descends from the plugin's), or the box every
 /// such program runs in (`victi_config::run::boxed`, whose anchor's name
 /// nothing inside can change; a program that forks away and leaves its
-/// session stays below it). `Some("")`: a plugin's, which one unsaid (a
-/// box of metator's own, its environment metator's).
+/// session stays below it). `Held::Plugin("")`: a plugin's, which one
+/// unsaid (a box of metator's own, its environment metator's).
 ///
 /// An ancestry that cannot be read to its end (a process gone while it was
 /// read, twice; a chain deeper than any process tree) is held to what a
 /// plugin may ask: a plugin's program could otherwise hide behind one.
-fn plugin_of(pid: i32) -> Option<String> {
-    ancestry_plugin(pid)
-        .or_else(|| ancestry_plugin(pid))
-        .unwrap_or(Some(String::new()))
+/// A look's part's program: below a look's box (`victi:look`), which
+/// scaena runs a part's programs in.
+fn held_of(pid: i32) -> Option<Held> {
+    ancestry_held(pid)
+        .or_else(|| ancestry_held(pid))
+        .unwrap_or(Some(Held::Plugin(String::new())))
 }
 
-/// [`plugin_of`] once: `None` if the ancestry could not be read.
-fn ancestry_plugin(pid: i32) -> Option<Option<String>> {
+/// [`held_of`] once: `None` if the ancestry could not be read.
+fn ancestry_held(pid: i32) -> Option<Option<Held>> {
     // The process and those it descends from, up to metator or init.
     let me = std::process::id() as i32;
     let mut at = pid;
-    let mut boxed = false;
+    let (mut plugin_box, mut look_box) = (false, false);
     for _ in 0..256 {
         if at <= 1 || at == me {
-            return Some(boxed.then(String::new));
+            return Some(if plugin_box {
+                Some(Held::Plugin(String::new()))
+            } else {
+                look_box.then_some(Held::LookPart)
+            });
         }
         if let Some(p) = std::fs::read(format!("/proc/{at}/environ"))
             .ok()
             .and_then(|e| plugin_in(&e))
         {
-            return Some(Some(p));
+            return Some(Some(Held::Plugin(p)));
         }
         #[cfg(target_os = "linux")]
         {
-            boxed |= victi_config::run::is_plugin_box(at as u32);
+            plugin_box |= victi_config::run::is_plugin_box(at as u32);
+            look_box |= victi_config::run::is_look_box(at as u32);
         }
         let stat = std::fs::read_to_string(format!("/proc/{at}/stat")).ok()?;
         at = stat[stat.rfind(')')? + 1..].split_whitespace().nth(1)?.parse().ok()?;
     }
     None
+}
+
+/// What a look's part's program may ask: the version, and an action of
+/// the view's (`victi_config::look::manifest::METATOR_ACTIONS`, the only
+/// `metator msg` a part's `run` may name).
+pub fn look_part_may(request: &Request) -> bool {
+    match request {
+        Request::Version => true,
+        Request::Action(a) => victi_config::look::manifest::METATOR_ACTIONS.contains(&actions::name(a)),
+        _ => false,
+    }
+}
+
+/// Serves a look's part's program ([`look_part_may`]).
+fn serve_look_part(stream: UnixStream, shared: &Shared) {
+    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+    let Ok(mut out) = stream.try_clone() else {
+        return;
+    };
+    let mut reader = BufReader::new(stream);
+    loop {
+        let line = match read_line(&mut reader) {
+            Ok(Some(Ok(line))) => line,
+            Ok(Some(Err(error))) => {
+                let _ = reply(&mut out, &json!({ "ok": false, "error": error }));
+                return;
+            }
+            Ok(None) | Err(_) => return,
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
+        let answer = match parse(&line) {
+            Ok(r) if !look_part_may(&r) => {
+                let what: Vec<&str> = line.split_whitespace().take(2).collect();
+                tracing::info!("ipc: {} from a look's part's program: refused", what.join(" "));
+                json!({ "ok": false, "error": "refused: a look's part's program may move the view, nothing more" })
+            }
+            Ok(Request::Action(action)) => {
+                if shared.inbox.send(Inbound::Action(action)) {
+                    json!({ "ok": true })
+                } else {
+                    json!({ "ok": false, "error": "metator is shutting down" })
+                }
+            }
+            Ok(Request::Version) => json!({ "ok": true, "version": VERSION, "metator": env!("CARGO_PKG_VERSION") }),
+            Ok(_) => json!({ "ok": false, "error": "refused" }),
+            Err(error) => json!({ "ok": false, "error": error }),
+        };
+        if reply(&mut out, &answer).is_err() {
+            return;
+        }
+    }
 }
 
 /// The plugin's id in an environment block (`NAME=VALUE\0…`).
@@ -1174,6 +1255,29 @@ mod tests {
         ] {
             if let Ok(r) = parse(line) {
                 assert!(!plugin_may(&r), "{line}");
+            }
+        }
+    }
+
+    /// A look's part's program may move the view (an action a part's
+    /// `run` may name) and nothing else.
+    #[test]
+    fn a_look_parts_program_may_move_the_view_only() {
+        assert_eq!(held_of(std::process::id() as i32), None);
+        for line in ["version", "action toggle-overview", "action focus-left"] {
+            assert!(look_part_may(&parse(line).unwrap()), "{line}");
+        }
+        for line in [
+            "state",
+            "subscribe",
+            "action spawn foot",
+            "action close-window",
+            "set-struts x * 500 0 0 0",
+            "script eval return 1",
+            "outputs",
+        ] {
+            if let Ok(r) = parse(line) {
+                assert!(!look_part_may(&r), "{line}");
             }
         }
     }
