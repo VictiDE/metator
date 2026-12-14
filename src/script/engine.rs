@@ -78,6 +78,80 @@ pub const API: &[&str] = &[
     "version",
 ];
 
+/// What a plugin's script needs, for an entry of the `metator` table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Word {
+    /// Every plugin with a `[metator]` part (no secret window's title, no
+    /// rule on a secret window, no layout that hides one).
+    Part,
+    /// `wm = ["control"]`.
+    Control,
+    /// `wm = ["bindings"]`.
+    Bindings,
+    /// `wm = ["spawn"]` and the program in `[permissions] run`.
+    Spawn,
+}
+
+/// Every door a plugin's metator part has to the windows and the focus:
+/// each entry of the `metator` table ([`API`]), the word it needs
+/// ([`restrict`] removes it without), and what it can do to what the
+/// person types and sees. Nothing a plugin asks (a command, an action) is
+/// applied while a secret window has the focus, nor to a secret window
+/// (`Model::plugin_order_refused`). Checked whole against [`API`] by a
+/// test: an entry added there without a line here fails it.
+///
+/// | entry | needs | what it can do |
+/// |---|---|---|
+/// | `layout` | part | places the windows of a workspace set to it (never a secret one: `script::layout`); its hooks choose the next window a focus key goes to |
+/// | `on` | part | runs on events (what windows open, close, take the focus) |
+/// | `rule` | part, `control` for some properties | how a window opens ([`RULE_PROPERTIES`]); never a secret window |
+/// | `bind` | bindings | a key with a modifier runs its own function or one of VictiDE's actions |
+/// | `action` | bindings | a named function, run by its own keys and `metator.run` |
+/// | `after`, `every`, `cancel` | part | runs later, again and again |
+/// | `state`, `windows`, `window`, `focused`, `outputs`, `workspaces`, `matches` | part | reads the windows (no secret window's title) |
+/// | `focus` | control | gives a window the keyboard |
+/// | `close` | control | asks a window to close |
+/// | `move_to_workspace` | control | sends a window out of sight |
+/// | `float`, `set_size`, `set_position` | control | moves a window, over others or off the screen |
+/// | `set_layout` | control | switches a workspace's layout |
+/// | `maximize`, `fullscreen` | control | covers the screen with a window |
+/// | `minimize` | control | hides a window |
+/// | `run` | control | runs VictiDE's actions (focus, close, switch workspace) and its own |
+/// | `spawn` | spawn | starts a program its `run` lists, as the plugin's |
+/// | `store`, `script`, `version` | part | its own data, its name, metator's version |
+pub const PLUGIN_API: [(&str, Word); 30] = [
+    ("layout", Word::Part),
+    ("on", Word::Part),
+    ("rule", Word::Part),
+    ("bind", Word::Bindings),
+    ("action", Word::Bindings),
+    ("after", Word::Part),
+    ("every", Word::Part),
+    ("cancel", Word::Part),
+    ("state", Word::Part),
+    ("windows", Word::Part),
+    ("window", Word::Part),
+    ("focused", Word::Part),
+    ("outputs", Word::Part),
+    ("workspaces", Word::Part),
+    ("matches", Word::Part),
+    ("focus", Word::Control),
+    ("close", Word::Control),
+    ("move_to_workspace", Word::Control),
+    ("float", Word::Control),
+    ("set_size", Word::Control),
+    ("set_position", Word::Control),
+    ("set_layout", Word::Control),
+    ("maximize", Word::Control),
+    ("fullscreen", Word::Control),
+    ("minimize", Word::Control),
+    ("spawn", Word::Spawn),
+    ("run", Word::Control),
+    ("store", Word::Part),
+    ("script", Word::Part),
+    ("version", Word::Part),
+];
+
 /// Where a script stands.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
@@ -256,8 +330,13 @@ pub struct Script {
     pub path: Option<PathBuf>,
     pub source: String,
     /// A plugin's script: it is never told a secret window's title
-    /// ([`super::snapshot::without_secret_titles`]).
+    /// ([`super::snapshot::without_secret_titles`]), and its rules never
+    /// apply to a secret window.
     pub plugin: bool,
+    /// A plugin's script given `wm = ["control"]`: its rules may set every
+    /// property of [`RULE_PROPERTIES`]; without it, only those a plugin
+    /// arranges with.
+    pub control: bool,
     lua: Option<Lua>,
     budget: Arc<Budget>,
     pub status: Status,
@@ -358,8 +437,124 @@ fn opt_bool(v: &LuaValue) -> mlua::Result<Option<bool>> {
     }
 }
 
+/// What a plugin's script needs to set a rule's property.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Needs {
+    /// Every plugin with a `[metator]` part: it arranges the window, and
+    /// leaves where typing goes and what the person sees as they were.
+    Arranging,
+    /// `wm = ["control"]`: it decides what gets the keyboard, what is drawn
+    /// over what, or where the window opens, out of the person's sight.
+    Control,
+}
+
+/// Every property a rule may set (a script's `metator.rule`, by a table or
+/// returned by its function), with what a plugin needs for it, and what it
+/// can do to typing and to what the person sees. A property [`read_props`]
+/// reads is read only if it is here: a new one is added here, with a
+/// decision, or no rule can set it.
+///
+/// | property | needs | what it can do |
+/// |---|---|---|
+/// | `floating` | arranging | the window floats, centred where metator puts a new one |
+/// | `size` | arranging | its size, within its own limits |
+/// | `column_width` | arranging | its column's share of the screen |
+/// | `layout` | arranging | the first window of a workspace chooses its layout |
+/// | `focus` | control | `false`: it opens without the keyboard, so what the person types goes on into the window they were in |
+/// | `always_on_top` | control | drawn over every other window: covers a prompt that opens under it |
+/// | `fullscreen` | control | covers the whole screen, the bar included |
+/// | `maximized` | control | covers the whole work area |
+/// | `opacity` | control | `0`: invisible, still taking presses and the keyboard |
+/// | `position` | control | anywhere, off the screen too (clamped to ±1e6) |
+/// | `snap` | control | placed in a zone of the screen (half, a quarter, maximized) |
+/// | `workspace` | control | opens on another workspace, out of sight |
+/// | `output` | control | opens on another screen, out of sight |
+/// | `all_workspaces` | control | shown on every workspace, over what the person switches to |
+///
+/// No plugin's rule applies to a secret window (a password, polkit or
+/// secret prompt, a portal picker, a window marked secret: metator's
+/// `rules::is_secret`), whatever it sets ([`super::Scripts::apply_rules`]).
+pub const RULE_PROPERTIES: [(&str, Needs); 14] = [
+    ("floating", Needs::Arranging),
+    ("size", Needs::Arranging),
+    ("column_width", Needs::Arranging),
+    ("layout", Needs::Arranging),
+    ("focus", Needs::Control),
+    ("always_on_top", Needs::Control),
+    ("fullscreen", Needs::Control),
+    ("maximized", Needs::Control),
+    ("opacity", Needs::Control),
+    ("position", Needs::Control),
+    ("snap", Needs::Control),
+    ("workspace", Needs::Control),
+    ("output", Needs::Control),
+    ("all_workspaces", Needs::Control),
+];
+
+/// The properties of `props` a plugin without `control` may not set, by
+/// name ([`RULE_PROPERTIES`]); empty when it may set them all.
+pub fn needs_control(props: &Resolved) -> Vec<&'static str> {
+    // Each field of a rule's properties, by its name: written out whole,
+    // so a field added to `Resolved` fails to build here until it is named.
+    let Resolved {
+        floating,
+        size,
+        position,
+        workspace,
+        output,
+        column_width,
+        fullscreen,
+        maximized,
+        focus,
+        opacity,
+        layout,
+        always_on_top,
+        all_workspaces,
+        snap,
+    } = props;
+    let set = [
+        ("floating", floating.is_some()),
+        ("size", size.is_some()),
+        ("position", position.is_some()),
+        ("workspace", workspace.is_some()),
+        ("output", output.is_some()),
+        ("column_width", column_width.is_some()),
+        ("fullscreen", fullscreen.is_some()),
+        ("maximized", maximized.is_some()),
+        ("focus", focus.is_some()),
+        ("opacity", opacity.is_some()),
+        ("layout", layout.is_some()),
+        ("always_on_top", always_on_top.is_some()),
+        ("all_workspaces", all_workspaces.is_some()),
+        ("snap", snap.is_some()),
+    ];
+    // One the table does not name needs `control`: no power without a
+    // decision.
+    set.iter()
+        .filter(|(_, on)| *on)
+        .filter(|(name, _)| {
+            RULE_PROPERTIES
+                .iter()
+                .find(|(n, _)| n == name)
+                .is_none_or(|(_, needs)| *needs == Needs::Control)
+        })
+        .map(|(n, _)| *n)
+        .collect()
+}
+
+/// Why a plugin's rule may not set these properties, if it may not.
+pub fn plugin_props_refused(props: &Resolved, control: bool) -> Option<String> {
+    let strong = needs_control(props);
+    (!control && !strong.is_empty()).then(|| {
+        format!(
+            "a rule of this plugin sets {}, which decide what gets the keyboard or what is seen: that needs wm = [\"control\"]; without it a plugin's rules only choose a window's layout, size, floating and column width",
+            strong.join(", ")
+        )
+    })
+}
+
 /// Reads a rule's properties: the keys `[[rules]]` has, and `layout`,
-/// `always_on_top`, `all_workspaces`, `snap`.
+/// `always_on_top`, `all_workspaces`, `snap` ([`RULE_PROPERTIES`]).
 pub(crate) fn read_props(v: &Value) -> Result<Resolved, String> {
     let mut out = Resolved::default();
     let map = match v {
@@ -368,6 +563,9 @@ pub(crate) fn read_props(v: &Value) -> Result<Resolved, String> {
         _ => return Err("a rule's properties are a table of keys".into()),
     };
     for (key, v) in map {
+        if !RULE_PROPERTIES.iter().any(|(n, _)| n == key) {
+            return Err(format!("a rule has no property \"{key}\""));
+        }
         let num = |v: &Value| data::num(v).ok_or_else(|| format!("{key}: expected a number"));
         let flag = |v: &Value| v.as_bool().ok_or_else(|| format!("{key}: expected true or false"));
         let text = |v: &Value| {
@@ -457,8 +655,10 @@ fn registry(lua: &Lua) -> mlua::Result<mlua::AppDataRefMut<'_, Registry>> {
 }
 
 /// The plugin a VM's script belongs to: what it starts is started as the
-/// plugin's ([`Order::PluginSpawn`]), never as the person's.
-struct PluginOrigin(String);
+/// plugin's ([`Order::PluginSpawn`]), never as the person's; what else it
+/// asks is marked as a plugin's ([`Order::Plugin`]); and whether it was
+/// given `control`, for its rules ([`RULE_PROPERTIES`]).
+struct PluginOrigin(String, bool);
 
 fn order(lua: &Lua, order: Order) -> mlua::Result<()> {
     let plugin = lua.app_data_ref::<PluginOrigin>().map(|p| p.0.clone());
@@ -466,6 +666,7 @@ fn order(lua: &Lua, order: Order) -> mlua::Result<()> {
         (Some(plugin), Order::Run(crate::bindings::Bound::Action(victi_config::Action::Spawn { command }))) => {
             Order::PluginSpawn { plugin, command }
         }
+        (Some(_), order @ (Order::Model(_) | Order::Run(_))) => Order::Plugin(Box::new(order)),
         (_, order) => order,
     };
     let mut outbox = lua.app_data_mut::<Outbox>().ok_or_else(|| rt("no outbox"))?;
@@ -622,7 +823,13 @@ fn install(lua: &Lua, name: &str, store: Option<&Value>) -> mlua::Result<()> {
             };
             let props = match (&matcher, props) {
                 (_, t @ LuaValue::Table(_)) => {
-                    RuleProps::Fixed(read_props(&data::from_lua(&t).map_err(rt)?).map_err(rt)?)
+                    let props = read_props(&data::from_lua(&t).map_err(rt)?).map_err(rt)?;
+                    if let Some(p) = lua.app_data_ref::<PluginOrigin>()
+                        && let Some(why) = plugin_props_refused(&props, p.1)
+                    {
+                        return Err(rt(why));
+                    }
+                    RuleProps::Fixed(props)
                 }
                 (Matcher::Function(_), LuaValue::Nil) => RuleProps::Returned,
                 (_, other) => {
@@ -1148,7 +1355,7 @@ fn vm(
     lua.set_app_data(Outbox::default());
     install(&lua, name, store)?;
     if let Some(g) = plugin {
-        lua.set_app_data(PluginOrigin(g.id.clone()));
+        lua.set_app_data(PluginOrigin(g.id.clone(), g.wm.iter().any(|w| w == "control")));
         restrict(&lua, g)?;
     }
     lua.sandbox(true)?;
@@ -1203,6 +1410,7 @@ impl Script {
             path,
             source,
             plugin: plugin.is_some(),
+            control: plugin.is_some_and(|g| g.wm.iter().any(|w| w == "control")),
             lua: None,
             budget: budget.clone(),
             status: Status::Running,

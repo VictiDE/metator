@@ -55,6 +55,16 @@ fn apply_at(model: &mut Model, scripts: &Scripts, orders: Vec<Order>, depth: usi
             }
             // A script cannot press a plugin's shortcut.
             Order::Run(Bound::Plugin { .. }) => {}
+            Order::Plugin(inner) => {
+                let window = match &*inner {
+                    Order::Model(command) => command.window(),
+                    _ => None,
+                };
+                match model.plugin_order_refused(window) {
+                    Some(why) => tracing::info!("scripts: a plugin's order is not applied: {why}"),
+                    None => apply_at(model, scripts, vec![*inner], depth, outside),
+                }
+            }
         }
     }
 }

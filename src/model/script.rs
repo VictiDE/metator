@@ -70,7 +70,44 @@ pub enum ScriptCommand {
     Minimize(WindowId),
 }
 
+impl ScriptCommand {
+    /// The window it acts on, if it acts on one.
+    pub fn window(&self) -> Option<WindowId> {
+        match self {
+            ScriptCommand::Focus(w) | ScriptCommand::Close(w) | ScriptCommand::Minimize(w) => Some(*w),
+            ScriptCommand::MoveToWorkspace { window, .. }
+            | ScriptCommand::Float { window, .. }
+            | ScriptCommand::SetSize { window, .. }
+            | ScriptCommand::SetPosition { window, .. }
+            | ScriptCommand::Maximize { window, .. }
+            | ScriptCommand::Fullscreen { window, .. } => Some(*window),
+            ScriptCommand::SetLayout { .. } => None,
+        }
+    }
+}
+
 impl Model {
+    /// Why what a plugin's script asked (`script::Order::Plugin`) is not
+    /// applied now, if it is not: while a secret window (a password,
+    /// polkit or secret prompt, a portal picker, a window marked secret:
+    /// `rules::is_secret`) has the focus, nothing a plugin asks moves the
+    /// focus, a window or a workspace, so what the person types stays in
+    /// that window; and nothing a plugin asks names a secret window.
+    pub fn plugin_order_refused(&self, window: Option<WindowId>) -> Option<&'static str> {
+        let secret = |id: WindowId| {
+            self.windows
+                .get(&id)
+                .is_some_and(|w| crate::rules::is_secret(&self.rules, &w.info))
+        };
+        if self.focus.is_some_and(secret) {
+            return Some("a secret window (a password prompt, a window marked secret) has the focus");
+        }
+        if window.is_some_and(secret) {
+            return Some("its window is a secret one (a password prompt, a window marked secret)");
+        }
+        None
+    }
+
     /// Applies a script's command.
     pub fn script_command(&mut self, command: ScriptCommand) {
         // A script's command counts as the user's (`Model::settling`).
