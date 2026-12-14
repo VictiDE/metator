@@ -33,6 +33,10 @@ use limen_pointer_binding_v1::LimenPointerBindingV1;
 use limen_window_manager_v1::LimenWindowManagerV1;
 use limen_window_v1::LimenWindowV1;
 
+/// The button a wheel binding is kept under among the pointer bindings,
+/// plus its step.
+pub const WHEEL_BUTTON: u32 = 0x1_0000;
+
 /// One request the window manager made, with windows named as the test
 /// named them.
 #[derive(Debug, Clone, PartialEq)]
@@ -67,6 +71,11 @@ pub enum Req {
     BindingDestroyed(u32, u32),
     /// button, modifiers
     NewPointerBinding(u32, u32),
+    /// `get_wheel_binding`: step, modifiers. Kept among the pointer
+    /// bindings with the button [`WHEEL_BUTTON`] + step.
+    NewWheelBinding(u32, u32),
+    /// `warp_pointer`: x, y.
+    Warp(f64, f64),
     PointerEnable(u32, u32),
     /// kind, fingers, modifiers
     NewGestureBinding(u32, u32, u32),
@@ -512,7 +521,7 @@ impl GlobalDispatch<LimenWindowManagerV1, ()> for Fake {
             return;
         }
         use limen_window_manager_v1::Capabilities as C;
-        let mut caps = C::NestedPopups | C::SecretWindows;
+        let mut caps = C::NestedPopups | C::SecretWindows | C::PointerWarp | C::WheelBindings;
         if state.pointer_regions {
             caps |= C::PointerRegions;
         }
@@ -520,7 +529,7 @@ impl GlobalDispatch<LimenWindowManagerV1, ()> for Fake {
             caps |= C::Workspaces | C::ToplevelManagement | C::OutputDetails;
         }
         if state.window_effects {
-            caps |= C::WindowEffects;
+            caps |= C::WindowEffects | C::CaptureMarks;
         }
         manager.capabilities(caps);
         state.manager = Some(manager);
@@ -577,7 +586,10 @@ impl Dispatch<LimenWindowManagerV1, ()> for Fake {
                     wayland_server::WEnum::Value(v) => v.bits(),
                     wayland_server::WEnum::Unknown(v) => v,
                 };
-                if !state.clients {
+                // Allowed with any capability that has features to enable:
+                // the clients' ones, or capture_marks (offered with window
+                // effects).
+                if !state.clients && !state.window_effects {
                     state.errors.push("enable_features without the capability".into());
                 }
                 state.features |= bits;
@@ -913,6 +925,19 @@ impl Dispatch<limen_seat_v1::LimenSeatV1, ()> for Fake {
                 });
                 state.record(Req::NewPointerBinding(button, modifiers));
             }
+            Request::GetWheelBinding { id, step, modifiers } => {
+                let step = step.into_result().map(|s| s as u32).unwrap_or(u32::MAX);
+                let modifiers = modifiers.into_result().map(|m| m.bits()).unwrap_or(u32::MAX);
+                let index = state.pointer_bindings.len();
+                let resource = init.init(id, PointerBindingData { index });
+                state.pointer_bindings.push(PointerBindingState {
+                    resource,
+                    button: WHEEL_BUTTON + step,
+                    modifiers,
+                    enabled: false,
+                });
+                state.record(Req::NewWheelBinding(step, modifiers));
+            }
             Request::GetGestureBinding {
                 id,
                 kind,
@@ -973,6 +998,7 @@ impl Dispatch<limen_seat_v1::LimenSeatV1, ()> for Fake {
                         state.pointer_op = false;
                         state.record(Req::EndPointerOp);
                     }
+                    Request::WarpPointer { x, y } => state.record(Req::Warp(x, y)),
                     other => state.record(Req::Other(format!("seat {other:?}"))),
                 }
             }

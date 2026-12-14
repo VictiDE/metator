@@ -374,6 +374,10 @@ struct Menu {
     serial: u32,
     rect: IRect,
     focused: bool,
+    /// Opened by the `window-menu` action, not a press on a frame: a shell
+    /// surface metator places, focuses and dismisses itself, also for a
+    /// window without a frame.
+    free: bool,
 }
 
 /// The window menu as an `xdg_popup` whose parent is the window's frame
@@ -442,6 +446,9 @@ pub struct Chrome {
     frames: BTreeMap<WindowId, Frame>,
     menu: Option<Menu>,
     switcher: switcher::Switcher,
+    /// Every window that had the focus, the one that had it last at the
+    /// end, on every workspace (the switcher's `[switcher] windows = "all"`).
+    recent: Vec<WindowId>,
     switcher_shell: Option<Shell>,
     switcher_focused: bool,
     /// The switcher's way to the keyboard, and the overview's overlay's
@@ -670,6 +677,7 @@ impl Chrome {
             frames: BTreeMap::new(),
             menu: None,
             switcher: switcher::Switcher::default(),
+            recent: Vec::new(),
             switcher_shell: None,
             switcher_focused: false,
             switcher_hold: hold::KeyHold::default(),
@@ -1443,6 +1451,7 @@ impl Wm {
     /// At the start of an update: new settings and theme, the actions of
     /// the switcher and the overview, frame requests.
     pub(crate) fn chrome_feed(&mut self) {
+        self.note_recent();
         if let Some(settings) = self.chrome.pending_settings.take() {
             self.chrome.metrics = Metrics::with(
                 &self.chrome.sizes.frame,
@@ -1495,6 +1504,17 @@ impl Wm {
                         self.zoom_toggle();
                     }
                 }
+                // The focused window's menu, open or closed again.
+                ChromeAction::WindowMenu => {
+                    if self.chrome.menu.is_some() {
+                        self.close_menu();
+                    } else if !self.chrome.overview.open
+                        && !self.chrome.zoom.zoom.open
+                        && !self.chrome.switcher.is_open()
+                    {
+                        self.open_menu_free();
+                    }
+                }
             }
         }
         if let Some(asked) = self.chrome.pending_overview.take()
@@ -1522,7 +1542,14 @@ impl Wm {
 
     pub(crate) fn switcher_outcome(&mut self, outcome: switcher::Outcome) {
         match outcome {
+            // Chosen with the keys: the pointer may follow the focus
+            // (`[focus] warp_pointer`); clicked, it stays with the hand.
             switcher::Outcome::Commit(id) => {
+                self.pending
+                    .push(Pending::Input(Input::KeyCommand(Command::FocusWindow(id))));
+                self.manager.update_dirty();
+            }
+            switcher::Outcome::Picked(id) => {
                 self.pending
                     .push(Pending::Input(Input::Command(Command::FocusWindow(id))));
                 self.manager.update_dirty();
@@ -1532,19 +1559,34 @@ impl Wm {
         }
     }
 
-    fn switcher_entries(&self) -> Vec<switcher::Entry> {
-        let Some(output) = self
-            .model
-            .focused_output()
-            .and_then(|o| self.model.outputs().iter().find(|x| x.id == o))
-            .or_else(|| self.model.outputs().first())
-        else {
-            return Vec::new();
+    /// Notes the window with the focus as the one focused last, and
+    /// forgets the windows that are gone.
+    fn note_recent(&mut self) {
+        let model = &self.model;
+        self.chrome.recent.retain(|&w| model.window(w).is_some());
+        if let Some(f) = model.focus()
+            && self.chrome.recent.last() != Some(&f)
+        {
+            self.chrome.recent.retain(|&w| w != f);
+            self.chrome.recent.push(f);
+        }
+    }
+
+    fn switcher_entries(&mut self) -> Vec<switcher::Entry> {
+        let order = if self.config.switcher.windows == victi_config::SwitcherWindows::All {
+            self.note_recent();
+            let every: Vec<WindowId> = self
+                .model
+                .outputs()
+                .iter()
+                .flat_map(|o| o.workspaces.iter())
+                .flat_map(|ws| ws.windows.iter().copied())
+                .collect();
+            switcher::order(&self.chrome.recent, &every)
+        } else {
+            self.shown_workspace_order()
         };
-        let Some(ws) = output.active_workspace() else {
-            return Vec::new();
-        };
-        switcher::order(&ws.history, &ws.windows)
+        order
             .into_iter()
             .filter_map(|id| {
                 let w = self.model.window(id)?;
@@ -1561,6 +1603,23 @@ impl Wm {
                 })
             })
             .collect()
+    }
+
+    /// The focused output's shown workspace's windows, the one focused last
+    /// first.
+    fn shown_workspace_order(&self) -> Vec<WindowId> {
+        let Some(output) = self
+            .model
+            .focused_output()
+            .and_then(|o| self.model.outputs().iter().find(|x| x.id == o))
+            .or_else(|| self.model.outputs().first())
+        else {
+            return Vec::new();
+        };
+        let Some(ws) = output.active_workspace() else {
+            return Vec::new();
+        };
+        switcher::order(&ws.history, &ws.windows)
     }
 
     /// A window's icon as the scenes take it (an absolute path, with a
@@ -1651,7 +1710,7 @@ impl Wm {
                 self.chrome.settings.tiled
             };
             let look = if framed {
-                Some(geometry::look(state, tiled_look))
+                Some(geometry::look_with(state, tiled_look, self.chrome.settings.free))
             } else if active && known && info.is_some_and(|i| self.chrome.settings.wants_ring(i)) {
                 // Its own decorations, and the tiled border round them.
                 Some(geometry::look(state, geometry::TiledLook::Border)).filter(|l| *l == Look::Border)
@@ -2652,6 +2711,67 @@ impl Wm {
             );
             return;
         };
+        self.show_menu(id, items, at, anchor.unwrap_or_default(), serial, false);
+    }
+
+    /// The window menu of the focused window, from the `window-menu`
+    /// action: under the pointer when it is on the window, else at the
+    /// window's top left corner, inside it; for a window with or without a
+    /// frame (vitrum's windows have none).
+    fn open_menu_free(&mut self) {
+        if !self.chrome.active() {
+            return;
+        }
+        let Some(id) = self.model.focus() else {
+            return;
+        };
+        let Some(window) = self.model.window(id) else {
+            return;
+        };
+        let ws = window.workspace;
+        let (above, below) = self
+            .model
+            .output_of(ws)
+            .and_then(|o| {
+                o.workspaces
+                    .iter()
+                    .position(|w| w.id == ws)
+                    .map(|i| (i > 0, i + 1 < o.workspaces.len()))
+            })
+            .unwrap_or((false, false));
+        let items = menu::with_flags(
+            menu::items(
+                window.maximized,
+                window.floating,
+                self.model.mode().tiled(),
+                above,
+                below,
+            ),
+            window.on_top,
+            window.sticky,
+        );
+        let Some(rect) = self.model.drawn_rect(id) else {
+            return;
+        };
+        let at = match self.model.pointer().filter(|p| rect.contains(*p)) {
+            Some(p) => Point::new(p.x.round() as i32, p.y.round() as i32),
+            None => Point::new(rect.x + 16, rect.y + 16),
+        };
+        self.show_menu(id, items, at, (0, 0), 0, true);
+    }
+
+    fn show_menu(
+        &mut self,
+        id: WindowId,
+        items: Vec<menu::Item>,
+        at: Point,
+        anchor: (i32, i32),
+        serial: u32,
+        free: bool,
+    ) {
+        let Some(ws) = self.model.window(id).map(|w| w.workspace) else {
+            return;
+        };
         let area = self
             .model
             .output_of(ws)
@@ -2669,10 +2789,11 @@ impl Wm {
             card,
             shell: None,
             popup: None,
-            anchor: anchor.unwrap_or_default(),
+            anchor,
             serial,
             rect,
             focused: false,
+            free,
         });
         self.manager.update_dirty();
     }
@@ -2729,7 +2850,9 @@ impl Wm {
             return;
         };
         let decoration = self.chrome.frames.get(&m.window).map(|f| f.decoration.clone());
-        if let (Some(wm_base), Some(seat)) = (self.chrome.wm_base.clone(), self.chrome.input.wl_seat()) {
+        if !m.free
+            && let (Some(wm_base), Some(seat)) = (self.chrome.wm_base.clone(), self.chrome.input.wl_seat())
+        {
             match decoration {
                 Some(decoration) => self.sync_menu_popup(&wm_base, &decoration, &seat, qh),
                 // A popup of a frame that is not there (any more): never a
@@ -2972,8 +3095,8 @@ impl Wm {
 
     // The switcher --------------------------------------------------------------
 
-    fn switcher_card(&self) -> menu::Card {
-        menu::Card::switcher_with(&self.chrome.sizes.switcher, self.chrome.appearance.font_size)
+    fn switcher_layout(&self) -> switcher::Layout {
+        switcher::Layout::new(&self.chrome.sizes.switcher, self.chrome.appearance.font_size)
     }
 
     fn switcher_area(&self) -> Option<(crate::model::OutputId, IRect)> {
@@ -2981,10 +3104,10 @@ impl Wm {
         self.model.outputs().iter().find(|x| x.id == o).map(|x| (x.id, x.area))
     }
 
-    /// How many rows fit on the output, and the first one shown.
+    /// How many windows (rows or cards) fit on the output, and the first
+    /// one shown.
     fn switcher_rows(&self, area: IRect) -> (usize, usize) {
-        let card = self.switcher_card();
-        let fit = ((area.h - 96 - 2 * card.pad) / card.row).max(1) as usize;
+        let fit = self.switcher_layout().fit(area);
         let n = self.chrome.switcher.entries().len();
         let first = menu::first_shown(n, fit, self.chrome.switcher.selected().unwrap_or(0));
         (fit.min(n), first)
@@ -2992,9 +3115,8 @@ impl Wm {
 
     pub(crate) fn switcher_rect(&self) -> Option<IRect> {
         let (_, area) = self.switcher_area()?;
-        let card = self.switcher_card();
         let (rows, _) = self.switcher_rows(area);
-        let size = card.size(rows);
+        let size = self.switcher_layout().size(rows);
         Some(IRect::new(
             area.x + (area.w - size.w) / 2,
             area.y + (area.h - size.h) / 2,
@@ -3011,16 +3133,18 @@ impl Wm {
         let (Some(rect), Some((output, area))) = (self.switcher_rect(), self.switcher_area()) else {
             return;
         };
-        let card = self.switcher_card();
+        let layout = self.switcher_layout();
+        let card = layout.list;
         let (rows, first) = self.switcher_rows(area);
         let entries: Vec<switcher::Entry> = self.chrome.switcher.entries().to_vec();
         let selected = self.chrome.switcher.selected().unwrap_or(0);
         let font_size = self.chrome.appearance.font_size;
-        let boxed = switcher::thumb_box(&self.chrome.sizes.switcher, font_size, &card, 0);
+        let sizes = self.chrome.sizes.switcher;
+        let boxed = layout.thumb_box(&sizes, font_size, 0);
         let mut values = vec![
             Value::fact("sw.count", rows),
             Value::fact("sw.sel", selected as i64 - first as i64),
-            Value::fact("sw.w", card.width),
+            Value::fact("sw.w", if layout.cards.is_some() { rect.w } else { card.width }),
             Value::fact("sw.row", card.row),
             Value::fact("sw.pad", card.pad),
             Value::fact("sw.total", entries.len()),
@@ -3028,6 +3152,27 @@ impl Wm {
             Value::fact("sw.tw", boxed.w),
             Value::fact("sw.th", boxed.h),
         ];
+        // A row of cards: each card's size and the gap, where the live
+        // picture's box is in a card, the band for the title.
+        if let Some(c) = layout.cards {
+            values.extend([
+                Value::fact("sw.cw", c.w),
+                Value::fact("sw.ch", c.h),
+                Value::fact("sw.gap", c.gap),
+                Value::fact("sw.inset", c.inset),
+                Value::fact("sw.ty", boxed.y),
+                Value::fact("sw.title_h", c.title),
+            ]);
+        }
+        // The chosen window's title (a row of cards shows it under the row).
+        let chosen = entries.get(selected).map_or(String::new(), |e| {
+            if e.title.is_empty() {
+                e.app_id.clone()
+            } else {
+                e.title.clone()
+            }
+        });
+        values.push(Value::text("sw.title", chosen));
         // Each row's live thumbnail goes into the box, fitted.
         let mut thumbs = Vec::new();
         for (i, e) in entries.iter().skip(first).take(rows).enumerate() {
@@ -3044,11 +3189,21 @@ impl Wm {
                 .get(&e.window)
                 .and_then(|w| w.dimensions)
                 .filter(|d| d.w > 0 && d.h > 0);
-            let row_box = switcher::thumb_box(&self.chrome.sizes.switcher, font_size, &card, i);
+            let row_box = layout.thumb_box(&sizes, font_size, i);
             // A switcher without miniatures (a look's list) has no box.
             let fitted = content
-                .filter(|_| self.chrome.sizes.switcher.thumb_w >= 1.0)
+                .filter(|_| layout.has_thumbs(&sizes))
                 .map(|c| switcher::fit(row_box, c));
+            // In a row of cards, a secret window (a password manager, a
+            // rule's `secret`) shows a plain plate of its shape, as in a
+            // capture: no live picture. The list keeps its miniature, as
+            // the overview shows the window as it is on the screen.
+            let secret = layout.cards.is_some()
+                && self
+                    .model
+                    .window(e.window)
+                    .is_some_and(|w| crate::rules::is_secret(self.model.rules(), &w.info));
+            let workspace = self.model.window_workspace_label(e.window).unwrap_or(0);
             values.push(Value::text(format!("sw.{i}.title"), title));
             values.push(Value::text(format!("sw.{i}.app"), e.app_id.clone()));
             values.push(Value::fact(format!("sw.{i}.has_icon"), !icon.is_empty()));
@@ -3058,7 +3213,9 @@ impl Wm {
             values.push(Value::fact(format!("sw.{i}.urgent"), urgent));
             values.push(Value::fact(format!("sw.{i}.fw"), fitted.map_or(0, |f| f.w)));
             values.push(Value::fact(format!("sw.{i}.fh"), fitted.map_or(0, |f| f.h)));
-            if let Some(f) = fitted {
+            values.push(Value::fact(format!("sw.{i}.secret"), secret));
+            values.push(Value::fact(format!("sw.{i}.ws"), workspace));
+            if let Some(f) = fitted.filter(|_| !secret) {
                 thumbs.push((e.window, f.translated(rect.x, rect.y)));
             }
         }
@@ -3194,10 +3351,60 @@ impl Wm {
     }
 
     /// The row of the switcher at a point of its card.
+    /// The open switcher as the state says it (`state_out::SwitcherState`).
+    pub(crate) fn switcher_state(&self) -> Option<crate::state_out::SwitcherState> {
+        if !self.chrome.switcher.is_open() {
+            return None;
+        }
+        let rect = self.switcher_rect()?;
+        let (_, area) = self.switcher_area()?;
+        let (rows, first) = self.switcher_rows(area);
+        let rules = self.model.rules();
+        let ident = |id: WindowId| self.model.window(id).and_then(|w| w.info.identifier.clone());
+        let entries = self.chrome.switcher.entries();
+        let layout = self.switcher_layout();
+        let sizes = &self.chrome.sizes.switcher;
+        let font_size = self.chrome.appearance.font_size;
+        let global = |r: IRect| [rect.x + r.x, rect.y + r.y, r.w, r.h];
+        Some(crate::state_out::SwitcherState {
+            layout: if layout.cards.is_some() { "cards" } else { "list" },
+            rect: [rect.x, rect.y, rect.w, rect.h],
+            windows: entries
+                .iter()
+                .skip(first)
+                .take(rows)
+                .enumerate()
+                .map(|(i, e)| crate::state_out::SwitcherWindow {
+                    rect: global(layout.item_rect(i, rect.w)),
+                    picture: self
+                        .mirror
+                        .windows
+                        .get(&e.window)
+                        .and_then(|w| w.dimensions)
+                        .filter(|d| d.w > 0 && d.h > 0 && layout.has_thumbs(sizes))
+                        .map(|c| global(switcher::fit(layout.thumb_box(sizes, font_size, i), c))),
+                    window: ident(e.window),
+                    workspace: self.model.window_workspace_label(e.window).unwrap_or(0),
+                    secret: layout.cards.is_some()
+                        && self
+                            .model
+                            .window(e.window)
+                            .is_some_and(|w| crate::rules::is_secret(rules, &w.info)),
+                })
+                .collect(),
+            selected: self
+                .chrome
+                .switcher
+                .selected()
+                .and_then(|i| entries.get(i))
+                .and_then(|e| ident(e.window)),
+        })
+    }
+
     pub(crate) fn switcher_row_at(&self, x: f64, y: f64) -> Option<usize> {
         let (_, area) = self.switcher_area()?;
         let (rows, first) = self.switcher_rows(area);
-        self.switcher_card().row_at(rows, x, y).map(|r| r + first)
+        self.switcher_layout().item_at(rows, x, y).map(|r| r + first)
     }
 
     // The overview --------------------------------------------------------------
@@ -4056,7 +4263,8 @@ impl Wm {
         // menu stays. A press anywhere else while the menu is a grabbing
         // popup is limen's to answer (`popup_done`); without xdg-shell the
         // menu is a shell surface that only this closes.
-        let opened_by_it = self.chrome.wm_base.is_some() && self.chrome.menu.as_ref().is_some_and(|m| m.window == id);
+        let opened_by_it =
+            self.chrome.wm_base.is_some() && self.chrome.menu.as_ref().is_some_and(|m| m.window == id && !m.free);
         if self.chrome.menu.is_some() && !opened_by_it {
             self.close_menu();
         }

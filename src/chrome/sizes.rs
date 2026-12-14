@@ -86,6 +86,19 @@ pub struct SwitcherSizes {
     pub thumb_x: f64,
     /// The thumbnail's corner radius.
     pub thumb_radius: f64,
+    /// A row of cards instead of a list (a look's `sw_cards`): the sizes
+    /// below, the others unused.
+    pub cards: bool,
+    /// A card's width and height, and the gap between two cards.
+    pub card_w: f64,
+    pub card_h: f64,
+    pub card_gap: f64,
+    /// The live picture's box in a card: in from the card's edges, and
+    /// its height (as wide as the card less the inset on both sides).
+    pub card_inset: f64,
+    pub card_thumb_h: f64,
+    /// The band under the row where the selected card's title is.
+    pub card_title: f64,
 }
 
 impl Default for SwitcherSizes {
@@ -98,6 +111,13 @@ impl Default for SwitcherSizes {
             thumb_h: 60.0,
             thumb_x: 8.0,
             thumb_radius: 4.0,
+            cards: false,
+            card_w: 150.0,
+            card_h: 135.0,
+            card_gap: 8.0,
+            card_inset: 10.0,
+            card_thumb_h: 79.0,
+            card_title: 30.0,
         }
     }
 }
@@ -170,6 +190,23 @@ impl Sizes {
         // Newer than the others: a scene without them is not told of.
         let lower = get(Kind::Frame, "frame_radius_lower").filter(|v| v.is_finite() && *v >= 0.0);
         let bar = get(Kind::Frame, "frame_title_bar").filter(|v| v.is_finite() && (16.0..=96.0).contains(v));
+        // The switcher's row of cards, newer still: an older scene has a
+        // list, and is not told of.
+        let cards = get(Kind::Switcher, "sw_cards").is_some_and(|v| v > 0.5);
+        let s0 = SwitcherSizes::default();
+        let mut card = |name: &str, default: f64, at_least: f64| {
+            get(Kind::Switcher, name)
+                .filter(|v| v.is_finite() && *v >= at_least)
+                .unwrap_or(default)
+        };
+        let card_sizes = (
+            card("sw_card_w", s0.card_w, 32.0),
+            card("sw_card_h", s0.card_h, 32.0),
+            card("sw_card_gap", s0.card_gap, 0.0),
+            card("sw_card_inset", s0.card_inset, 0.0),
+            card("sw_card_thumb_h", s0.card_thumb_h, 0.0),
+            card("sw_card_title", s0.card_title, 0.0),
+        );
         let mut missing = Vec::new();
         let mut num = |kind: Kind, name: &'static str, default: f64| -> f64 {
             match get(kind, name).filter(|v| v.is_finite() && *v >= 0.0) {
@@ -214,6 +251,13 @@ impl Sizes {
                 thumb_h: num(Kind::Switcher, "sw_thumb_h", s.thumb_h),
                 thumb_x: num(Kind::Switcher, "sw_thumb_x", s.thumb_x),
                 thumb_radius: num(Kind::Switcher, "sw_thumb_radius", s.thumb_radius),
+                cards,
+                card_w: card_sizes.0,
+                card_h: card_sizes.1,
+                card_gap: card_sizes.2,
+                card_inset: card_sizes.3,
+                card_thumb_h: card_sizes.4,
+                card_title: card_sizes.5,
             },
             overview: OverviewSizes {
                 margin: num(Kind::Overview, "ov_margin", o.margin),

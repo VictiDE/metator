@@ -538,6 +538,11 @@ pub fn events(old: Option<&State>, new: &State) -> Vec<Value> {
     if old.is_none_or(|o| o.overlays != new.overlays) {
         out.push(json!({ "event": "overlays", "overlays": new.overlays }));
     }
+    // The screen or a window began or stopped being captured (the shell's
+    // privacy indicator).
+    if old.is_some_and(|o| o.capture != new.capture) {
+        out.push(json!({ "event": "capture", "capture": new.capture }));
+    }
     out
 }
 
@@ -1541,6 +1546,21 @@ mod tests {
                 "menu": {"open": false, "output": null, "window": null},
             })
         );
+        // The screen is captured: a `capture` event, alone; nothing more
+        // while the counts stay.
+        let mut captured = open.clone();
+        captured.capture = crate::state_out::CaptureState { outputs: 1, windows: 2 };
+        let changed = super::events(Some(&open), &captured);
+        assert_eq!(changed.len(), 1);
+        assert_eq!(
+            changed[0],
+            json!({"event": "capture", "capture": {"outputs": 1, "windows": 2}})
+        );
+        assert!(super::events(Some(&captured), &captured.clone()).is_empty());
+        let changed = super::events(Some(&captured), &open);
+        assert_eq!(changed[0]["capture"], json!({"outputs": 0, "windows": 0}));
+        // A new subscriber has it in the whole state.
+        assert_eq!(serde_json::to_value(&captured).unwrap()["capture"]["windows"], 2);
     }
 
     #[test]

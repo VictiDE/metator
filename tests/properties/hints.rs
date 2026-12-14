@@ -129,6 +129,7 @@ fn hinted_step() -> impl Strategy<Value = Step> {
         Just(Message::ExpelFromColumn),
         Just(Message::ToggleTabbed),
         Just(Message::CyclePresetWidth(true)),
+        Just(Message::CyclePresetHeight(true)),
         (-0.5..0.5f64).prop_map(Message::ResizeColumn),
         (0.0..1.0f64).prop_map(Message::SetWindowHeight),
         (0.0..1.2f64).prop_map(Message::SetColumnWidth),

@@ -721,6 +721,9 @@ impl Layout for Scripted {
             Message::CyclePresetWidth(forward) => {
                 self.hook_change("message", vec![json!("preset"), json!(forward)], |_| false)
             }
+            Message::CyclePresetHeight(forward) => {
+                self.hook_change("message", vec![json!("preset-height"), json!(forward)], |_| false)
+            }
             Message::ToggleTabbed => self.hook_change("message", vec![json!("tabbed"), Value::Null], |_| false),
             Message::CentreColumn => self.hook_change("message", vec![json!("centre"), Value::Null], |_| false),
             Message::ConsumeIntoColumn(h) => {

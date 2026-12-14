@@ -106,6 +106,9 @@ pub enum Message {
     /// Columns: the next (true) or previous preset width for the active
     /// column.
     CyclePresetWidth(bool),
+    /// Columns: the next (true) or previous preset height for the active
+    /// window in its column.
+    CyclePresetHeight(bool),
     /// Columns: show the windows of the active column as tabs (one shown,
     /// its frame naming all), or stacked again.
     ToggleTabbed,
@@ -271,6 +274,9 @@ pub struct LayoutParams {
     pub centre_single: bool,
     /// Columns: the widths `cycle-column-width` goes through.
     pub presets: Presets,
+    /// Columns: the heights `cycle-window-height` goes through (the same
+    /// kind of list, of shares of the column's height).
+    pub height_presets: Presets,
     /// Master and stack: the master area's share of the area.
     pub master_ratio: f64,
     /// Master and stack: how many windows the master area holds.
@@ -290,6 +296,7 @@ impl Default for LayoutParams {
             centre: Centre::Never,
             centre_single: false,
             presets: Presets::default(),
+            height_presets: Presets::new(&[1.0 / 3.0, 0.5, 2.0 / 3.0]),
             master_ratio: 0.55,
             masters: 1,
             orientation: Orientation::Left,

@@ -107,6 +107,8 @@ impl Policy {
                     victi_config::Activation::Smart => Activation::Smart,
                     victi_config::Activation::Urgent => Activation::Urgent,
                 },
+                back_and_forth: config.focus.workspace_back_and_forth,
+                warp_pointer: config.focus.warp_pointer,
             },
             pointer_bindings: config.pointer_bindings.iter().map(Into::into).collect(),
             effects: config.effects.clone(),
@@ -124,6 +126,7 @@ fn rule(rule: &victi_config::Rule) -> Result<Rule, String> {
         position: rule.position.map(|p| match p {
             victi_config::RulePosition::Centre => Position::Centre,
             victi_config::RulePosition::At { x, y } => Position::At(Point::new(x, y)),
+            victi_config::RulePosition::From { corner, x, y } => Position::From(corner, Point::new(x, y)),
         }),
         workspace: rule.workspace.map(|n| n as usize),
         output: rule.output.clone(),
@@ -137,6 +140,7 @@ fn rule(rule: &victi_config::Rule) -> Result<Rule, String> {
         all_workspaces: rule.all_workspaces,
         snap: rule.snap.map(Into::into),
         secret: rule.secret,
+        from_look: rule.look.is_some(),
         effects: crate::effects::EffectRule {
             inactive_opacity: rule.inactive_opacity,
             blur: rule.blur,

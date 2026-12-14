@@ -13,9 +13,9 @@
 //! shell's scenes get it; [`theme_facts`] gives it to a scene under the names
 //! `lib/theme.scn` declares.
 
-use victi_config::{Appearance, FrameButton, FramesConfig, Scheme, TiledFrame};
+use victi_config::{Appearance, FrameButton, FramesConfig, FreeFrame, Scheme, TiledFrame};
 
-use super::geometry::{Button, ButtonLayout, TiledLook};
+use super::geometry::{Button, ButtonLayout, FreeLook, TiledLook};
 use crate::model::WindowInfo;
 use crate::rules::Pattern;
 
@@ -24,6 +24,8 @@ use crate::rules::Pattern;
 pub struct ChromeSettings {
     pub enabled: bool,
     pub tiled: TiledLook,
+    /// What a free window's frame shows.
+    pub free: FreeLook,
     pub title_height: i32,
     pub buttons: ButtonLayout,
     pub rules: Vec<FrameRule>,
@@ -44,6 +46,7 @@ pub enum ChromeAction {
     SwitcherNext,
     SwitcherPrevious,
     ToggleOverview,
+    WindowMenu,
 }
 
 impl ChromeAction {
@@ -53,6 +56,7 @@ impl ChromeAction {
             victi_config::Action::SwitcherNext => Some(ChromeAction::SwitcherNext),
             victi_config::Action::SwitcherPrevious => Some(ChromeAction::SwitcherPrevious),
             victi_config::Action::ToggleOverview => Some(ChromeAction::ToggleOverview),
+            victi_config::Action::WindowMenu => Some(ChromeAction::WindowMenu),
             _ => None,
         }
     }
@@ -63,6 +67,7 @@ impl Default for ChromeSettings {
         ChromeSettings {
             enabled: true,
             tiled: TiledLook::Border,
+            free: super::geometry::FREE_DEFAULT,
             title_height: super::geometry::TITLE_HEIGHT,
             buttons: ButtonLayout::default(),
             rules: Vec::new(),
@@ -103,6 +108,11 @@ impl ChromeSettings {
                 TiledFrame::Border => TiledLook::Border,
                 TiledFrame::Title => TiledLook::Title,
                 TiledFrame::None => TiledLook::None,
+            },
+            free: match frames.free {
+                FreeFrame::Title => TiledLook::Title,
+                FreeFrame::Border => TiledLook::Border,
+                FreeFrame::None => TiledLook::None,
             },
             title_height: frames.title_height as i32,
             buttons: ButtonLayout {
@@ -270,12 +280,13 @@ mod tests {
     #[test]
     fn every_setting_is_read() {
         let s = parse(
-            "[frames]\nenabled = false\ntiled = \"title\"\ntitle_height = 40\nbuttons = \"close:maximize\"\n\
+            "[frames]\nenabled = false\ntiled = \"title\"\nfree = \"none\"\ntitle_height = 40\nbuttons = \"close:maximize\"\n\
              [[frames.rules]]\napp_id = \"term*\"\nframe = false\n",
         )
         .unwrap();
         assert!(!s.enabled);
         assert_eq!(s.tiled, TiledLook::Title);
+        assert_eq!(s.free, TiledLook::None);
         assert_eq!(s.title_height, 40);
         assert_eq!(s.buttons.left, [Button::Close]);
         assert_eq!(s.buttons.right, [Button::Maximize]);

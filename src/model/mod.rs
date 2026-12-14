@@ -301,6 +301,11 @@ pub enum Input {
         id: WindowId,
         urgent: bool,
     },
+    /// A window is being shared on its own, or no longer is.
+    Cast {
+        id: WindowId,
+        cast: bool,
+    },
     /// A window rang the bell (`xdg_system_bell_v1`): one that does not
     /// have focus asks for attention until it gets it.
     Bell {
@@ -315,6 +320,12 @@ pub enum Input {
         on: bool,
     },
     Command(Command),
+    /// A command a key binding ran: as [`Input::Command`], and when it
+    /// moved the focus to another window and `[focus] warp_pointer` is on,
+    /// the pointer goes to that window's centre ([`Model::take_warp`]). A
+    /// command from the shell's socket is not one: a click on the dock or
+    /// the bar asks for it, and the pointer stays with the hand.
+    KeyCommand(Command),
     /// New layout parameters from the configuration.
     Params(LayoutParams),
     /// New window rules.
@@ -698,6 +709,9 @@ pub struct Model {
     effects_config: victi_config::EffectsConfig,
     shaders: crate::effects::Shaders,
     focus_policy: FocusPolicy,
+    /// The window a key binding moved the focus to, whose centre the
+    /// pointer goes to (`[focus] warp_pointer`; [`Model::take_warp`]).
+    warp: Option<WindowId>,
     /// The last pointer position reported.
     pointer: Option<PointF>,
     grab: Option<Grab>,
@@ -811,6 +825,7 @@ impl Model {
             effects_config: Default::default(),
             shaders: Default::default(),
             focus_policy: FocusPolicy::default(),
+            warp: None,
             pointer: None,
             grab: None,
             saved_free: BTreeMap::new(),
@@ -1039,6 +1054,24 @@ impl Model {
         }
     }
 
+    /// Where the pointer goes now, if a key binding moved the focus to
+    /// another window since the last call and `[focus] warp_pointer` is on:
+    /// the centre of that window as it is drawn (after [`Model::targets`]),
+    /// also on another output (as niri's `warp-mouse-to-focus`). None while
+    /// the pointer moves or resizes a window, or when the window is not
+    /// shown (it went away, minimized, the focus moved on).
+    pub fn take_warp(&mut self) -> Option<PointF> {
+        let id = self.warp.take()?;
+        if self.grab.is_some() || self.focus != Some(id) || !self.is_shown(id) {
+            return None;
+        }
+        let r = self.drawn_rect(id)?;
+        Some(PointF::new(
+            f64::from(r.x) + f64::from(r.w) / 2.0,
+            f64::from(r.y) + f64::from(r.h) / 2.0,
+        ))
+    }
+
     /// Effects produced since the last call.
     pub fn take_effects(&mut self) -> Vec<Effect> {
         std::mem::take(&mut self.effects)
@@ -1055,6 +1088,7 @@ impl Model {
                 | Input::WindowAnswered { .. }
                 | Input::WindowInfo { .. }
                 | Input::Urgent { .. }
+                | Input::Cast { .. }
                 | Input::Bell { .. }
                 | Input::Switch { .. }
         ) {
@@ -1144,6 +1178,11 @@ impl Model {
                     window.urgent = urgent && !focused;
                 }
             }
+            Input::Cast { id, cast } => {
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.cast = cast;
+                }
+            }
             Input::Bell { id } => {
                 let focused = self.focus == Some(id);
                 if let Some(window) = self.windows.get_mut(&id) {
@@ -1159,6 +1198,13 @@ impl Model {
                 self.switch_log.push_back((self.switch_count, kind, on));
             }
             Input::Command(command) => self.command(command),
+            Input::KeyCommand(command) => {
+                let before = self.focus;
+                self.command(command);
+                if self.focus_policy.warp_pointer && self.focus.is_some() && self.focus != before {
+                    self.warp = self.focus;
+                }
+            }
             Input::Params(params) => {
                 self.params = params;
                 for ws in self.workspaces_mut() {
@@ -1300,6 +1346,8 @@ impl Model {
                 focused: self.focus == Some(window.id),
                 covering: window.fullscreen && self.fullscreen_on(window),
                 placed: window.info.placed.is_some(),
+                free,
+                cast: window.cast,
                 opacity: window.opacity,
             },
             &self.shaders,
@@ -2285,6 +2333,11 @@ impl Model {
             Command::MoveWindowToOutput(side) => self.move_window_to_output(side),
             // Fixed workspaces are numbered across the outputs: N is
             // shown where it lives, whichever output is named.
+            // Back and forth: the shown workspace's own number goes back
+            // to the one before.
+            Command::FocusWorkspace(n) if self.focus_policy.back_and_forth && self.shows_workspace(n) => {
+                self.command(Command::FocusWorkspacePrevious)
+            }
             Command::FocusWorkspace(n) | Command::FocusWorkspaceOn { workspace: n, .. } if self.fixed > 0 => {
                 self.focus_workspace_fixed(n)
             }
@@ -3274,6 +3327,23 @@ impl Model {
             workspace: w.id,
             places: output.workspaces.iter().map(|w| w.id).collect(),
         });
+    }
+
+    /// Whether workspace `n` (from 1, as focus-workspace counts them) is the
+    /// one the focused output shows.
+    fn shows_workspace(&self, n: usize) -> bool {
+        let Some(o) = self.focused_output_index() else {
+            return false;
+        };
+        let output = &self.outputs[o];
+        if self.fixed > 0 {
+            return self
+                .workspace_numbered(n)
+                .is_some_and(|ws| output.active_workspace().is_some_and(|w| w.id == ws));
+        }
+        // As focus_workspace counts them: past the last, the last (the
+        // empty one at the end, a "show the desktop").
+        !output.workspaces.is_empty() && n.max(1).min(output.workspaces.len()) - 1 == output.active
     }
 
     fn focus_workspace(&mut self, n: usize) {

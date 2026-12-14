@@ -35,6 +35,7 @@ pub fn dispatch(action: &Action) -> Dispatch {
         Action::SwitcherNext => Dispatch::Chrome(crate::chrome::settings::ChromeAction::SwitcherNext),
         Action::SwitcherPrevious => Dispatch::Chrome(crate::chrome::settings::ChromeAction::SwitcherPrevious),
         Action::ToggleOverview => Dispatch::Chrome(crate::chrome::settings::ChromeAction::ToggleOverview),
+        Action::WindowMenu => Dispatch::Chrome(crate::chrome::settings::ChromeAction::WindowMenu),
         Action::SwitchKeyboardLayout { to } => Dispatch::KeyboardLayout(match to {
             KeyboardLayout::Next => LayoutChoice::Next,
             KeyboardLayout::Index(n) => LayoutChoice::Index(*n),
@@ -85,6 +86,8 @@ fn model_command(action: &Action) -> Command {
         Action::RotateLayout => Command::Layout(Message::Rotate),
         Action::CycleColumnWidth => Command::Layout(Message::CyclePresetWidth(true)),
         Action::CycleColumnWidthBack => Command::Layout(Message::CyclePresetWidth(false)),
+        Action::CycleWindowHeight => Command::Layout(Message::CyclePresetHeight(true)),
+        Action::CycleWindowHeightBack => Command::Layout(Message::CyclePresetHeight(false)),
         Action::ToggleTabbedColumn => Command::Layout(Message::ToggleTabbed),
         Action::CentreColumn => Command::Layout(Message::CentreColumn),
         Action::MoveColumnToWorkspaceUp => Command::MoveColumnToWorkspace(Vertical::Up),
@@ -189,6 +192,7 @@ fn model_command(action: &Action) -> Command {
         | Action::SwitcherNext
         | Action::SwitcherPrevious
         | Action::ToggleOverview
+        | Action::WindowMenu
         | Action::SwitchKeyboardLayout { .. }
         | Action::ToggleKeyboardShortcutsInhibit => unreachable!("dispatched by their own variants"),
     }
@@ -289,6 +293,7 @@ pub const SIMPLE_ACTIONS: &[(&str, Action)] = &[
     ("switcher-next", Action::SwitcherNext),
     ("switcher-previous", Action::SwitcherPrevious),
     ("toggle-overview", Action::ToggleOverview),
+    ("window-menu", Action::WindowMenu),
     ("next-layout", Action::NextLayout),
     ("previous-layout", Action::PreviousLayout),
     ("swap-left", Action::SwapLeft),
@@ -300,6 +305,8 @@ pub const SIMPLE_ACTIONS: &[(&str, Action)] = &[
     ("rotate-layout", Action::RotateLayout),
     ("cycle-column-width", Action::CycleColumnWidth),
     ("cycle-column-width-back", Action::CycleColumnWidthBack),
+    ("cycle-window-height", Action::CycleWindowHeight),
+    ("cycle-window-height-back", Action::CycleWindowHeightBack),
     ("toggle-tabbed-column", Action::ToggleTabbedColumn),
     ("centre-column", Action::CentreColumn),
     ("move-column-to-workspace-up", Action::MoveColumnToWorkspaceUp),
@@ -819,6 +826,23 @@ pub fn spawn_with_env(command: &[String], display: Option<&str>, vars: impl Into
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `window-menu`: a name of its own, read and written alike, and the
+    /// chrome's to answer (the menu of the focused window, frame or none).
+    #[test]
+    fn the_window_menu_is_an_action_of_the_chrome() {
+        let action = parse("window-menu", &[]).unwrap();
+        assert_eq!(action, Action::WindowMenu);
+        assert_eq!(name(&action), "window-menu");
+        assert!(names().contains(&"window-menu"));
+        assert_eq!(
+            dispatch(&action),
+            Dispatch::Chrome(crate::chrome::settings::ChromeAction::WindowMenu)
+        );
+        let binding: victi_config::Binding =
+            toml::from_str("chord = \"Alt+Space\"\naction = \"window-menu\"\n").unwrap();
+        assert_eq!(binding.action, Action::WindowMenu);
+    }
 
     #[test]
     fn the_client_display_is_the_explicit_one_or_the_own_one_without_wm() {

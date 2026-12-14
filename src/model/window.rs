@@ -157,6 +157,9 @@ pub struct Window {
     pub fullscreen: bool,
     /// Asks for attention (cleared when it gets focus).
     pub urgent: bool,
+    /// Shared on its own (a screen cast or a recording of it, as limen
+    /// says: `limen_window_v1.cast`).
+    pub cast: bool,
     /// Minimized: hidden and out of the tiled layout until it is focused
     /// again (from the switcher or the overview).
     pub minimized: bool,
@@ -250,6 +253,7 @@ impl Window {
             maximized: false,
             fullscreen: false,
             urgent: false,
+            cast: false,
             minimized: false,
             opacity: 1.0,
             effect_override: Default::default(),

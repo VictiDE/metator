@@ -406,6 +406,7 @@ pub fn message() -> impl Strategy<Value = Message> {
         prop_oneof![Just(1), Just(-1), -70..70i32].prop_map(Message::MasterCount),
         Just(Message::Rotate),
         any::<bool>().prop_map(Message::CyclePresetWidth),
+        any::<bool>().prop_map(Message::CyclePresetHeight),
         Just(Message::ToggleTabbed),
         Just(Message::CentreColumn),
         prop_oneof![Just(0), Just(usize::MAX), 0..8usize].prop_map(Message::MoveColumnTo),
@@ -864,6 +865,7 @@ pub fn params() -> impl Strategy<Value = LayoutParams> {
                     centre,
                     centre_single,
                     presets: Presets::new(&presets),
+                    height_presets: Presets::new(&presets),
                     master_ratio,
                     masters,
                     orientation,
@@ -896,7 +898,16 @@ pub fn rule() -> impl Strategy<Value = Rule> {
             option::of((50..2500i32, 50..1500i32).prop_map(|(w, h)| Size::new(w, h))),
             option::of(prop_oneof![
                 Just(Position::Centre),
-                (-200..3000i32, -200..2000i32).prop_map(|(x, y)| Position::At(metator::geom::Point::new(x, y)))
+                (-200..3000i32, -200..2000i32).prop_map(|(x, y)| Position::At(metator::geom::Point::new(x, y))),
+                (0..4usize, 0..300i32, 0..300i32).prop_map(|(c, x, y)| {
+                    let corner = [
+                        victi_config::Corner::TopLeft,
+                        victi_config::Corner::TopRight,
+                        victi_config::Corner::BottomLeft,
+                        victi_config::Corner::BottomRight,
+                    ][c];
+                    Position::From(corner, metator::geom::Point::new(x, y))
+                })
             ]),
             option::of(1..6usize),
             option::of(prop::sample::select(KEYS.to_vec()).prop_map(String::from)),
@@ -942,6 +953,7 @@ pub fn rule() -> impl Strategy<Value = Rule> {
                     all_workspaces,
                     snap,
                     secret: None,
+                    from_look: false,
                     effects: Default::default(),
                 }
             },
@@ -976,8 +988,8 @@ pub fn config() -> impl Strategy<Value = Cfg> {
     prop_oneof![
         3 => params().prop_map(Cfg::Params),
         3 => vec(rule(), 0..4).prop_map(Cfg::Rules),
-        1 => (any::<bool>(), prop_oneof![Just(Activation::Focus), Just(Activation::Smart), Just(Activation::Urgent)])
-            .prop_map(|(follows_mouse, on_activation)| Cfg::Focus(FocusPolicy { follows_mouse, on_activation })),
+        1 => (any::<bool>(), prop_oneof![Just(Activation::Focus), Just(Activation::Smart), Just(Activation::Urgent)], any::<bool>(), any::<bool>())
+            .prop_map(|(follows_mouse, on_activation, back_and_forth, warp_pointer)| Cfg::Focus(FocusPolicy { follows_mouse, on_activation, back_and_forth, warp_pointer })),
         1 => (kind(), vec(kind(), 0..4)).prop_map(|(d, c)| Cfg::Layouts(d, c)),
         1 => (any::<bool>(), 0.0..20.0f64, 0.05..0.5f64, 0..30i32)
             .prop_map(|(enabled, edge, corner, magnet)| Cfg::Snap(SnapSettings { enabled, edge, corner, magnet })),
