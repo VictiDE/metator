@@ -44,7 +44,9 @@ fn started_from(output: &str) -> Child {
     for (k, v) in metator::launch::vars(output, SystemTime::now()) {
         command.env(k, v);
     }
-    let child = command.spawn().expect("cannot start sleep");
+    let child = crate::children::die_with_test(&mut command)
+        .spawn()
+        .expect("cannot start sleep");
     until(child.id(), "showed its environment", |p| says(p) != Said::Nothing);
     child
 }
@@ -60,7 +62,9 @@ fn started_from_with_a_bare_child(output: &str) -> (Child, u32) {
     for (k, v) in metator::launch::vars(output, SystemTime::now()) {
         command.env(k, v);
     }
-    let mut shell = command.spawn().expect("cannot start sh");
+    let mut shell = crate::children::die_with_test(&mut command)
+        .spawn()
+        .expect("cannot start sh");
     let mut line = String::new();
     BufReader::new(shell.stdout.take().unwrap())
         .read_line(&mut line)

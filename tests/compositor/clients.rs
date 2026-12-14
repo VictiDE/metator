@@ -233,12 +233,14 @@ fn struts_go_with_the_process_that_asked() {
          s.close()\nsys.stdin.read()\n",
         path.to_str().unwrap()
     );
-    let mut child = std::process::Command::new("python3")
-        .args(["-c", &script])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = crate::children::die_with_test(
+        std::process::Command::new("python3")
+            .args(["-c", &script])
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped()),
+    )
+    .spawn()
+    .unwrap();
     let dirty = h.fake.dirty_requests;
     let mut line = String::new();
     std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.as_mut().unwrap()), &mut line).unwrap();
