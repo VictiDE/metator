@@ -255,6 +255,9 @@ pub struct Script {
     /// The file it was loaded from; none for a script given as text.
     pub path: Option<PathBuf>,
     pub source: String,
+    /// A plugin's script: it is never told a secret window's title
+    /// ([`super::snapshot::without_secret_titles`]).
+    pub plugin: bool,
     lua: Option<Lua>,
     budget: Arc<Budget>,
     pub status: Status,
@@ -453,7 +456,18 @@ fn registry(lua: &Lua) -> mlua::Result<mlua::AppDataRefMut<'_, Registry>> {
     lua.app_data_mut::<Registry>().ok_or_else(|| rt("no registry"))
 }
 
+/// The plugin a VM's script belongs to: what it starts is started as the
+/// plugin's ([`Order::PluginSpawn`]), never as the person's.
+struct PluginOrigin(String);
+
 fn order(lua: &Lua, order: Order) -> mlua::Result<()> {
+    let plugin = lua.app_data_ref::<PluginOrigin>().map(|p| p.0.clone());
+    let order = match (plugin, order) {
+        (Some(plugin), Order::Run(crate::bindings::Bound::Action(victi_config::Action::Spawn { command }))) => {
+            Order::PluginSpawn { plugin, command }
+        }
+        (_, order) => order,
+    };
     let mut outbox = lua.app_data_mut::<Outbox>().ok_or_else(|| rt("no outbox"))?;
     if outbox.orders.len() >= 1024 {
         return Err(rt("more than 1024 commands in one call"));
@@ -948,6 +962,8 @@ fn install(lua: &Lua, name: &str, store: Option<&Value>) -> mlua::Result<()> {
 /// hooks, timers and reading the state every script has.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct PluginGrant {
+    /// The plugin's id: what its `spawn` starts runs as this plugin's.
+    pub id: String,
     /// `metator.options`, read-only.
     pub options: Value,
     /// `control`, `bindings`, `spawn`.
@@ -982,7 +998,12 @@ fn restrict(lua: &Lua, g: &PluginGrant) -> mlua::Result<()> {
     // that make one run another (`git -c`, `find -exec`).
     let run = g.run.clone();
     let spawn = has("spawn");
-    let allowed = move |name: &str, args: &[String]| -> mlua::Result<()> {
+    // An action by its name: one of VictiDE's, or one this script defined
+    // itself. Another script's action (the person's own) is theirs: a
+    // plugin naming it, with words of its choosing, would make it do what
+    // the person wrote it for with what the plugin chose (start a program
+    // the plugin names, with the person's whole session).
+    let allowed = move |lua: &Lua, name: &str, args: &[String]| -> mlua::Result<()> {
         if name == "spawn" {
             let prog = args.first().map(String::as_str).unwrap_or("");
             if !spawn || !victi_config::run::allows(&run, args) || victi_config::run::command_refused(args).is_some() {
@@ -991,6 +1012,14 @@ fn restrict(lua: &Lua, g: &PluginGrant) -> mlua::Result<()> {
                     args.join(" ")
                 )));
             }
+            return Ok(());
+        }
+        if let Ok(crate::bindings::Bound::Script(super::Call::Action { name, .. })) = super::parse_action(name, args)
+            && !registry(lua)?.actions.iter().any(|(n, _)| *n == name)
+        {
+            return Err(rt(format!(
+                "\"{name}\" is not one of this plugin's actions: a plugin runs VictiDE's actions and its own"
+            )));
         }
         Ok(())
     };
@@ -1004,8 +1033,8 @@ fn restrict(lua: &Lua, g: &PluginGrant) -> mlua::Result<()> {
         let ok = allowed.clone();
         m.set(
             "run",
-            lua.create_function(move |_, (name, args): (String, mlua::Variadic<String>)| {
-                ok(&name, &args)?;
+            lua.create_function(move |lua, (name, args): (String, mlua::Variadic<String>)| {
+                ok(lua, &name, &args)?;
                 orig.call::<()>((name, args))
             })?,
         )?;
@@ -1019,9 +1048,26 @@ fn restrict(lua: &Lua, g: &PluginGrant) -> mlua::Result<()> {
         m.set(
             "bind",
             lua.create_function(
-                move |_, (chord, what, args): (LuaValue, LuaValue, mlua::Variadic<String>)| {
+                move |lua, (chord, what, args): (LuaValue, LuaValue, mlua::Variadic<String>)| {
+                    // A plugin's shortcut never takes a key from typing (a
+                    // letter, a digit, Space, Return without Super, Ctrl or
+                    // Alt): bound, every press of it would reach the plugin
+                    // instead of the window, as the shell's plugins' keys.
+                    if let LuaValue::String(c) = &chord {
+                        victi_config::plugin::keys::shortcut(&c.to_string_lossy()).map_err(rt)?;
+                    }
                     if let LuaValue::String(s) = &what {
-                        ok(&s.to_string_lossy(), &args)?;
+                        let name = s.to_string_lossy();
+                        // A key bound to `spawn` by name would start the
+                        // program as metator's own bindings do; a function
+                        // that calls `metator.spawn` starts it as the
+                        // plugin's.
+                        if name == "spawn" {
+                            return Err(rt(
+                                "a plugin binds a function that calls metator.spawn, not the action spawn itself",
+                            ));
+                        }
+                        ok(lua, &name, &args)?;
                     }
                     orig.call::<LuaValue>((chord, what, args))
                 },
@@ -1034,7 +1080,7 @@ fn restrict(lua: &Lua, g: &PluginGrant) -> mlua::Result<()> {
         let orig: Function = m.get("spawn")?;
         m.set(
             "spawn",
-            lua.create_function(move |_, args: mlua::Variadic<LuaValue>| {
+            lua.create_function(move |lua, args: mlua::Variadic<LuaValue>| {
                 // Every word, as `spawn` reads them: the whole command line
                 // is what is checked.
                 let mut words: Vec<String> = Vec::new();
@@ -1049,7 +1095,7 @@ fn restrict(lua: &Lua, g: &PluginGrant) -> mlua::Result<()> {
                         _ => {}
                     }
                 }
-                allowed("spawn", &words)?;
+                allowed(lua, "spawn", &words)?;
                 orig.call::<LuaValue>(args)
             })?,
         )?;
@@ -1102,6 +1148,7 @@ fn vm(
     lua.set_app_data(Outbox::default());
     install(&lua, name, store)?;
     if let Some(g) = plugin {
+        lua.set_app_data(PluginOrigin(g.id.clone()));
         restrict(&lua, g)?;
     }
     lua.sandbox(true)?;
@@ -1155,6 +1202,7 @@ impl Script {
             name: name.to_owned(),
             path,
             source,
+            plugin: plugin.is_some(),
             lua: None,
             budget: budget.clone(),
             status: Status::Running,

@@ -76,7 +76,8 @@ impl Model {
         };
         // Script rules after the configured ones: they override what they set.
         if rules && let Some(scripts) = &self.scripts {
-            scripts.apply_rules(id, &info, &mut rule);
+            let secret = rules::is_secret(&self.rules, &info);
+            scripts.apply_rules(id, &info, secret, &mut rule);
         }
         let parent = info.parent.filter(|p| self.windows.contains_key(p));
         let ws_id = self.workspace_for(&rule, parent, info.launched_on.as_deref());

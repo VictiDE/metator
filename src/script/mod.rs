@@ -60,6 +60,10 @@ pub enum Order {
     Model(ScriptCommand),
     /// An action, as a binding runs it (on the focused window).
     Run(Bound),
+    /// A program a plugin's script starts (`metator.spawn`, or `metator.run`
+    /// of `spawn`): started as the plugin's, never with the person's
+    /// session (`bindings::actions::spawn_for_plugin`).
+    PluginSpawn { plugin: String, command: Vec<String> },
 }
 
 /// A script's action or binding, as bindings and the socket name it.
@@ -368,6 +372,7 @@ impl Host {
                 continue;
             }
             let grant = engine::PluginGrant {
+                id: p.id.clone(),
                 options: serde_json::to_value(&p.options).unwrap_or(Value::Null),
                 wm: p.wm.clone(),
                 run: p.run.clone(),
@@ -470,7 +475,20 @@ impl Host {
         args: Vec<Value>,
     ) -> Called {
         let settings = self.settings.clone();
-        let called = self.scripts[i].call(&settings, Instant::now(), model, |lua| {
+        // A plugin's script is never told a secret window's title: not in
+        // the model it reads, not in what it is called with.
+        let (model, args) = if self.scripts[i].plugin {
+            let mut model = model.cloned();
+            if let Some(m) = &mut model {
+                snapshot::without_secret_titles(m);
+            }
+            let mut args = args;
+            args.iter_mut().for_each(snapshot::without_secret_titles);
+            (model, args)
+        } else {
+            (model.cloned(), args)
+        };
+        let called = self.scripts[i].call(&settings, Instant::now(), model.as_ref(), |lua| {
             let f = lua.app_data_ref::<engine::Registry>().and_then(|r| pick(&r));
             let Some(f) = f else {
                 return Ok(None);
@@ -757,11 +775,16 @@ impl Scripts {
     // Rules ---------------------------------------------------------------
 
     /// The script rules for a window that opens, merged over `out` (what
-    /// the configured rules said), in load order.
-    pub fn apply_rules(&self, id: WindowId, info: &WindowInfo, out: &mut Resolved) {
-        let window = snapshot::info(id, info);
+    /// the configured rules said), in load order. `secret`: the window rules
+    /// mark it secret (`crate::rules::is_secret`): a plugin's rules match
+    /// it, by pattern or by function, as if it had no title.
+    pub fn apply_rules(&self, id: WindowId, info: &WindowInfo, secret: bool, out: &mut Resolved) {
+        let window = snapshot::info(id, info, secret);
+        let mut blank = window.clone();
+        snapshot::without_secret_titles(&mut blank);
         self.with(|h| {
             for i in 0..h.scripts.len() {
+                let window = if h.scripts[i].plugin { &blank } else { &window };
                 let n = h.scripts[i].with_registry(|r| r.rules.len()).unwrap_or(0);
                 for k in 0..n {
                     if !h.scripts[i].running() {

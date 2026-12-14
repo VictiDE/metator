@@ -34,6 +34,9 @@ struct WindowDigest {
     title: Option<String>,
     identifier: Option<String>,
     urgent: bool,
+    /// What the window rules said of it then (`crate::rules::is_secret`):
+    /// a plugin's script is told no title it had while secret.
+    secret: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -65,6 +68,7 @@ pub fn digest(model: &Model) -> Digest {
                         title: w.info.title.clone(),
                         identifier: w.info.identifier.clone(),
                         urgent: w.urgent,
+                        secret: crate::rules::is_secret(model.rules(), &w.info),
                     },
                 )
             })
@@ -108,9 +112,11 @@ pub fn between(before: &Digest, after: &Digest, model: &Model) -> Vec<(&'static 
         if let Some(was) = before.windows.get(id)
             && was.title != now.title
         {
+            // `secret`: the old title or the new one was a secret window's
+            // (a private window's title says so only once it is one).
             out.push((
                 "title-changed",
-                json!({ "window": snapshot::window(model, *id), "old": was.title }),
+                json!({ "window": snapshot::window(model, *id), "old": was.title, "secret": was.secret || now.secret }),
             ));
         }
     }
@@ -147,7 +153,7 @@ pub fn between(before: &Digest, after: &Digest, model: &Model) -> Vec<(&'static 
         if !after.windows.contains_key(id) {
             out.push((
                 "window-closed",
-                json!({ "window": { "id": id.0, "app_id": w.app_id, "title": w.title, "identifier": w.identifier } }),
+                json!({ "window": { "id": id.0, "app_id": w.app_id, "title": w.title, "identifier": w.identifier, "secret": w.secret } }),
             ));
         }
     }

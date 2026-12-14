@@ -624,6 +624,96 @@ pub fn spawn_on(command: &[String], display: Option<&str>, vars: &[(String, Stri
     spawn_with_env(command, display, std::env::vars_os().chain(extra));
 }
 
+/// The process a plugin's script starts (`metator.spawn`), not started
+/// yet: as the shell's plugin host starts a plugin's programs, never as a
+/// program of the person's session. Found by its name in the system's
+/// folders only (`victi_config::run::SYSTEM_PATH`); its environment the
+/// language, the time zone, the home folder, that PATH and the plugin's id
+/// (`victi_config::run::plugin_environment`): no `XDG_RUNTIME_DIR`, no
+/// `WAYLAND_DISPLAY`, no session bus, so it reaches none of the session's
+/// sockets by what it is given (the shell's, this window manager's, the
+/// scenes'), opens no window and sends no message on the bus; and the shell
+/// and the window manager hold a process with the plugin's id to what a
+/// plugin may ask (gate). It starts in the home folder, without standard
+/// input or output, and can never gain privileges (`no_new_privs`).
+/// `Err`: why it is not started (a path, not installed in the system's
+/// folders, or a program no plugin may run whatever its approval).
+pub fn plugin_process(
+    plugin: &str,
+    command: &[String],
+    vars: impl IntoIterator<Item = (OsString, OsString)>,
+) -> Result<Process, String> {
+    let Some(program) = command.first() else {
+        return Err("no program".into());
+    };
+    if let Some(why) = victi_config::run::command_refused(command) {
+        return Err(why);
+    }
+    let exe = victi_config::run::system_program(program)
+        .ok_or_else(|| format!("{program} is not installed in the system's folders"))?;
+    let env = victi_config::run::plugin_environment(vars, plugin);
+    let home = env
+        .iter()
+        .find(|(k, _)| k == "HOME")
+        .map(|(_, v)| std::path::PathBuf::from(v))
+        .filter(|h| h.is_absolute() && h.is_dir())
+        .unwrap_or_else(|| "/".into());
+    let mut process = Process::new(exe);
+    process
+        .args(&command[1..])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_clear()
+        .envs(env)
+        .current_dir(home);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        process.process_group(0);
+        // SAFETY: `close_inherited` and prctl are async-signal-safe.
+        unsafe {
+            process.pre_exec(|| {
+                #[cfg(any(target_os = "linux", target_os = "android"))]
+                if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                close_inherited()
+            });
+        }
+    }
+    Ok(process)
+}
+
+/// Starts what a plugin's script asked for ([`plugin_process`]), detached,
+/// reaped by a thread of its own; what is refused is said in the log.
+pub fn spawn_for_plugin(plugin: &str, command: &[String]) {
+    let shown = command.first().map(String::as_str).unwrap_or("");
+    let mut process = match plugin_process(plugin, command, std::env::vars_os()) {
+        Ok(p) => p,
+        Err(why) => {
+            tracing::warn!("plugin {plugin}: {shown} not started: {why}");
+            return;
+        }
+    };
+    match process.spawn() {
+        Ok(mut child) => {
+            tracing::info!("plugin {plugin} starts {}", command.join(" "));
+            let name = format!("{plugin}: {shown}");
+            let reaper = std::thread::Builder::new()
+                .name("metator-reap".into())
+                .spawn(move || match child.wait() {
+                    Ok(status) => tracing::info!("plugin {name} exited: {status}"),
+                    Err(e) => tracing::warn!("waiting for plugin {name}: {e}"),
+                });
+            if let Err(e) = reaper {
+                tracing::warn!("cannot start a thread to reap plugin {plugin}'s {shown}: {e}");
+            }
+        }
+        Err(e) => tracing::warn!("plugin {plugin}: cannot start {shown}: {e}"),
+    }
+}
+
 /// Marks every descriptor from 3 up close-on-exec, in the child between
 /// fork and exec: the program then starts with standard input, output and
 /// error only. metator holds descriptors it never meant to pass on, opened
@@ -871,5 +961,75 @@ mod tests {
             ("HOME".into(), "/h".into()),
         ];
         assert_eq!(child_env(vars, None), [(OsString::from("HOME"), OsString::from("/h"))]);
+    }
+
+    /// What a plugin's script starts sees, by running it: `printenv` from
+    /// the system's folders, given the session's whole environment (the
+    /// runtime folder, the display, the bus, the shell's and the window
+    /// manager's sockets, a PATH of the person's own, a preload). It gets
+    /// the language, the home folder, the system's PATH and the plugin's
+    /// id, nothing that leads to a socket of the session: `victi-shell msg`
+    /// or `metator msg` started so finds no shell and no window manager.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_plugins_program_gets_none_of_the_sessions_sockets() {
+        let home = std::env::temp_dir();
+        let vars: Vec<(OsString, OsString)> = [
+            ("PATH", "/home/user/.local/bin:/usr/bin"),
+            ("HOME", home.to_str().unwrap()),
+            ("LANG", "de_DE.UTF-8"),
+            ("LC_TIME", "C"),
+            ("XDG_RUNTIME_DIR", "/run/user/1000"),
+            ("WAYLAND_DISPLAY", "limen-0"),
+            ("WAYLAND_SOCKET", "5"),
+            ("DBUS_SESSION_BUS_ADDRESS", "unix:path=/run/user/1000/bus"),
+            ("VICTI_SHELL_SOCKET", "/run/user/1000/victi-shell-limen-0.sock"),
+            ("METATOR_SOCKET", "/run/user/1000/metator-limen-0.sock"),
+            ("PLEAMAR_SOCKETS", "/run/user/1000/scaena"),
+            ("LD_PRELOAD", "/tmp/x.so"),
+            ("DISPLAY", ":0"),
+            ("VICTI_PLUGIN_ID", "someone.else"),
+        ]
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .collect();
+        let Ok(mut p) = plugin_process("org.example.p", &["printenv".to_owned()], vars.clone()) else {
+            eprintln!("no printenv in the system's folders: skipped");
+            return;
+        };
+        let out = p.stdout(Stdio::piped()).output().expect("printenv runs");
+        let env = String::from_utf8_lossy(&out.stdout).into_owned();
+        let mut lines: Vec<&str> = env.lines().collect();
+        lines.sort_unstable();
+        let mut want = vec![
+            format!("HOME={}", home.display()),
+            "LANG=de_DE.UTF-8".to_owned(),
+            "LC_TIME=C".to_owned(),
+            format!("PATH={}", victi_config::run::SYSTEM_PATH),
+            "VICTI_PLUGIN_ID=org.example.p".to_owned(),
+        ];
+        want.sort_unstable();
+        assert_eq!(lines, want, "{env}");
+        // Its working folder is the home folder, not metator's.
+        let Ok(mut p) = plugin_process("p", &["pwd".to_owned()], vars.clone()) else {
+            return;
+        };
+        let out = p.stdout(Stdio::piped()).output().expect("pwd runs");
+        assert_eq!(
+            std::path::PathBuf::from(String::from_utf8_lossy(&out.stdout).trim()),
+            home.canonicalize().unwrap()
+        );
+        // A path, a program not in the system's folders, a program that runs
+        // any other: not started, whatever the plugin's approval said.
+        for command in [
+            &["/usr/bin/printenv"][..],
+            &["../bin/printenv"][..],
+            &["sh", "-c", "id"][..],
+            &["env", "printenv"][..],
+            &["no-such-program-anywhere"][..],
+        ] {
+            let command: Vec<String> = command.iter().map(|w| (*w).to_owned()).collect();
+            assert!(plugin_process("p", &command, vars.clone()).is_err(), "{command:?}");
+        }
     }
 }
